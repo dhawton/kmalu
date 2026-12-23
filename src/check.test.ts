@@ -27,6 +27,12 @@ describe("kmalu check: umbrella projects", () => {
     const dir2 = workspace(['folder = "umb"', "umbrella = true"]);
     mkdirSync(join(dir2, "umb", ".git"), { recursive: true });
     expect((await check(dir2)).problems.join("\n")).toContain("is a Git repo");
+    // A bare repo has no .git entry.
+    const dir3 = workspace(['folder = "umb"', "umbrella = true"]);
+    mkdirSync(join(dir3, "umb", "objects"), { recursive: true });
+    mkdirSync(join(dir3, "umb", "refs"));
+    writeFileSync(join(dir3, "umb", "HEAD"), "ref: refs/heads/main\n");
+    expect((await check(dir3)).problems.join("\n")).toContain("is a Git repo");
   });
 
   test("reports worktree templates without {repo} or {id}", async () => {

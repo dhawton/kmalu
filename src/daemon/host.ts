@@ -70,6 +70,8 @@ export type SavedReview = Omit<ReviewRec, "reviewers" | "timer" | "finishing"> &
 
 const MAX_OUT = 100_000;
 const TASK_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+/** Fill {repo} and {id} in one pass, so a value is never read as a placeholder or as a `$` pattern. */
+export const fillWorktree = (template: string, repo: string, id: string) => template.replace(/\{(repo|id)\}/g, (_, k: string) => (k === "repo" ? repo : id));
 const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n[output cut]` : s);
 
 export class DaemonHost implements Host {
@@ -146,7 +148,7 @@ export class DaemonHost implements Host {
       return this.launch({ ...rec, repo, worktree: root, branch: "", base: "", created: { worktree: false, branch: false } }, assignment, pick, "");
     }
     const template = cfg.worktrees ?? join(cfg.folder, ".worktrees", cfg.umbrella ? "{repo}-{id}" : "{id}");
-    const worktree = expandPath(template.replaceAll("{repo}", child ?? basename(repo)).replaceAll("{id}", id), this.d.config.dir);
+    const worktree = expandPath(fillWorktree(template, child ?? basename(repo), id), this.d.config.dir);
     const branch = `kmalu/${id}`;
     if (existsSync(worktree)) return `cannot start ${id}: ${worktree} exists already`;
     const head = await this.git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");

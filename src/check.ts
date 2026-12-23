@@ -50,6 +50,11 @@ function isDir(p: string) {
   }
 }
 
+/** A work tree or linked worktree (`.git`), or a bare repo (HEAD, objects and refs in the folder itself). */
+function isGitRoot(p: string) {
+  return existsSync(join(p, ".git")) || ["HEAD", "objects", "refs"].every((f) => existsSync(join(p, f)));
+}
+
 function checkPaths({ dir, workspace }: Config): string[] {
   const out: string[] = [];
   const prompt = expandPath(workspace.prompt, dir);
@@ -58,7 +63,7 @@ function checkPaths({ dir, workspace }: Config): string[] {
     const folder = expandPath(p.folder, dir);
     if (!existsSync(folder)) out.push(`projects.${name}.folder: folder not found (${folder})`);
     else if (!isDir(folder)) out.push(`projects.${name}.folder: ${p.umbrella ? "umbrella root is not a directory" : "folder not found"} (${folder})`);
-    else if (p.umbrella && existsSync(join(folder, ".git"))) out.push(`projects.${name}.folder: umbrella root is a Git repo; point it at the folder that holds the repos (${folder})`);
+    else if (p.umbrella && isGitRoot(folder)) out.push(`projects.${name}.folder: umbrella root is a Git repo; point it at the folder that holds the repos (${folder})`);
   }
   return out;
 }
