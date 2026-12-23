@@ -2,11 +2,11 @@ import { selfCommand } from "../self";
 // The daemon's `Host`: what the orchestrator's and workers' tools do outside the bus.
 // task_start makes a git worktree on `kmalu/<id>`, a herdr pane with `kmalu view <id>`, and the worker agent.
 // task_close removes only what kmalu made. review_run starts the fixed review models as reviewer agents.
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { basename, join, sep } from "node:path";
 import { ORCH, type Message } from "../bus";
 import { expandPath } from "../config";
-import type { Candidate } from "../router";
+import type { Assignment, Candidate } from "../router";
 import type { GhReadInput, Host, ReviewRunInput, ShipInput, TaskStartInput } from "../tools";
 import { attachWorkspaceFiles, listWorkspace, readWorkspaceFile, WorkspaceFileError } from "../tools/workspace-files";
 import type { Daemon } from "./daemon";
@@ -28,10 +28,15 @@ export interface TaskRec {
   type?: string;
   model?: string;
   readOnly: boolean;
+  /** The git repo the worktree comes from (for a repo-less umbrella task: the umbrella folder). */
   repo: string;
+  /** The folder the worker runs in. */
   worktree: string;
+  /** Empty for a repo-less read-only umbrella task: no worktree and no branch. */
   branch: string;
   base: string;
+  /** Umbrella tasks: the name of the repo folder inside the umbrella. Not a GitHub name. */
+  child?: string;
   /** What kmalu made, so task_close removes only that. */
   created: { worktree: boolean; branch: boolean };
   pane?: string;
@@ -122,8 +127,26 @@ export class DaemonHost implements Host {
     }
     if (!pick) return `cannot start ${id}: no model of ${i.model ? `"${i.model}"` : `chain "${assignment.chain}"`} is usable now`;
 
-    const repo = expandPath(cfg.folder, this.d.config.dir);
-    const worktree = expandPath((cfg.worktrees ?? join(cfg.folder, ".worktrees", "{id}")).replaceAll("{id}", id), this.d.config.dir);
+    const root = expandPath(cfg.folder, this.d.config.dir);
+    const readOnly = i.readOnly ?? cfg.read_only;
+    let repo = root;
+    let child: string | undefined;
+    if (i.repo !== undefined && !cfg.umbrella) return `cannot start ${id}: project ${i.project} is not an umbrella: do not give repo`;
+    if (cfg.umbrella) {
+      if (i.repo === undefined && !readOnly) return `cannot start ${id}: project ${i.project} is an umbrella: give repo (a folder in ${root})`;
+      if (i.repo !== undefined) {
+        const found = await this.umbrellaChild(root, i.repo);
+        if (!found.ok) return `cannot start ${id}: ${found.why}`;
+        ({ repo, child } = { repo: found.path, child: i.repo });
+      }
+    }
+    const rec = { id, project: i.project, brief: attached ? `${i.brief}\n\n## Attached files\n${attached}` : i.brief, ...(i.type ? { type: i.type } : {}), ...(i.model ? { model: i.model } : {}), readOnly, at: new Date().toISOString() };
+    if (cfg.umbrella && !child) {
+      // Read-only and no repo: the worker runs in the umbrella folder. No worktree, no branch, nothing to remove later.
+      return this.launch({ ...rec, repo, worktree: root, branch: "", base: "", created: { worktree: false, branch: false } }, assignment, pick, "");
+    }
+    const template = cfg.worktrees ?? join(cfg.folder, ".worktrees", cfg.umbrella ? "{repo}-{id}" : "{id}");
+    const worktree = expandPath(template.replaceAll("{repo}", child ?? basename(repo)).replaceAll("{id}", id), this.d.config.dir);
     const branch = `kmalu/${id}`;
     if (existsSync(worktree)) return `cannot start ${id}: ${worktree} exists already`;
     const head = await this.git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
@@ -133,19 +156,39 @@ export class DaemonHost implements Host {
       ? await this.git(repo, "worktree", "add", worktree, branch)
       : await this.git(repo, "worktree", "add", "-b", branch, worktree, base);
     if (add.code !== 0) return `cannot start ${id}: git worktree add failed: ${(add.err || add.out).trim()}`;
+    return this.launch({ ...rec, repo, worktree, branch, base, ...(child ? { child } : {}), created: { worktree: true, branch: !hasBranch } }, assignment, pick, hasBranch ? " (branch existed: kept)" : "");
+  }
 
-    const readOnly = i.readOnly ?? cfg.read_only;
-    const task: TaskRec = {
-      id, project: i.project, brief: attached ? `${i.brief}\n\n## Attached files\n${attached}` : i.brief, ...(i.type ? { type: i.type } : {}), ...(i.model ? { model: i.model } : {}),
-      readOnly, repo, worktree, branch, base, created: { worktree: true, branch: !hasBranch }, at: new Date().toISOString(),
-    };
+  /** A direct child folder of the umbrella that is a git repo, by plain name. */
+  private async umbrellaChild(root: string, name: string): Promise<{ ok: true; path: string } | { ok: false; why: string }> {
+    if (!name || name === "." || name === ".." || /[\\/]/.test(name))
+      return { ok: false, why: `bad repo "${name}": give the name of a folder inside the umbrella, no path` };
+    const path = join(root, name);
+    let real: string;
+    try {
+      real = realpathSync(path);
+      if (!real.startsWith(`${realpathSync(root)}${sep}`)) return { ok: false, why: `repo "${name}" is outside the umbrella` };
+    } catch {
+      return { ok: false, why: `repo "${name}" not found in ${root}` };
+    }
+    if (!existsSync(join(path, ".git"))) return { ok: false, why: `repo "${name}" has no .git` };
+    const top = await this.git(path, "rev-parse", "--show-toplevel");
+    if (top.code !== 0 || realpathSync(top.out.trim()) !== real) return { ok: false, why: `repo "${name}" is not a Git repo: ${(top.err || top.out).trim()}` };
+    return { ok: true, path };
+  }
+
+  private async launch(task: TaskRec, assignment: Assignment, pick: Candidate, note: string): Promise<string> {
+    const { id, worktree, branch, base, readOnly, project, model } = task;
+    const i = { project, model };
+    const where = branch ? `worktree ${worktree}, branch ${branch} from ${base}${note}` : `folder ${worktree}: no worktree, no branch`;
     this.d.tasks.set(id, task);
     task.pane = await this.openPane(this.tab("work_tab", i.project), worktree, id);
     const runner = this.d.addAgent({ id, role: "worker", cwd: worktree, assignment, task });
     runner.input(this.briefText(task), "kmalu");
     return [
       `started ${id}: ${pick.name}${pick.spec.effort ? ` (${pick.spec.effort})` : ""}, ${i.model ? `model "${i.model}"` : `chain ${assignment.chain}`}`,
-      `worktree ${worktree}, branch ${branch} from ${base}${hasBranch ? " (branch existed: kept)" : ""}`,
+      where,
+      ...(task.child ? [`repo ${task.child}`] : []),
       task.pane ? `pane ${task.pane} in "${this.tab("work_tab", i.project)}"` : "no pane (not inside herdr)",
       readOnly ? "read-only task" : "",
     ].filter(Boolean).join("\n");
@@ -155,8 +198,9 @@ export class DaemonHost implements Host {
     return [
       `[kmalu task ${t.id}]`,
       `Project: ${t.project}`,
-      `Worktree (your folder): ${t.worktree}`,
-      `Branch: ${t.branch} (base ${t.base})`,
+      ...(t.child ? [`Repo: ${t.child} (a folder of the umbrella)`] : []),
+      t.branch ? `Worktree (your folder): ${t.worktree}` : `Folder (your folder): ${t.worktree}. This is an umbrella of repos: you have no worktree and no branch.`,
+      ...(t.branch ? [`Branch: ${t.branch} (base ${t.base})`] : []),
       t.readOnly ? "This task is READ-ONLY: change no repo, open no PR. Put what you find in your `report`." : "",
       "",
       "## Brief",
@@ -199,7 +243,7 @@ export class DaemonHost implements Host {
         const p = peers.get(a.id);
         const open = asks.filter((x) => x.from === a.id).map((x) => `  open ask ${x.id} (${x.kind}): ${x.text.split("\n")[0]}`);
         return [
-          `${a.id}: ${a.state}${a.detail ? ` (${a.detail})` : ""}, ${a.model ? a.model.name : "no model yet"}, ${a.project}, ${a.branch}`,
+          `${a.id}: ${a.state}${a.detail ? ` (${a.detail})` : ""}, ${a.model ? a.model.name : "no model yet"}, ${a.project}${a.child ? `/${a.child}` : ""}, ${a.branch || "no worktree"}`,
           `  ${a.task}`,
           p?.lastProgress ? `  last progress ${p.lastProgress.at}: ${p.lastProgress.text.split("\n")[0]}` : "",
           ...open,
@@ -242,6 +286,7 @@ export class DaemonHost implements Host {
   private workerTask(caller: string): TaskRec | string {
     const t = this.d.tasks.get(caller);
     if (!t) return `${caller} has no task: only a task's worker can use this`;
+    if (!t.branch) return `task ${t.id} has no worktree (read-only, no repo): no fetch, no push, no PR`;
     if (t.readOnly) return `task ${t.id} is read-only: no push, no PR`;
     if (!existsSync(t.worktree)) return `task ${t.id}: worktree ${t.worktree} is gone`;
     return t;
@@ -317,6 +362,7 @@ export class DaemonHost implements Host {
     const taskId = i.task ?? (i.role === "worker" ? i.caller : undefined);
     const task = taskId ? this.d.tasks.get(taskId) : undefined;
     if (taskId && !task) return `unknown task ${taskId}`;
+    if (task && !task.branch) return `task ${task.id} has no worktree: nothing to review`;
     if (!task && i.pr === undefined) return "give a task id or a PR number";
     for (const r of this.reviews.values()) if (r.label === (task?.id ?? `pr-${i.pr}`)) return `a review of ${r.label} runs already (${r.id})`;
 

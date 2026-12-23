@@ -55,7 +55,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     // ---- orchestrator ---------------------------------------------------------------------------------------
     define(
       "task_start",
-      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one. Use \`attach\` for explicitly named files relative to the workspace.`,
+      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one. Use \`attach\` for explicitly named files relative to the workspace. For an umbrella project, \`repo\` is the name of the repo folder inside it (required unless the task is read-only).`,
       z.object({
         project: text,
         brief: text,
@@ -63,10 +63,11 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
         model: z.string().optional(),
         id: z.string().optional(),
         read_only: z.boolean().optional(),
+        repo: z.string().optional(),
         attach: z.array(text).max(MAX_ATTACH_FILES).optional(),
       }),
       async (i) =>
-        host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only, attach: i.attach }),
+        host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only, repo: i.repo, attach: i.attach }),
     ),
     define(
       "workspace_read",

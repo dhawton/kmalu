@@ -13,6 +13,8 @@ export interface TaskStartInput {
   model?: string;
   id?: string;
   readOnly?: boolean;
+  /** Umbrella projects: the name of a direct child folder (a Git repo) to work in. Not a GitHub name. */
+  repo?: string;
   /** Workspace files (relative paths) to attach to the brief. */
   attach?: string[];
 }

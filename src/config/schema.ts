@@ -57,14 +57,22 @@ export const ModelsSchema = z.strictObject({
 
 export type Models = z.infer<typeof ModelsSchema>;
 
-const ProjectSchema = z.strictObject({
-  folder: z.string().min(1),
-  worktrees: z.string().includes("{id}", { message: 'must contain "{id}"' }).optional(),
-  read_only: z.boolean().default(false),
-  deny_models: z.array(z.string()).default([]),
-  /** What the `lgtm` tool does: post a "/lgtm" comment, squash-merge the PR, or nothing (refused). */
-  lgtm: z.enum(["comment", "merge", "off"]).default("comment"),
-});
+const ProjectSchema = z
+  .strictObject({
+    folder: z.string().min(1),
+    /** Where task worktrees go. `{id}` is the task id; `{repo}` the repo folder name (required for an umbrella). */
+    worktrees: z.string().includes("{id}", { message: 'must contain "{id}"' }).optional(),
+    /** An umbrella: `folder` holds several repos (direct children with a .git), not one. `task_start` picks one with `repo`. */
+    umbrella: z.boolean().default(false),
+    read_only: z.boolean().default(false),
+    deny_models: z.array(z.string()).default([]),
+    /** What the `lgtm` tool does: post a "/lgtm" comment, squash-merge the PR, or nothing (refused). */
+    lgtm: z.enum(["comment", "merge", "off"]).default("comment"),
+  })
+  .superRefine((p, ctx) => {
+    if (p.umbrella && p.worktrees && !p.worktrees.includes("{repo}"))
+      ctx.addIssue({ code: "custom", path: ["worktrees"], message: 'an umbrella project needs "{repo}" in worktrees' });
+  });
 
 const ToolSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9_]*$/, "use lower_snake_case"),

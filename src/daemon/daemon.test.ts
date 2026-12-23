@@ -665,3 +665,94 @@ describe("kmalu tools (the MCP relay process)", () => {
     expect(files.every((file) => !existsSync(file))).toBe(true);
   });
 });
+
+/** An umbrella ("mono") holding two git repos, "alpha" and "beta", a plain folder and a stray file. */
+function umbrellaWorkspace(extra: Record<string, unknown> = {}): { config: Config; root: string } {
+  const base = workspace();
+  const root = join(base.dir, "umb");
+  mkdirSync(join(root, "plain"), { recursive: true });
+  writeFileSync(join(root, "file.txt"), "x\n");
+  for (const name of ["alpha", "beta"]) {
+    mkdirSync(join(root, name));
+    git(join(root, name), "init", "-q", "-b", "main");
+    writeFileSync(join(root, name, "README.md"), `${name}\n`);
+    git(join(root, name), "add", ".");
+    git(join(root, name), "commit", "-q", "-m", "init");
+  }
+  const projects = { mono: { folder: root, umbrella: true, worktrees: join(base.dir, "wt", "{repo}-{id}"), ...extra } };
+  return { config: makeConfig({ owner_name: "Alex", providers: ["openai", "anthropic"], projects }, base.dir), root };
+}
+
+describe("umbrella projects", () => {
+  test("repo picks a child; each task gets its own worktree, branch and repo", async () => {
+    const { config, root } = umbrellaWorkspace();
+    const fakes = new FakeAgents({ "*worker": async () => {} });
+    const { d } = await start(config, fakes);
+    expect(await d.host.taskStart({ project: "mono", brief: "A", id: "u-a", repo: "alpha" })).toContain("started u-a");
+    expect(await d.host.taskStart({ project: "mono", brief: "B", id: "u-b", repo: "beta" })).toContain("started u-b");
+    const ta = d.tasks.get("u-a")!;
+    const tb = d.tasks.get("u-b")!;
+    expect(ta.worktree).toBe(join(config.dir, "wt", "alpha-u-a"));
+    expect(tb.worktree).toBe(join(config.dir, "wt", "beta-u-b"));
+    expect([ta.repo, tb.repo]).toEqual([join(root, "alpha"), join(root, "beta")]);
+    expect(readFileSync(join(ta.worktree, "README.md"), "utf8")).toBe("alpha\n");
+    expect(readFileSync(join(tb.worktree, "README.md"), "utf8")).toBe("beta\n");
+    expect(git(join(root, "alpha"), "branch", "--list", "kmalu/u-a")).toContain("kmalu/u-a");
+    expect(git(join(root, "beta"), "branch", "--list", "kmalu/u-a")).toBe("");
+    await until(() => fakes.inputs("u-a").length > 0, "brief");
+    expect(fakes.inputs("u-a")[0]).toContain("Repo: alpha");
+    expect(await d.host.taskStatus({ id: "u-b" })).toContain("mono/beta, kmalu/u-b");
+    expect(await d.host.taskClose({ id: "u-a" })).toContain("removed worktree");
+    expect(existsSync(ta.worktree)).toBe(false);
+    expect(existsSync(tb.worktree)).toBe(true);
+    expect(git(join(root, "alpha"), "branch", "--list", "kmalu/u-a")).toBe("");
+  });
+
+  test("bad repo input is refused and starts nothing", async () => {
+    const { config, root } = umbrellaWorkspace();
+    symlinkSync(config.dir, join(root, "escape"));
+    const { d } = await start(config, new FakeAgents({}));
+    const bad = ["", ".", "..", "../umb", "/etc", join(root, "alpha"), "alpha/", "a/b", "a\\b", "plain", "file.txt", "missing", "escape"];
+    for (const repo of bad) {
+      expect(await d.host.taskStart({ project: "mono", brief: "x", id: "u-bad", repo })).toContain("cannot start u-bad");
+      expect(d.tasks.has("u-bad")).toBe(false);
+    }
+    expect(await d.host.taskStart({ project: "mono", brief: "x", id: "u-bad" })).toContain("give repo");
+    expect(existsSync(join(config.dir, "wt"))).toBe(false);
+  });
+
+  test("a project that is not an umbrella refuses repo", async () => {
+    const { d } = await start(workspace(), new FakeAgents({}));
+    expect(await d.host.taskStart({ project: "app", brief: "x", id: "n-1", repo: "alpha" })).toContain("not an umbrella");
+    expect(d.tasks.has("n-1")).toBe(false);
+  });
+
+  test("a read-only task without repo runs in the umbrella: no worktree, survives a restart, closes clean", async () => {
+    const { config, root } = umbrellaWorkspace({ read_only: true });
+    const fakes = new FakeAgents({ "*worker": async () => {} });
+    const first = await start(config, fakes);
+    expect(await first.d.host.taskStart({ project: "mono", brief: "Survey.", id: "u-ro" })).toContain("no worktree, no branch");
+    const t = first.d.tasks.get("u-ro")!;
+    expect([t.worktree, t.branch, t.created]).toEqual([root, "", { worktree: false, branch: false }]);
+    expect(existsSync(join(config.dir, "wt"))).toBe(false);
+    expect(await first.d.host.taskStatus({ id: "u-ro" })).toContain("no worktree");
+    expect(await first.d.host.gitFetch({ caller: "u-ro" })).toContain("no worktree");
+    expect(await first.d.host.ship({ caller: "u-ro", title: "t", body: "b" })).toContain("no worktree");
+    await first.d.stop();
+    running.splice(0);
+
+    const second = await start(config, fakes);
+    expect(second.d.tasks.get("u-ro")?.worktree).toBe(root);
+    expect(await second.d.host.taskClose({ id: "u-ro" })).toBe("closed u-ro");
+    expect(existsSync(join(root, "alpha", ".git"))).toBe(true);
+    expect(git(join(root, "alpha"), "branch", "--list")).not.toContain("kmalu/");
+    expect(second.d.tasks.has("u-ro")).toBe(false);
+  });
+
+  test("a task override makes a repo-less task read-only; a writable one still needs repo", async () => {
+    const { d } = await start(umbrellaWorkspace().config, new FakeAgents({ "*worker": async () => {} }));
+    expect(await d.host.taskStart({ project: "mono", brief: "x", id: "u-w" })).toContain("give repo");
+    expect(await d.host.taskStart({ project: "mono", brief: "x", id: "u-o", readOnly: true })).toContain("started u-o");
+    expect(d.tasks.get("u-o")!.branch).toBe("");
+  });
+});
