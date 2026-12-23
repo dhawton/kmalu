@@ -57,7 +57,7 @@ export interface Host {
   reviewRun(input: ReviewRunInput): Promise<string>;
   /** `git fetch origin` in the caller's task worktree, run by the daemon (outside any worker sandbox). */
   gitFetch(input: { caller: string }): Promise<string>;
-  /** Push the caller's task branch (never another branch) and open its PR, or report the open one. */
+  /** Push the caller's task branch (never another branch) and open its PR, or update the open one's title and body. */
   ship(input: ShipInput): Promise<string>;
 }
 
@@ -69,4 +69,6 @@ export interface ShipInput {
   /** After a rebase: push with --force-with-lease (only ever to the task's own branch). */
   rebased?: boolean;
   draft?: boolean;
+  /** Take the PR out of draft (gh pr ready). */
+  ready?: boolean;
 }

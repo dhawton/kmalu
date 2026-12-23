@@ -51,9 +51,17 @@ agent can only act as itself, and the tools run next to the bus.
 tab with `kmalu view <id>`, and the worker. `task_close` refuses a dirty worktree without `force`, removes the
 worktree kmalu made and deletes the branch only if it is merged (`git branch -d`). `review_run` starts the models of
 the `review` chain as reviewer agents in the reviewer tab and sends one summary to the caller. A review model that
-is down is left out, and the summary says so. `lgtm` works only after the user typed `lgtm <PR#>` (or
-`lgtm owner/repo#<PR#>`), and it goes through the outward-action guard. What it does is set per project in
-kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr merge --squash`, `"off"` refuses.
+is down is left out, and the summary says so. A task review names the commit at its start: reviewers judge that
+commit, and the summary says so if the branch moved on during the review. The request also lists the orchestrator's
+`order` and `answer` messages to the worker since the task started, newest last. They change the brief, so reviewers
+judge against the newest requirement, not against the first brief.
+
+`ship` pushes the worker's branch and opens its PR. When the PR is open already, `ship` replaces its title and body,
+so the PR always says what the branch does now; `ready: true` takes a draft out of draft.
+
+`lgtm` works only after the user typed `lgtm <PR#>` (or `lgtm owner/repo#<PR#>`), and it goes through the
+outward-action guard. A draft PR is marked ready first, because a draft never merges. What it does is set per project
+in kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr merge --squash`, `"off"` refuses.
 
 The orchestrator can call `workspace_read` with no arguments to list the workspace root, with
 `{ "path": "notes", "list": true }` to list a subfolder, or with `{ "path": "notes/spec.md" }` to read a file.

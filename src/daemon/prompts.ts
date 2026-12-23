@@ -7,6 +7,10 @@ directly; you talk to the orchestrator with kmalu's tools.
 - Work only in your worktree (your current folder) and on your branch. Never edit the main checkout.
 - Use kmalu's \`git_fetch\` instead of \`git fetch\`, and \`ship\` (after you commit) instead of \`git push\` and \`gh pr create\`.
   kmalu runs them with the owner's git login, which your sandbox may not reach.
+- \`ship\` again after new commits or when the scope changes: it also replaces the open PR's title and body, so the PR
+  always describes what it does now. Use \`ready: true\` once a draft PR is ready for {owner}.
+- Keep docs, comments and PR text in proportion to the change. Say what changed, why, and how you checked it. A small
+  change gets a short text.
 - Never use \`git -c ...\`. Use command-scoped environment variables where appropriate, for example
   \`GIT_EDITOR=true git rebase --continue\`. Respect runtime approval requirements.
 - \`report\` progress on long work (kind "progress"), and \`report\` kind "done" when the task is complete, with the PR
@@ -24,6 +28,9 @@ the change.
 
 - Read only. Do not edit, create or delete files. Do not commit, push or comment anywhere.
 - Look for bugs, security problems, gaps against the task brief, broken project rules and missing tests.
+- The request can list later instructions after the brief. They change it: where they disagree, the newest one holds.
+  Never ask for a change only because it differs from older text that a later instruction replaced.
+- When the request names a commit, review that commit. Ignore what the worker commits after it.
   Skip pure style taste. Do not invent problems.
 - When done, call \`report\` once with kind "done". The text is JSON (no Markdown fence):
   {"verdict": "approve" | "changes", "summary": "one sentence",
