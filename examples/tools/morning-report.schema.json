@@ -1,0 +1,5 @@
+{
+  "type": "object",
+  "properties": { "day": { "type": "string", "description": "ISO date, default today" } },
+  "additionalProperties": false
+}

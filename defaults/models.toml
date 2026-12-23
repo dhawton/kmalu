@@ -1,0 +1,99 @@
+# kmalu default model roster and chains.
+# A workspace's kmalu.toml can override any of this in its [models] table, for example:
+#   [models]
+#   chains.ui = ["astra", "sonnet"]
+#   roster.sonnet.effort = "high"
+#
+# Roster entries:
+#   name     display name in notices ("kmalu: a1 Sonnet rate-limited, now Sol")
+#   backend  codex | claude | opencode
+#   provider + model   for a model with one fixed provider
+#   routes   for an open-weights model: the CLI model id per route ("openrouter", "opencode-go").
+#            The route in use comes from kmalu.toml [open_weights]. A model with only an
+#            "opencode-go" route always goes through OpenCode Go.
+#   effort   default effort (a chain item "key:effort" overrides it)
+#   limit    dotted path to a request limit in this file; the window comes from its "_per_<N>h" suffix
+#
+# Chain items are roster keys, optionally with an effort: "grok-4.7:high".
+# Open-weights models come after the OpenAI and Anthropic models, except in the orchestrator chain.
+# A profile whose `providers` list lacks a model's provider never gets that model.
+
+cooldown_minutes = 15
+openrouter_key_env = "OPENROUTER_API_KEY"
+
+[opencode_go]
+grok_requests_per_5h = 169
+
+[roster.opus]
+name = "Opus"
+backend = "claude"
+provider = "anthropic"
+model = "claude-opus-5-5"
+effort = "high"
+
+[roster.astra]
+name = "Astra"
+backend = "codex"
+provider = "openai"
+model = "gpt-6.3-astra"
+effort = "high"
+
+[roster.sonnet]
+name = "Sonnet"
+backend = "claude"
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[roster.sol]
+name = "Sol"
+backend = "codex"
+provider = "openai"
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[roster.haiku]
+name = "Haiku"
+backend = "claude"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+effort = "low"
+
+[roster.deepseek-v4-pro]
+name = "DeepSeek V4 Pro"
+backend = "opencode"
+effort = "high"
+# The OpenRouter slug is not verified yet (step 0 saw "deepseek/deepseek-v4-pro-0813").
+routes = { "opencode-go" = "opencode-go/deepseek-v4-pro", openrouter = "openrouter/deepseek/deepseek-v4-pro-0813" }
+
+[roster."deepseek-v4.1-flash"]
+name = "DeepSeek V4.1 Flash"
+backend = "opencode"
+effort = "medium"
+routes = { "opencode-go" = "opencode-go/deepseek-v4.1-flash", openrouter = "openrouter/deepseek/deepseek-v4.1-flash" }
+
+[roster."glm-5.3-flash"]
+name = "GLM-5.3 Flash"
+backend = "opencode"
+effort = "medium"
+routes = { "opencode-go" = "opencode-go/glm-5.3-flash", openrouter = "openrouter/z-ai/glm-5.3-flash" }
+
+[roster."grok-4.7"]
+name = "Grok 4.7"
+backend = "opencode"
+effort = "medium"
+# OpenCode Go only, also while OpenRouter has credits. Small allowance: counted in a rolling window.
+routes = { "opencode-go" = "opencode-go/grok-4.7" }
+limit = "opencode_go.grok_requests_per_5h"
+
+[chains]
+plan         = ["opus", "astra", "grok-4.7:high", "deepseek-v4-pro"]
+hard         = ["astra", "opus", "grok-4.7:xhigh", "deepseek-v4-pro"]
+build        = ["sonnet", "sol", "grok-4.7:medium", "glm-5.3-flash", "deepseek-v4-pro"]
+quick        = ["sol", "sonnet", "deepseek-v4.1-flash"]
+scan         = ["sonnet", "sol", "grok-4.7:medium", "deepseek-v4-pro"]
+docs         = ["sonnet", "sol", "glm-5.3-flash"]
+ui           = ["astra", "sonnet"]
+# The 4-model review: fixed models, no fallback. If one is down the review runs without it.
+review       = ["opus:high", "sonnet", "astra", "haiku"]
+orchestrator = ["sol", "deepseek-v4.1-flash", "sonnet"]
