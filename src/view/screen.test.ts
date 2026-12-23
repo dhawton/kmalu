@@ -13,6 +13,17 @@ describe("markdown", () => {
     expect(format("[docs](https://example.org)")).toBe("\x1b[4mdocs\x1b[0m \x1b[2mhttps://example.org\x1b[0m");
   });
 
+  test("links underline internal spaces on each row and leave the URL separator plain", () => {
+    expect(markdown("See [release notes](https://example.org)", 80, true, false).rows).toEqual([
+      "See \x1b[4mrelease notes\x1b[0m \x1b[2mhttps://example.org\x1b[0m",
+    ]);
+    const wrapped = "See [release  notes for v2](https://example.org)";
+    expect(markdown(wrapped, 19, true, false).rows).toEqual([
+      "See \x1b[4mrelease  notes\x1b[0m", "\x1b[4mfor v2\x1b[0m", "\x1b[2mhttps://example.org\x1b[0m",
+    ]);
+    expect(markdown(wrapped, 19, false, false).rows).toEqual(["See release  notes", "for v2", "https://example.org"]);
+  });
+
   test("hanging indents, quotes, inline code and wide characters without color", () => {
     const format = (s: string) => markdown(s, 10, false, false).rows;
     expect(format("- one three")).toEqual(["• one", "  three"]);
