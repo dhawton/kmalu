@@ -95,6 +95,18 @@ export const WorkspaceSchema = z.strictObject({
   tools: z.array(ToolSchema).default([]),
   /** The phone path (relay client). Off unless `enabled = true`. */
   relay: RelayConfigSchema.optional(),
+  /**
+   * Worker sandboxes. "fenced": Claude and OpenCode workers may write only their worktree and the repo's git common
+   * dir. "off": Claude workers run without the OS sandbox. OpenCode keeps its macOS sandbox in both modes. Codex
+   * workers always run with full access (its sandbox keeps .git read-only); reviewers stay sandboxed.
+   */
+  workers: z
+    .strictObject({
+      sandbox: z.enum(["fenced", "off"]).default("fenced"),
+      /** More hosts a fenced Claude worker may reach (git hosts and common package registries are built in). */
+      hosts: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/, "a host name, or *.example.com")).default([]),
+    })
+    .default({ sandbox: "fenced", hosts: [] }),
   /** Daemon timing. All optional. */
   daemon: z
     .strictObject({

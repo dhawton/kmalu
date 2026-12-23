@@ -31,6 +31,10 @@ route = "openrouter"               # until the credits are gone
 when_openrouter_spent = "opencode-go"
 # per project override:  projects = { app = "opencode-go" }
 
+[workers]
+sandbox = "fenced"                 # "off": Claude workers without the OS sandbox (Codex workers always run with full access)
+hosts   = []                       # more hosts a fenced Claude worker may reach, e.g. ["npm.example.com"]
+
 [guards]
 outward_actions = "allow"          # "ask": every GitHub, mail or issue write waits for a human
 

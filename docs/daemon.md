@@ -56,13 +56,22 @@ kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr me
 
 ## Worker sandboxes
 
-A worker works in a git worktree. Its `.git` file points into the repo's git common dir (`<repo>/.git`), which lies
-outside the worktree, so `git commit` needs write access there. The daemon finds it with
-`git rev-parse --git-common-dir` and gives it to every backend's sandbox as an extra writable folder: Codex
-`sandbox_workspace_write.writable_roots` (the adapter checks that Codex took it), Claude
-`sandbox.filesystem.allowWrite`, OpenCode the `sandbox-exec` profile. Workers also get network for `git push`: Codex
-`network_access`, Claude `sandbox.network.allowedDomains = ["github.com"]` (HTTPS remotes), OpenCode already
-has network.
+`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers and the orchestrator are always
+read-only.
+
+| Backend | fenced | off |
+|---|---|---|
+| Codex | `danger-full-access` (both modes) | same |
+| Claude | OS sandbox: Bash writes only the worktree and the git common dir; hosts from a built-in list (git hosts, package registries) plus `[workers] hosts`; `--permission-mode acceptEdits` | no OS sandbox, `--permission-mode bypassPermissions` |
+| OpenCode | macOS `sandbox-exec`: writes only the worktree, the git common dir and its own data; open network | same |
+
+- Codex: its `workspace-write` sandbox keeps every `.git` folder read-only, also inside extra writable roots, so a
+  worker could not commit. Codex workers run with full access (owner's decision, 21 Dec 2026).
+- A worktree's `.git` points into the repo's git common dir (`<repo>/.git`), outside the worktree. The daemon finds it
+  with `git rev-parse --git-common-dir` and gives it to the fenced sandboxes as an extra writable folder.
+- Claude in `claude -p` cannot ask anybody: a step that would prompt is denied. So fenced workers use `acceptEdits`
+  (edit tools work in the worktree; sandboxed Bash runs without prompts) and `off` uses `bypassPermissions`. The
+  sandbox has no documented "any host" setting, so a fenced worker reaches only the listed hosts.
 
 ## Restart
 

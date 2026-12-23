@@ -119,7 +119,7 @@ describe("daemon", () => {
     expect(w.starts[0]!.mcpServers[0]!.env![SOCKET_ENV]).toBe(d.socketPath);
     expect(w.starts[0]!.cwd).toBe(task.worktree);
     // The worker's sandbox may write the repo's git common dir (outside the worktree), so it can commit.
-    expect(w.access).toEqual({ writable: [realpathSync(join(task.repo, ".git"))] });
+    expect(w.access).toEqual({ writable: [realpathSync(join(task.repo, ".git"))], sandbox: "fenced", hosts: [] });
     // The orchestrator gets no extra access.
     expect(fakes.last(ORCH)!.access).toEqual({});
     // The answer reached the worker inside its ask call.
@@ -293,6 +293,15 @@ describe("daemon", () => {
     expect(ghCalls.some((c) => c.includes("/lgtm"))).toBe(false);
     d.userInput(ORCH, "lgtm 7, approve 7");
     await until(() => ghCalls.some((c) => c.join(" ") === "gh pr comment 7 --body /lgtm"), "lgtm comment");
+  });
+
+  test("[workers] sandbox and hosts reach every worker backend", async () => {
+    const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"] } });
+    const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "x" })) });
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-11" });
+    await until(() => !!fakes.last("app-11"));
+    expect(fakes.last("app-11")!.access).toMatchObject({ sandbox: "off", hosts: ["registry.example.com"] });
   });
 
   test("lgtm follows the project's rule: comment (default), merge (squash) or off", async () => {

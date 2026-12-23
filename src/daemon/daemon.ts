@@ -220,7 +220,8 @@ export class Daemon {
     const runner = new AgentRunner(
       {
         id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
-        sessionsDir: join(this.dir, "sessions"), session: a.session, access: a.role === "worker" ? workerAccess(a.cwd) : {},
+        sessionsDir: join(this.dir, "sessions"), session: a.session,
+        access: a.role === "worker" ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts } : {},
       },
       this.runnerHost,
     );
@@ -657,7 +658,9 @@ export function defaultBackend(spec: ModelSpec, _role?: Role, access: WorkerAcce
     case "claude":
       return new ClaudeBackend(spec, access);
     case "codex":
-      return new CodexBackend(spec, "workspace-write", access);
+      // Codex's workspace-write sandbox keeps every .git folder read-only, so a worker could not commit. Workers run
+      // with full access (owner's decision, 21 Dec 2026); orchestrator and reviewers stay read-only (by role).
+      return new CodexBackend(spec, "danger-full-access", access);
     case "opencode":
       return new OpencodeBackend(spec, access);
   }
