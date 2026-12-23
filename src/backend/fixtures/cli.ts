@@ -154,6 +154,16 @@ for await (const line of console) {
         reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "dangerFullAccess" } });
         break;
       }
+      if (process.env.TEST_ROLE === "reviewer") {
+        // A reviewer reads files and runs git through the shell, inside the read-only sandbox, with no approvals.
+        assert.equal(p.approvalPolicy, "never");
+        assert.equal(p.sandbox, "read-only");
+        assert(!args.includes("shell_tool") && !args.includes("unified_exec"), "a reviewer keeps the shell");
+        assert(args.includes("multi_agent") && args.includes("apps"));
+        assert.equal(p.config.sandbox_workspace_write, undefined);
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "readOnly" } });
+        break;
+      }
       assert.equal(p.approvalPolicy, "on-request");
       assert.equal(p.sandbox, "read-only");
       assert(args.includes("shell_tool") && args.includes("unified_exec"));

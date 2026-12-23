@@ -657,6 +657,12 @@ describe("daemon", () => {
         await t.call("report", { kind: "done", text: JSON.stringify({ verdict: "approve", summary: `${t.spec.key} ok`, findings: [] }) });
       },
     });
+    const repo = config.workspace.projects.app!.folder;
+    const origin = join(config.dir, "origin.git");
+    git(config.dir, "init", "-q", "--bare", "-b", "main", origin);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "push", "-q", "-u", "origin", "main");
+    git(repo, "remote", "set-head", "origin", "main");
     const { d } = await start(config, fakes);
     await d.host.taskStart({ project: "app", brief: "Add two exact routes.", id: "app-30" });
     wt = d.tasks.get("app-30")!.worktree;
@@ -672,6 +678,11 @@ describe("daemon", () => {
     await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "review back"), "worker got the review", 8000);
     const request = fakes.records.find((r) => r.agent.startsWith("rv-app-30"))!.inputs[0]!;
     expect(request).toContain(`Review commit ${sha}.`);
+    // The diff itself is in the request: reviewers may have no git.
+    expect(request).toContain("## The change (");
+    expect(request).toContain("routes.txt | 1 +");
+    expect(request).toContain("~~~~~~diff\n");
+    expect(request).toContain("+all");
     expect(request).toContain(`..${sha}`);
     expect(request).toContain("## Later instructions from the orchestrator");
     expect(request).toContain("send every path to the app, no allowlist.");
@@ -680,6 +691,34 @@ describe("daemon", () => {
     const summary = fakes.inputs("app-30").find((i) => i.includes("[review "))!;
     expect(summary).toContain(`this review read commit ${sha.slice(0, 8)}`);
     expect(summary).toContain("the newer commits were not reviewed");
+  });
+
+  test("review_run of a PR puts the PR text and diff from gh in the request", async () => {
+    const calls: string[] = [];
+    let fail = false;
+    const prExec: Exec = async (cmd, cwd) => {
+      if (cmd[0] !== "gh") return realExec(cmd, cwd);
+      calls.push(cmd.slice(0, 4).join(" ") + (cmd.includes("--repo") ? ` --repo ${cmd.at(-1)}` : ""));
+      if (fail) return { code: 1, out: "", err: "not found" };
+      if (cmd[2] === "view") return { code: 0, out: "Fix it\nfix -> main at abc\n\nWhy.", err: "" };
+      return { code: 0, out: "diff --git a/x b/x\n+new line\n", err: "" };
+    };
+    const fakes = new FakeAgents({
+      "*reviewer": async (t) => { await t.call("report", { kind: "done", text: JSON.stringify({ verdict: "approve", summary: "ok", findings: [] }) }); },
+    });
+    const { d } = await start(workspace(), fakes, new FakeHerd(), { exec: prExec });
+    expect(await d.host.reviewRun({ caller: ORCH, role: "orchestrator", pr: 12, repo: "acme/app" })).toContain("started");
+    await until(() => d.host.snapshot().length === 0, "review done", 8000);
+    const request = fakes.records.find((r) => r.agent.startsWith("rv-pr-12"))!.inputs[0]!;
+    expect(request).toContain("Review pull request #12 in acme/app.");
+    expect(request).toContain("Fix it\nfix -> main at abc");
+    expect(request).toContain("+new line");
+    expect(calls).toEqual(["gh pr view 12 --repo acme/app", "gh pr diff 12 --repo acme/app"]);
+
+    fail = true;
+    await d.host.reviewRun({ caller: ORCH, role: "orchestrator", pr: 13 });
+    await until(() => d.host.snapshot().length === 0, "second review done", 8000);
+    expect(fakes.records.find((r) => r.agent.startsWith("rv-pr-13"))!.inputs[0]!).toContain("kmalu could not read PR #13 with gh: not found");
   });
 
   test("review_run: the review models run as reviewers in the reviewer tab; one summary goes back to the worker", async () => {

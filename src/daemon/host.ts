@@ -77,6 +77,14 @@ const MAX_OUT = 100_000;
 /** Fill {repo} and {id} in one pass, so a value is never read as a placeholder or as a `$` pattern. */
 export const fillWorktree = (template: string, repo: string, id: string) => template.replace(/\{(repo|id)\}/g, (_, k: string) => (k === "repo" ? repo : id));
 const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n[output cut]` : s);
+const MAX_DIFF = 60_000;
+const clipText = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}\n[cut]` : s);
+/** A diff in a fence no diff line can close. */
+const diffBlock = (diff: string) =>
+  !diff.trim()
+    ? "(empty diff)"
+    : ["~~~~~~diff", diff.length > MAX_DIFF ? diff.slice(0, MAX_DIFF) : diff.trimEnd(), "~~~~~~",
+      ...(diff.length > MAX_DIFF ? [`[diff cut at ${MAX_DIFF / 1000} KB of ${Math.round(diff.length / 1000)} KB: read the rest of the files in the list above with your tools]`] : [])].join("\n");
 
 export class DaemonHost implements Host {
   private reviews = new Map<string, ReviewRec>();
@@ -419,6 +427,7 @@ export class DaemonHost implements Host {
     const cwd = task?.worktree ?? this.d.config.dir;
     const sha = task ? (await this.git(task.worktree, "rev-parse", "HEAD")).out.trim() : "";
     const later = task ? this.laterInstructions(task) : "";
+    const change = task ? await this.taskChange(task, sha) : await this.prChange(i.pr!, i.repo);
     const request = [
       `[kmalu review ${id}]`,
       task
@@ -429,14 +438,15 @@ export class DaemonHost implements Host {
             ...(sha
               ? [`Review commit ${sha}. The worker may keep committing while you read: judge only this commit, and read files with git -C ${task.worktree} show ${sha}:<path>.`]
               : []),
-            `Committed change: git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} ${sha || "HEAD"})..${sha || "HEAD"}`,
-            `Uncommitted change (may move while you read): git -C ${task.worktree} diff ${sha || "HEAD"}`,
+            `With a shell, the committed change is: git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} ${sha || "HEAD"})..${sha || "HEAD"}`,
+            `and the uncommitted change (may move while you read): git -C ${task.worktree} diff ${sha || "HEAD"}`,
             "",
             "## Task brief",
             task.brief,
             ...(later ? [later] : []),
           ].join("\n")
-        : `Review pull request #${i.pr}. Read it with: gh pr view ${i.pr} and gh pr diff ${i.pr}.`,
+        : `Review pull request #${i.pr}${i.repo ? ` in ${i.repo}` : ""}.`,
+      change,
       i.pr !== undefined && task ? `Pull request: #${i.pr}` : "",
       i.notes ? `## Notes from ${i.caller}\n${i.notes}` : "",
     ].filter(Boolean).join("\n");
@@ -481,6 +491,40 @@ export class DaemonHost implements Host {
       "They change the brief. Where they disagree with the brief or with each other, the newest one holds: judge the change against it, not against the older text.",
       ...shown,
     ].join("\n");
+  }
+
+  /**
+   * The change itself, written into the review request. Reviewers may have only file-reading tools (no git, no gh, no
+   * network), so the daemon runs git and gh for them. A long diff is cut; the file list is always whole.
+   */
+  private async taskChange(task: TaskRec, sha: string): Promise<string> {
+    const head = sha || "HEAD";
+    const mb = (await this.git(task.worktree, "merge-base", task.base, head)).out.trim();
+    if (!mb) return `(kmalu could not find the merge base of ${task.base} and ${head}: read the change with your tools.)`;
+    const stat = (await this.git(task.worktree, "diff", "--stat", `${mb}..${head}`)).out.trimEnd();
+    const diff = (await this.git(task.worktree, "diff", `${mb}..${head}`)).out;
+    const dirty = (await this.git(task.worktree, "diff", "HEAD")).out;
+    return [
+      `\n## The change (${mb.slice(0, 8)}..${head.slice(0, 8)}), from kmalu`,
+      "kmalu ran git for you: the diff is below. Read other files only for context. A file on disk may be newer than",
+      "the commit under review.",
+      "",
+      stat || "(no committed change)",
+      diffBlock(diff),
+      ...(dirty.trim() ? ["", "## Uncommitted change at the start of the review", diffBlock(dirty)] : []),
+    ].join("\n");
+  }
+
+  private async prChange(pr: number, repo?: string): Promise<string> {
+    const where = repo ? ["--repo", repo] : [];
+    const view = await this.exec(["gh", "pr", "view", String(pr), "--json", "title,body,baseRefName,headRefName,headRefOid",
+      "--template", "{{.title}}\n{{.headRefName}} -> {{.baseRefName}} at {{.headRefOid}}\n\n{{.body}}", ...where], this.d.config.dir);
+    const diff = await this.exec(["gh", "pr", "diff", String(pr), ...where], this.d.config.dir);
+    if (view.code !== 0 || diff.code !== 0) {
+      const why = (view.code !== 0 ? view.err || view.out : diff.err || diff.out).trim().slice(0, 500);
+      return `(kmalu could not read PR #${pr} with gh: ${why}. Read it with your tools if you can.)`;
+    }
+    return ["\n## The pull request, from kmalu", "kmalu ran gh for you: the PR text and diff are below.", "", clipText(view.out.trim(), 8000), "", diffBlock(diff.out)].join("\n");
   }
 
   /** A line for the summary when the task branch moved on after the commit the reviewers read. */

@@ -46,7 +46,8 @@ export class CodexBackend extends CliBackend {
     return new Wire([
       "codex", "app-server", "--stdio", "-c", "mcp_servers={}", "--disable", "apps",
       "--disable", "multi_agent",
-      ...(opts?.role === "worker" || this.full(opts) ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
+      // Reviewers keep the shell too: it is their only way to read files and run git, and the read-only sandbox holds.
+      ...(opts?.role === "worker" || opts?.role === "reviewer" || this.full(opts) ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
       ...(this.spec.auth.kind === "api_key" ? [
         "-c", 'model_provider="kmalu"',
         "-c", 'model_providers.kmalu={name="OpenAI",base_url="https://api.openai.com/v1",env_key="OPENAI_API_KEY",wire_api="responses"}',
@@ -72,7 +73,8 @@ export class CodexBackend extends CliBackend {
       [name, { ...server, required: true, default_tools_approval_mode: "approve" }]));
     const result = await wire.call(opts.resumeId ? "thread/resume" : "thread/start", {
       threadId: opts.resumeId, cwd: opts.cwd, model: this.spec.model, sandbox,
-      approvalPolicy: worker || full ? "never" : "on-request",
+      // Nobody answers approval prompts for a reviewer: what the read-only sandbox refuses just fails.
+      approvalPolicy: worker || full || opts.role === "reviewer" ? "never" : "on-request",
       developerInstructions: opts.systemPrompt,
       config: {
         mcp_servers, web_search: "disabled", model_reasoning_effort: this.spec.effort,

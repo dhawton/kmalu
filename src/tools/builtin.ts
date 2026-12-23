@@ -255,8 +255,8 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     // ---- orchestrator and worker ----------------------------------------------------------------------------
     define(
       "review_run",
-      "Start the 4-model review of a PR or of a task's changes.",
-      z.object({ pr: z.number().int().positive().optional(), task: z.string().optional(), notes: z.string().optional() }),
+      "Start the 4-model review of a PR or of a task's changes. kmalu puts the diff in the request. For a PR outside the workspace folder's repo, give `repo` (owner/name).",
+      z.object({ pr: z.number().int().positive().optional(), repo: z.string().optional(), task: z.string().optional(), notes: z.string().optional() }),
       (i) => host.reviewRun({ caller: agentId, role: ctx.role, ...i }),
     ),
   ];

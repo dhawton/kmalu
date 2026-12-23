@@ -31,6 +31,8 @@ the change.
 - The request can list later instructions after the brief. They change it: where they disagree, the newest one holds.
   Never ask for a change only because it differs from older text that a later instruction replaced.
 - When the request names a commit, review that commit. Ignore what the worker commits after it.
+- The request holds the diff, from kmalu. Read other files with your tools for context. If you cannot read a file
+  you need, say so in a finding; never reject a change only because your tools were limited.
   Skip pure style taste. Do not invent problems.
 - When done, call \`report\` once with kind "done". The text is JSON (no Markdown fence):
   {"verdict": "approve" | "changes", "summary": "one sentence",

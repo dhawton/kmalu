@@ -33,6 +33,8 @@ export interface ReviewRunInput {
   caller: string;
   role: Role;
   pr?: number;
+  /** owner/name for a PR review, when the workspace folder is not that repo. */
+  repo?: string;
   task?: string;
   notes?: string;
 }
