@@ -6,7 +6,7 @@ import { Bus, type BusEvent } from "../bus/bus";
 import { HashLog } from "../bus/log";
 import { parseConfig } from "../config";
 import { defaultsRaw } from "../testing/config";
-import { RelayConfigSchema, startRelay, tokenSource, type RelayEvent, type RelayHandle, type RelayReply } from "./index";
+import { RelayConfigSchema, startRelay, tokenSource, type Relay, type RelayEvent, type RelayHandle, type RelayReply } from "./index";
 
 const TOKEN = "tok-secret-1234567890";
 
@@ -79,7 +79,7 @@ const until = async (cond: () => boolean, ms = 3000) => {
   }
 };
 
-function start(extra: Record<string, unknown> = {}) {
+function start(extra: Record<string, unknown> = {}, relay?: Relay) {
   const config = RelayConfigSchema.parse({
     enabled: true,
     url: fake.url,
@@ -92,6 +92,7 @@ function start(extra: Record<string, unknown> = {}) {
     bus,
     config,
     profile: "main",
+    relay,
     log: (l) => lines.push(l),
     env: { TEST_RELAY_TOKEN: TOKEN },
     backoff: { base: 5, max: 20 },
@@ -178,13 +179,22 @@ describe("events", () => {
   });
 
   test("batches hold at most 20 events", async () => {
-    // Fail the first call so the queue fills up, then send all 45 in batches.
-    fake.eventScript = [503];
-    start();
-    for (let i = 0; i < 45; i++) ask(`q${i}`);
-    await until(() => new Set(fake.events.filter((c) => c.body.events.length > 0).flatMap((c) => c.body.events.map((e) => e.seq))).size === 45);
-    expect(Math.max(...fake.events.map((c) => c.body.events.length))).toBeLessThanOrEqual(20);
-    expect(fake.events.some((c) => c.body.events.length > 1)).toBe(true);
+    const batches: RelayEvent[][] = [];
+    const r = start({}, {
+      events: async (events) => { batches.push(events); },
+      status: async () => {},
+      claim: async (_wait, signal) => new Promise<RelayReply[]>((resolve) => {
+        signal!.addEventListener("abort", () => resolve([]), { once: true });
+      }),
+      ack: async () => {},
+    });
+    // Queue every event before yielding to the send loop.
+    const titles = Array.from({ length: 45 }, (_, i) => `q${i}`);
+    for (const title of titles) ask(title);
+    await r.flush();
+    expect(batches.flat().map((e) => e.title)).toEqual(titles);
+    expect(Math.max(...batches.map((batch) => batch.length))).toBeLessThanOrEqual(20);
+    expect(batches.some((batch) => batch.length > 1)).toBe(true);
   });
 
   test("a long body is cut at 60,000 characters", async () => {
