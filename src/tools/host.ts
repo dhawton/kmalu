@@ -1,0 +1,45 @@
+// What the tool server needs from the daemon. The daemon implements `Host` in a later step; tests use `FakeHost`.
+import type { Role } from "../backend/types";
+
+export type WorkType = "plan" | "hard" | "build" | "quick" | "scan" | "docs" | "ui";
+
+export interface TaskStartInput {
+  project: string;
+  /** The task brief the worker starts with. */
+  brief: string;
+  /** Work type: the router picks the first healthy model of its chain. */
+  type?: WorkType;
+  /** Override: a model key named by the user. */
+  model?: string;
+  id?: string;
+  readOnly?: boolean;
+}
+
+export interface GhReadInput {
+  kind: "pr" | "issue" | "checks" | "run";
+  action: "view" | "list" | "diff";
+  number?: number;
+  repo?: string;
+}
+
+export interface ReviewRunInput {
+  /** Agent id of the caller. */
+  caller: string;
+  role: Role;
+  pr?: number;
+  task?: string;
+  notes?: string;
+}
+
+/** Everything here is async: the daemon may start processes, call GitHub or wait for panes. */
+export interface Host {
+  taskStart(input: TaskStartInput): Promise<string>;
+  taskClose(input: { id: string; force?: boolean }): Promise<string>;
+  taskStatus(input: { id?: string }): Promise<string>;
+  /** Read-only GitHub query. */
+  ghRead(input: GhReadInput): Promise<string>;
+  /** True only when the user said "lgtm <pr>" for this PR number. */
+  prApproved(pr: number, repo?: string): Promise<boolean>;
+  lgtm(input: { pr: number; repo?: string }): Promise<string>;
+  reviewRun(input: ReviewRunInput): Promise<string>;
+}

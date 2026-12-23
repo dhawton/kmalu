@@ -1,0 +1,41 @@
+import type { GhReadInput, Host, ReviewRunInput, TaskStartInput } from "./host";
+
+/** A Host for tests: records every call and answers with fixed text. */
+export class FakeHost implements Host {
+  readonly calls: { method: string; input: unknown }[] = [];
+  /** PR numbers the user approved. */
+  approved = new Set<number>();
+
+  private rec(method: string, input: unknown) {
+    this.calls.push({ method, input });
+  }
+
+  async taskStart(i: TaskStartInput) {
+    this.rec("taskStart", i);
+    return `started ${i.id ?? "task-1"} in ${i.project}`;
+  }
+  async taskClose(i: { id: string; force?: boolean }) {
+    this.rec("taskClose", i);
+    return `closed ${i.id}`;
+  }
+  async taskStatus(i: { id?: string }) {
+    this.rec("taskStatus", i);
+    return `status ${i.id ?? "all"}: ok`;
+  }
+  async ghRead(i: GhReadInput) {
+    this.rec("ghRead", i);
+    return `gh ${i.kind} ${i.action} ${i.number ?? ""}`.trim();
+  }
+  async prApproved(pr: number) {
+    this.rec("prApproved", { pr });
+    return this.approved.has(pr);
+  }
+  async lgtm(i: { pr: number; repo?: string }) {
+    this.rec("lgtm", i);
+    return `merged-ready ${i.pr}`;
+  }
+  async reviewRun(i: ReviewRunInput) {
+    this.rec("reviewRun", i);
+    return `review started for ${i.caller}`;
+  }
+}
