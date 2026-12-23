@@ -1,0 +1,136 @@
+#!/usr/bin/env bun
+// Replay the JSON lines in docs/spike. Only synthetic credentials reach this fixture.
+import { strict as assert } from "node:assert";
+const args = Bun.argv.slice(2);
+const flag = (name: string) => args[args.indexOf(name) + 1]!;
+const send = (frame: object) => console.log(JSON.stringify(frame));
+const notify = (method: string, params: object) => send({ method, params });
+const sessionId = "saved";
+let promptId = 0;
+let approvals = 0;
+const finish = (status = "completed") => notify("turn/completed", { turn: { status } });
+const update = (update: object) => notify("session/update", { sessionId, update });
+
+if (process.env.TEST_DEST) {
+  assert.equal(process.env[process.env.TEST_DEST], "fixture");
+  assert.equal(process.env.TEST_SOURCE, undefined);
+}
+if (process.env.TEST_STUCK) {
+  send({ type: "stream_event", event: { delta: { type: "text_delta", text: "ready" } } });
+  await Bun.sleep(30000);
+}
+if (args[0] === "auth") {
+  console.log("OpenCode Go");
+  process.exit(0);
+}
+for await (const line of console) {
+  const { method, params: p, id, result, type, message, request_id } = JSON.parse(line);
+  const reply = (result: object) => send({ id, result });
+  if (type === "user") {
+    if (process.env.TEST_ROLE === "worker") {
+      assert(!args.includes("--permission-mode"));
+      assert(!args.includes("--tools"));
+      assert.deepEqual(JSON.parse(flag("--settings")).sandbox, {
+        enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+      });
+    } else if (process.env.TEST_ROLE === "reviewer") {
+      assert.equal(flag("--tools"), "Read,Glob,Grep");
+    } else {
+      assert.equal(flag("--tools"), "");
+      assert.equal(flag("--allowedTools"), "mcp__test");
+    }
+    const sid = flag(args.includes("--resume") ? "--resume" : "--session-id");
+    send({ type: "system", subtype: "init", model: "model", tools: ["mcp__test__ping"], session_id: sid });
+    if (message.content === "wait") {
+      send({ type: "stream_event", event: { delta: { type: "text_delta", text: "start" } } });
+      continue;
+    }
+    if (message.content === "ok") {
+      send({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } });
+      send({ type: "assistant", message: { content: [{ type: "tool_use", id: "1", name: "ping", input: {} }] } });
+      send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "1", content: "pong" }] } });
+    } else {
+      send({ type: "assistant", error: message.content });
+      if (message.content === "quota")
+        send({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now()/1000) + 60 } });
+    }
+    send({ type: "result", is_error: message.content !== "ok" });
+  } else if (type === "control_request") {
+    send({ type: "control_response", response: { request_id, subtype: "success" } });
+    send({ type: "result", subtype: "error_during_execution", is_error: true });
+  } else if (result) {
+    assert.equal(result.decision, "decline");
+    const item = { type: id, id, status: "declined" };
+    notify("item/completed", { item });
+    if (++approvals === 2) finish();
+  } else switch (method) {
+    case "initialize": reply({}); break;
+    case "account/read": reply({ account: { type: "chatgpt" } }); break;
+    case "account/rateLimits/read": reply({ rateLimits: { primary: { usedPercent: 100, resetsAt: 2000000000 } } }); break;
+    case "thread/resume":
+    case "thread/start":
+      assert.equal(p.threadId, method === "thread/resume" ? sessionId : undefined);
+      if (process.env.TEST_ROLE === "worker") {
+        assert.equal(p.sandbox, "workspace-write");
+        assert(!args.includes("shell_tool"));
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "workspaceWrite" } });
+        break;
+      }
+      assert.equal(p.approvalPolicy, "on-request");
+      assert.equal(p.sandbox, "read-only");
+      assert(args.includes("shell_tool") && args.includes("unified_exec"));
+      reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "readOnly" } });
+      break;
+    case "turn/start": {
+      reply({ turn: { id: "turn" } });
+      const text = p.input[0].text;
+      if (text === "edit") {
+        for (const type of ["fileChange", "commandExecution"]) {
+          notify("item/started", { item: { type, id: type } });
+          send({ method: "item/" + type + "/requestApproval", params: { itemId: type }, id: type });
+        }
+      } else if (text === "wait") notify("item/agentMessage/delta", { delta: "start" });
+      else if (text === "crash") process.exit(1);
+      else {
+        notify("error", { error: { codexErrorInfo: "rateLimitExceeded" }, willRetry: true });
+        notify("error", { error: { codexErrorInfo: text }, willRetry: false });
+        finish("failed");
+      }
+      break;
+    }
+    case "turn/interrupt":
+      assert.equal(p.turnId, "turn");
+      reply({});
+      finish("interrupted");
+      break;
+    case "session/new": reply({ sessionId }); break;
+    case "session/load":
+      assert.equal(p.sessionId, sessionId);
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "history" } });
+      reply({});
+      break;
+    case "session/set_config_option": {
+      const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT!);
+      assert.deepEqual(cfg.agent.build.tools, { "*": false, "test_*": true });
+      if (p.value === "openrouter/test/model")
+        assert.deepEqual(cfg.provider.openrouter.models["test/model"].options.provider,
+          { zdr: true, data_collection: "deny", require_parameters: true });
+      reply({});
+      break;
+    }
+    case "session/prompt": {
+      promptId = id;
+      const text = p.prompt[0].text;
+      if (text === "wait") update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "start" } });
+      else if (text === "ok") {
+        update({ sessionUpdate: "tool_call", toolCallId: "1", title: "execute", rawInput: {} });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed", rawOutput: "pong" });
+        reply({ stopReason: "end_turn" });
+      } else send({ id, error: { code: -32000, message: text, data: {
+        statusCode: Number(text) || 400, headers: { "Retry-After": "5" },
+      } } });
+      break;
+    }
+    case "session/cancel": send({ id: promptId, result: { stopReason: "cancelled" } }); break;
+  }
+}

@@ -1,7 +1,14 @@
 # Spike: opencode backend (`opencode acp`)
 
-Read and measured 2026-12-23 with opencode v2.5.1. Code: `spike/mcp-ping-oc/` (MCP server, `bun test`),
-`spike/opencode/` (raw JSON-RPC ACP client + scripts). Run from `spike/`, e.g. `bun opencode/run.ts opencode-go/glm-5.3-flash`.
+Measured 2026-12-23 with opencode v2.5.1.
+
+## Current check
+
+The original benchmark drivers were retired. [Adapter](../../src/backend/opencode.ts) and [fixture tests](../../src/backend/adapters.test.ts) cover the wire protocol. Run `bun test src` offline. For one live MCP ping per backend, run the following manually with CLI logins. Use an OpenRouter model ID and set `OPENROUTER_API_KEY` to check that route instead of Go.
+
+```sh
+bun scripts/live-check.ts gpt-6.2-sol claude-sonnet-5-5 opencode-go/glm-5.3-flash
+```
 
 ## Result: tools over MCP
 
@@ -75,3 +82,7 @@ Proof the options reach OpenRouter: adding `order:["no-such-host"], allow_fallba
 - 429 `provider.rate-limit` with `retryAfterMs: 5000` in `error.data`. opencode retries by itself (took 90 s).
 - Out of credits / 5 h limit: not triggered. Docs: OpenRouter 402 "insufficient credits" with `metadata.limit_source`; OpenCode Go: usage status `rate-limited`, HTTP code for the limit not stated, 403 `EntitlementError` without subscription. See `docs/terms.md`.
 - Grok: 1 run used. Allowance accounting per request vs per model step is unknown.
+
+## Adapter choices
+
+The adapter wraps workers in macOS sandbox-exec and fails closed elsewhere. It permits network access and limits file writes to the worktree, private temporary directory, OpenCode data, state and cache directories, and /dev/null. This does not isolate reads. MCP servers running as children inherit the sandbox. The [provider registry](https://models.dev/api.json) lists OPENCODE_API_KEY for Go and OPENROUTER_API_KEY for OpenRouter. Login health checks use the CLI's provider list. API-key health checks verify configuration only. Provider refusals and depleted balances are detected at prompt time.

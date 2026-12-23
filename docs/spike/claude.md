@@ -2,16 +2,12 @@
 
 Claude Code 2.1.357, Bun 1.5.0. All three models returned pong with time and recorded done on each of three turns. Direct CLI streams covered the controls and role selection without an SDK wrapper.
 
-## Reproduce
+## Current check
 
-Use the CLI login. From the checkout run the following, substituting each model in the benchmark.
+The original benchmark drivers were retired. [Adapter](../../src/backend/claude.ts) and [fixture tests](../../src/backend/adapters.test.ts) cover the wire protocol. Run `bun test src` offline. For one live MCP ping per backend, run the following manually with CLI logins. Use an OpenRouter model ID and set `OPENROUTER_API_KEY` to check that route instead of Go.
 
 ```sh
-cd spike
-bun install --frozen-lockfile
-bun claude/index.ts claude-opus-5-5 bench
-bun claude/index.ts claude-sonnet-5-5 control
-bun claude/index.ts claude-sonnet-5-5 worker
+bun scripts/live-check.ts gpt-6.2-sol claude-sonnet-5-5 opencode-go/glm-5.3-flash
 ```
 
 | Model | First text in ms | Median | Turn in ms | Median |
@@ -20,11 +16,11 @@ bun claude/index.ts claude-sonnet-5-5 worker
 | claude-sonnet-5-5 | 2853, 2206, 2256 | 2256 | 2865, 2215, 2265 | 2265 |
 | claude-haiku-5-5 | 3189, 1739, 2753 | 2753 | 3213, 1750, 2761 | 2761 |
 
-Three consecutive sends per process. [Runner](../../spike/common.ts) measures from writing the user frame to first nonempty stream_event with event.delta.type=text_delta and to result. The first send includes CLI initialization. Here visible text was typically OK after tool calls, so avoid comparing directly to a pre-tool Codex delta. Arguments and results stream to stdout. Reports persist under the printed ignored run directory.
+Three consecutive sends per process. The runner measured from writing the user frame to first nonempty stream_event with event.delta.type=text_delta and to result. The first send includes CLI initialization. Here visible text was typically OK after tool calls, so avoid comparing directly to a pre-tool Codex delta. Arguments and results stream to stdout. Reports persist under the printed ignored run directory.
 
 ## Wire and roles
 
-[Driver](../../spike/claude/index.ts) launches the following with absolute paths and selected model substituted.
+The driver launched the following with absolute paths and selected model substituted.
 
 ```sh
 claude -p --input-format stream-json --output-format stream-json --verbose \
@@ -49,3 +45,7 @@ Keep stdin open and write one JSON object per line. The second example cancels a
 start(options, savedId?) launches the CLI and validates model, session_id and tools at first init. Serialize send(text) and emit text deltas, assistant message.content tool_use blocks, user tool_result blocks matched by tool_use_id, then one terminal event. interrupt() sends the control frame and drains through result before new input. stop() closes stdin with a bounded wait. health() can check `claude auth status` exit status and cache rate events, treating absent quota as unknown.
 
 Error types from [Claude Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript) and @anthropic-ai/claude-agent-sdk 0.3.357 sdk.d.ts, without exhausting quota or logging out. Inspect assistant.error for authentication_failed, rate_limit or billing_error. A rate_limit_event carries rate_limit_info.status (allowed, allowed_warning or rejected), optional rateLimitType and resetsAt. Use rejected plus the window for subscription exhaustion. A warning alone should keep the session live. Preserve result.errors and process exit separately when no typed cause arrives.
+
+## Adapter choices
+
+The adapter supplies a UUID via `--session-id` for new sessions and checks init on the first turn. It preapproves the named MCP servers. Workers keep default permission handling and require the shell sandbox. Reviewers get Read, Glob and Grep. API-key sessions use [ANTHROPIC_API_KEY](https://code.claude.com/docs/en/env-vars).
