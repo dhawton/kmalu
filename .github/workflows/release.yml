@@ -1,0 +1,42 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - name: Validate release tag
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]{4}\.(0[1-9]|1[0-2])\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Invalid CalVer tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+      - run: bun install --frozen-lockfile
+      - run: bun test src
+      - run: bun run typecheck
+      - name: Build standalone binaries
+        run: |
+          bun scripts/generate-version.ts
+          bun build --compile --target=bun-darwin-arm64 src/cli.ts --outfile dist/kmalu-darwin-arm64
+          bun build --compile --target=bun-linux-x64 src/cli.ts --outfile dist/kmalu-linux-x64
+          expected="kmalu ${GITHUB_REF_NAME#v} (build $GITHUB_RUN_NUMBER, $(git rev-parse --short=7 HEAD))"
+          [[ "$(dist/kmalu-linux-x64 --version)" == "$expected" ]]
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            dist/kmalu-darwin-arm64 dist/kmalu-linux-x64

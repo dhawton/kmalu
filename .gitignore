@@ -4,3 +4,4 @@ node_modules/
 PLAN.md
 .worktrees/
 .orch/
+/src/version.generated.ts

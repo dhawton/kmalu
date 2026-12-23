@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { z } from "zod";
+import defaultsPath from "../../defaults/models.toml" with { type: "file" };
 import { CHAIN_NAMES, ModelsSchema, WorkspaceSchema, type Models, type Workspace } from "./schema";
 
-export const DEFAULTS_PATH = join(import.meta.dir, "..", "..", "defaults", "models.toml");
+export const DEFAULTS_PATH = defaultsPath;
 
 export interface Config {
   /** Workspace folder (absolute). */

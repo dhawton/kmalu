@@ -107,3 +107,11 @@ describe("kmalu route", () => {
     expect((await cli("nope")).code).toBe(2);
   });
 });
+
+test("both version commands print the build metadata", async () => {
+  const flag = await cli("--version");
+  expect(flag.code).toBe(0);
+  expect(flag.err).toBe("");
+  expect(flag.out).toMatch(/^kmalu .+ \(build .+, (?:[0-9a-f]{7,}|unknown)\)$/);
+  expect(await cli("version")).toEqual(flag);
+});
