@@ -418,9 +418,7 @@ export class Daemon {
   /** "lgtm 12" or "lgtm owner/repo#12" from the user approves that PR for the `lgtm` tool. */
   private noteApprovals(text: string) {
     this.restartApproved = RESTART_REQUEST.test(text);
-    for (const m of text.matchAll(/\blgtm\s+(?:([\w.-]+\/[\w.-]+)#|#)?(\d+)\b/gi)) {
-      this.approvedPrs.add(m[1] ? `${m[1]}#${m[2]}` : m[2]!);
-    }
+    for (const pr of lgtmPrs(text)) this.approvedPrs.add(pr);
     this.save();
   }
 
@@ -772,4 +770,17 @@ export function workerAccess(cwd: string): WorkerAccess {
   };
   const inside = real(dir).startsWith(real(cwd) + "/");
   return inside ? {} : { writable: [real(dir)] };
+}
+
+/**
+ * The PRs one user message approves: "lgtm 12", "lgtm #12", "lgtm owner/repo#12", and lists after one "lgtm" such as
+ * "lgtm 33 and 37", "lgtm 33, 37" or "lgtm 33 & owner/repo#4". A list ends at the first word that is not a PR.
+ */
+export function lgtmPrs(text: string): string[] {
+  const ref = String.raw`(?:[\w.-]+\/[\w.-]+#|#)?\d+\b`;
+  const out: string[] = [];
+  for (const list of text.matchAll(new RegExp(String.raw`\blgtm\s+(${ref}(?:\s*(?:,|&|\band\b|\s)\s*${ref})*)`, "gi"))) {
+    for (const m of list[1]!.matchAll(/(?:([\w.-]+\/[\w.-]+)#|#)?(\d+)\b/g)) out.push(m[1] ? `${m[1]}#${m[2]}` : m[2]!);
+  }
+  return out;
 }
