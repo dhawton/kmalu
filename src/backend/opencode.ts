@@ -85,7 +85,7 @@ export class OpencodeBackend extends CliBackend {
       provider: { [provider]: { models: { [slug]: { options } } } },
     });
     let cmd = ["opencode", "acp"];
-    if (opts.role === "worker") {
+    if (opts.role === "worker" && (readOnly || !this.access.admin)) {
       this.temp = mkdtempSync(join(tmpdir(), "kmalu-"));
       env.TMPDIR = env.TMP = env.TEMP = this.temp;
       cmd = sandboxCommand(opts.cwd, this.temp, env, cmd, this.access.writable, readOnly);

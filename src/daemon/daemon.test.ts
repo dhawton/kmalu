@@ -5,10 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ClaudeBackend } from "../backend/claude";
+import type { ModelSpec } from "../backend/types";
 import { ORCH } from "../bus";
 import type { Config } from "../config";
 import { makeConfig } from "../testing/config";
-import { CLI_PATH, Daemon, DaemonLockedError, type DaemonOptions } from "./daemon";
+import { CLI_PATH, Daemon, DaemonLockedError, defaultBackend, type DaemonOptions } from "./daemon";
 import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
@@ -825,12 +826,18 @@ describe("kmalu tools (the MCP relay process)", () => {
     const relayEnv = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!).mcpServers.kmalu.env;
     expect(relayEnv).toEqual({ [SOCKET_ENV]: d.socketPath, [TOKEN_FILE_ENV]: file });
     expect(relayEnv[TOKEN_ENV]).toBeUndefined();
+    const tools = await connect(d.socketPath);
+    tools.send({ type: "hello", v: PROTOCOL_VERSION, client: "tools", token });
+    await tools.wait(m => m.type === "welcome");
+    tools.send({ type: "grant", task: "app-10", grant: "admin" });
+    expect(await tools.wait(m => m.type === "error")).toMatchObject({ message: "a tools client cannot send grant" });
+    tools.close();
     const transport = new StdioClientTransport({ command: process.execPath, args: [CLI_PATH, "tools"], env: relayEnv });
     const client = new McpClient({ name: "test", version: "1" });
     await client.connect(transport);
     try {
       const names = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(names).toEqual(["ask", "claim", "git_fetch", "inbox", "msg", "peers", "release", "report", "review_run", "ship"]);
+      expect(names).toEqual(["ask", "claim", "git_fetch", "inbox", "msg", "peers", "release", "report", "request_grant", "review_run", "ship"]);
       const r = (await client.callTool({ name: "report", arguments: { kind: "progress", text: "via relay" } })) as { content: { text: string }[] };
       expect(r.content[0]!.text).toContain("sent");
       expect(d.bus.log.read().at(-1)).toMatchObject({ kind: "report", from: "app-10", text: "via relay" });
@@ -1001,5 +1008,321 @@ describe("umbrella projects", () => {
     expect(await d.host.taskStart({ project: "mono", brief: "x", id: "u-w" })).toContain("give repo");
     expect(await d.host.taskStart({ project: "mono", brief: "x", id: "u-o", readOnly: true })).toContain("started u-o");
     expect(d.tasks.get("u-o")!.branch).toBe("");
+  });
+});
+
+describe("temporary worker grants", () => {
+  const task = { id: "demo", project: "app", brief: "Do the task." };
+  // Exercise the real CLI and controlling terminal, without inheriting agent markers.
+  async function interactive(d: Daemon, args: string[], answer: string, env: Record<string, string> = {}) {
+    let output = "";
+    let sent = false;
+    const p = Bun.spawn([process.execPath, CLI_PATH, ...args, d.config.dir], {
+      env: { NO_COLOR: "1", ...env }, timeout: 3000,
+      terminal: { data(tty, data) {
+        output += Buffer.from(data).toString();
+        if (!sent && output.includes("to confirm:")) {
+          sent = true;
+          tty.write(answer + "\n");
+        }
+      } },
+    });
+    try {
+      const code = await p.exited;
+      return { code, text: output.replaceAll("\r", "").trim() };
+    } finally { p.terminal?.close(); }
+  }
+
+  const cli = (d: Daemon, ...args: string[]) => interactive(d, args, `${args[0]} ${args[1]} ${args[2]?.split(":")[0]}`);
+
+  test("redirected input and tool environments cannot confirm, and listing works in a pipe", async () => {
+    const { d } = await start(workspace(), new FakeAgents({}));
+    await d.host.taskStart(task);
+    const pipe = async (...argv: string[]) => {
+      const proc = Bun.spawn([process.execPath, CLI_PATH, ...argv, d.config.dir], {
+        env: {}, stdin: new Blob(["grant demo\nrevoke demo\n"]), stdout: "pipe", stderr: "pipe",
+      });
+      return { code: await proc.exited, out: await new Response(proc.stdout).text(), err: await new Response(proc.stderr).text() };
+    };
+    for (const action of ["grant", "revoke"]) {
+      const args = [action, "demo", "admin"];
+      expect(await pipe(...args)).toMatchObject({ code: 1, err: expect.stringContaining("TTY") });
+      for (const marker of ["KMALU_AGENT", "KMALU_ROLE", TOKEN_ENV, SOCKET_ENV, TOKEN_FILE_ENV]) {
+        const denied = await interactive(d, args, action + " demo", { [marker]: "" });
+        expect(denied.code).toBe(1);
+        expect(denied.text).toContain(marker);
+        expect(denied.text).not.toContain("to confirm:");
+      }
+    }
+    expect(await pipe("grants")).toMatchObject({ code: 0, out: "no active grants\n" });
+    expect(d.bus.log.read().some(e => e.kind === "grant" || e.kind === "revoke")).toBe(false);
+  });
+
+  test("real backend adapters pass the worker markers through fake CLI shells", async () => {
+    const fakes = new FakeAgents({});
+    const { d } = await start(workspace(), fakes);
+    await d.host.taskStart(task);
+    const runner = d.runners.get("demo")!;
+    await runner.whenIdle();
+    const first = fakes.last("demo")!.starts[0]!;
+    expect(first.env).toEqual({ KMALU_AGENT: "demo", KMALU_ROLE: "worker" });
+    const bin = join(d.config.dir, "bin");
+    mkdirSync(bin);
+    const specs: ModelSpec[] = [
+      { backend: "claude", key: "test", model: "model", provider: "anthropic", auth: { kind: "login" } },
+      { backend: "codex", key: "test", model: "model", provider: "openai", auth: { kind: "login" } },
+      { backend: "opencode", key: "test", model: "opencode-go/model", provider: "opencode-go", auth: { kind: "login" } },
+    ];
+    for (const spec of specs) {
+      if (spec.backend === "opencode" && process.platform !== "darwin") continue;
+      symlinkSync(join(import.meta.dir, "../backend/fixtures/cli.ts"), join(bin, spec.backend));
+      const backend = defaultBackend(spec, "worker", runner.access);
+      try {
+        await backend.start({ ...first, env: {
+          ...first.env, PATH: bin + ":" + dirname(process.execPath), TEST_GRANT_CLI: CLI_PATH,
+          TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify(runner.access.writable ?? []),
+        } });
+        if (spec.backend === "claude") expect((await Array.fromAsync(backend.send("ok"))).at(-1)?.type).toBe("turn_end");
+      } finally { await backend.stop(); }
+    }
+  });
+
+  test("write and socket grants exclude daemon controls, their ancestors, descendants and aliases", async () => {
+    const config = workspace();
+    const sockDir = join(config.dir, "sock");
+    mkdirSync(sockDir);
+    const { d } = await start(config, new FakeAgents({}), undefined, { socketPath: join(sockDir, "d.sock") });
+    await d.host.taskStart(task);
+    await d.runners.get(task.id)!.whenIdle();
+    const alias = join(config.dir, "alias");
+    symlinkSync(d.dir, alias);
+    const safe = join(config.dir, ".kmalu-cache");
+    mkdirSync(safe);
+    for (const prefix of ["write:", "socket:"]) {
+      for (const path of [d.dir, config.dir, dirname(config.dir), sockDir, alias, join(alias, "tokens"), join(d.dir, "sessions")]) {
+        const change = d.grants.handle({ type: "grant", task: "demo", grant: prefix + path }, async () => true);
+        await expect(change).rejects.toThrow("overlaps kmalu daemon controls");
+      }
+    }
+    expect(d.bus.log.read().filter(e => e.kind === "grant")).toHaveLength(0);
+    expect(await d.grants.handle({ type: "grant", task: "demo", grant: "socket:" + safe }, async () => true)).toContain("Granted");
+    await d.runners.get(task.id)!.whenIdle();
+    await d.stop();
+    // A replacement may move its control socket into a formerly safe folder.
+    const { d: next } = await start(config, new FakeAgents({}), undefined, { socketPath: join(safe, "d.sock") });
+    expect(await next.grants.handle({ type: "grants" }, async () => false)).toBe("no active grants");
+    expect(next.bus.log.read().find(e => e.kind === "expire")?.meta?.reason).toBe("expired or invalid");
+  });
+
+  test("CLI and socket changes need confirmation. MCP can only propose", async () => {
+    const calls: { text: string; isError: boolean }[] = [];
+    const fakes = new FakeAgents({
+      demo: async t => {
+        if (t.n !== 1) return;
+        for (const name of ["grant", "revoke", "request_grant"])
+          calls.push(await t.call(name, { grant: "write:/a's folder", why: "test" }));
+        calls.push(await t.call("request_grant", { grant: "admin", why: "test", task: "other" }));
+      },
+      [ORCH]: async t => {
+        if (!t.input.includes("Use ask_user")) return;
+        await t.call("ask_user", { question: t.input });
+      },
+    });
+    const { d } = await start(workspace(), fakes);
+    await d.host.taskStart(task);
+    await until(() => d.questions().length === 1 && calls.length === 4);
+    expect(calls.map(c => c.isError)).toEqual([true, true, false, true]);
+    expect(d.bus.openAsks()).toHaveLength(0);
+    const q = d.questions()[0]!;
+    expect(q.text).toContain(`kmalu grant 'demo' 'write:/a'\\''s folder' --for 2h '${d.config.dir}'`);
+    d.userReply(q.id, "yes");
+    const refused = await interactive(d, ["grant", "demo", "admin"], "yes");
+    expect(refused.code).toBe(1);
+    expect(refused.text).toContain(`kmalu grant 'demo' 'admin' --for 2h '${d.config.dir}'`);
+    expect(refused.text).toContain("confirmation failed");
+    for (const client of ["cli", "view"] as const) {
+      const c = await connect(d.socketPath);
+      c.send({ type: "hello", v: PROTOCOL_VERSION, client });
+      await c.wait(m => m.type === "welcome");
+      c.send({ type: "grant", task: "demo", grant: "admin" });
+      if (client === "cli") {
+        await c.wait(m => m.type === "grant_prompt");
+        expect(d.tasks.get("demo")?.grants).toBeUndefined();
+        c.send({ type: "grant_confirm", id: "wrong" });
+      }
+      expect(await c.wait(m => m.type === "error")).toMatchObject({ type: "error" });
+      c.close();
+    }
+    expect(await cli(d, "grants")).toEqual({ code: 0, text: "no active grants" });
+    expect(d.bus.log.read().filter(e => e.kind === "grant")).toHaveLength(0);
+  });
+
+  test("grant, renew, stack and revoke resume the same session and restore the base policy", async () => {
+    const fakes = new FakeAgents({});
+    let now = Date.UTC(2026, 0, 1);
+    const { d } = await start(workspace({ workers: { hosts: ["base.example"] } }), fakes, undefined,
+      { grantClock: () => now });
+    await d.host.taskStart(task);
+    const runner = d.runners.get("demo")!;
+    await runner.whenIdle();
+    const session = runner.session!.id;
+    const base = runner.access;
+    const change = async (...args: string[]) => {
+      const result = await cli(d, args[0]!, "demo", ...args.slice(1));
+      expect(result.code).toBe(0);
+      await runner.whenIdle();
+      const last = fakes.last("demo")!;
+      expect(last.starts[0]!.resumeId).toBe(session);
+      expect(last.starts[0]!.env).toEqual({ KMALU_AGENT: "demo", KMALU_ROLE: "worker" });
+      return last.access;
+    };
+    expect(await change("grant", "host:extra.example")).toEqual({ ...base, hosts: ["base.example", "extra.example"] });
+    expect((await cli(d, "grants")).text).toContain("2026-01-01T02:00:00.000Z");
+    now += 1000;
+    await change("grant", "host:extra.example", "--for", "24h");
+    expect((await cli(d, "grants")).text.split("\n")).toHaveLength(1);
+    expect((await cli(d, "grants")).text).toContain("2026-01-02T00:00:01.000Z");
+    const dir = join(d.config.dir, "extra");
+    mkdirSync(dir);
+    await change("grant", "write:" + dir);
+    const narrow = await change("grant", "socket:" + dir);
+    expect(narrow).toEqual({ ...base, hosts: ["base.example", "extra.example"], writable: [...base.writable!, dir], sockets: [dir] });
+    expect(await change("grant", "admin")).toEqual({ ...narrow, admin: true, sandbox: "off" });
+    const refused = await interactive(d, ["revoke", "demo", "all"], "grant demo");
+    expect(refused.code).toBe(1);
+    expect(refused.text).toContain(`kmalu revoke 'demo' 'all' '${d.config.dir}'`);
+    expect((await cli(d, "grants")).text).toContain("demo admin");
+    expect(await change("revoke", "admin")).toEqual(narrow);
+    expect(await change("revoke", "all")).toEqual(base);
+    expect(d.bus.log.verify().ok).toBe(true);
+    const audit = d.bus.log.read().filter(e => ["grant", "revoke"].includes(e.kind));
+    expect(audit.map(e => e.kind)).toEqual(["grant", "grant", "grant", "grant", "grant", "revoke", "revoke"]);
+    expect(audit[0]).toMatchObject({ to: "demo", from: "user", meta: { grants: [{ name: "host:extra.example", expires: Date.UTC(2026, 0, 1, 2) }] } });
+  });
+
+  test("active grants survive restart, downtime counts, closing and reusing a task never restores access", async () => {
+    const fakes = new FakeAgents({});
+    const config = workspace();
+    let now = 100;
+    const options = { grantClock: () => now };
+    const { d } = await start(config, fakes, undefined, options);
+    await d.host.taskStart(task);
+    await d.runners.get("demo")!.whenIdle();
+    const session = d.runners.get("demo")!.session!.id;
+    await cli(d, "grant", "demo", "admin", "--for", "1m");
+    await cli(d, "grant", "demo", "host:example.org");
+    await d.runners.get("demo")!.whenIdle();
+    await d.stop();
+    now += 60000;
+    const { d: next } = await start(config, fakes, undefined, options);
+    await next.runners.get("demo")!.whenIdle();
+    const rec = fakes.last("demo")!;
+    expect(rec.access).toMatchObject({ sandbox: "fenced", hosts: ["example.org"] });
+    expect(rec.starts[0]?.resumeId).toBe(session);
+    expect(rec.inputs[0]).toContain("expired or invalid: admin");
+    expect(next.bus.log.read().find(e => e.kind === "expire")).toMatchObject({ to: "demo", meta: { grants: [{ name: "admin" }] } });
+    expect((await cli(next, "grants")).text).not.toContain("admin");
+    await next.host.taskClose({ id: "demo" });
+    await next.host.taskStart(task);
+    await next.runners.get("demo")!.whenIdle();
+    expect(fakes.last("demo")!.access.hosts).toEqual([]);
+    expect((await cli(next, "grants")).text).toBe("no active grants");
+  });
+
+  test("restart rejects a locally inserted permission without a matching audit entry", async () => {
+    const fakes = new FakeAgents({});
+    const config = workspace();
+    const { d } = await start(config, fakes);
+    await d.host.taskStart(task);
+    await d.runners.get("demo")!.whenIdle();
+    const issued = Date.now();
+    d.tasks.get("demo")!.grants = [{ name: "admin", issued, expires: issued + 3600000 }];
+    await d.stop();
+    const { d: next } = await start(config, fakes);
+    expect((await cli(next, "grants")).text).toBe("no active grants");
+    await next.runners.get("demo")!.whenIdle();
+    expect(fakes.last("demo")!.inputs[0]).toContain("could not be verified");
+    expect(next.bus.log.read().find(e => e.kind === "expire")).toMatchObject({ to: "demo", meta: { reason: "unverified at restart" } });
+    next.userInput("demo", "continue");
+    await next.runners.get("demo")!.whenIdle();
+    expect(fakes.last("demo")!.access).toEqual(next.runners.get("demo")!.access);
+  });
+
+  test("restoration drops a changed deadline and rejects even a verified admin on a read-only task", async () => {
+    const fakes = new FakeAgents({});
+    const config = workspace();
+    const options = { grantClock: () => 0 };
+    const { d } = await start(config, fakes, undefined, options);
+    await d.host.taskStart(task);
+    await d.runners.get("demo")!.whenIdle();
+    await cli(d, "grant", "demo", "admin");
+    await cli(d, "grant", "demo", "host:example.org");
+    await d.runners.get("demo")!.whenIdle();
+    const record = d.tasks.get("demo")!;
+    record.readOnly = true;
+    record.grants!.find(g => g.name === "host:example.org")!.expires++;
+    await d.stop();
+    const { d: next } = await start(config, fakes, undefined, options);
+    await next.runners.get("demo")!.whenIdle();
+    expect(fakes.last("demo")!.access).toMatchObject({ readOnly: true, hosts: [] });
+    expect(fakes.last("demo")!.access.admin).toBeUndefined();
+    expect(next.bus.log.read().filter(e => e.kind === "expire").map(e => e.meta?.reason)).toEqual(["unverified at restart", "expired or invalid"]);
+    expect((await cli(next, "grants")).text).toBe("no active grants");
+  });
+
+  test("expiry during a turn withdraws at the next edge and wakes the worker", async () => {
+    const gate = Promise.withResolvers<void>();
+    let now = 0;
+    const fakes = new FakeAgents({ demo: async t => {
+      if (t.input.includes("Granted demo admin")) await gate.promise;
+      await t.call("report", { kind: "progress", text: "ok" });
+    } });
+    const { d } = await start(workspace(), fakes, undefined, { grantClock: () => now });
+    await d.host.taskStart(task);
+    const runner = d.runners.get("demo")!;
+    await runner.whenIdle();
+    await cli(d, "grant", "demo", "admin");
+    await until(() => fakes.inputs("demo").some(i => i.includes("Granted demo admin")));
+    now = 7200000;
+    d.grants.sweep();
+    expect(fakes.last("demo")!.access.admin).toBe(true);
+    gate.resolve();
+    await runner.whenIdle();
+    expect(fakes.last("demo")!.access).toEqual(runner.access);
+    expect(fakes.last("demo")!.inputs[0]).toContain("expired or invalid: admin");
+  });
+
+  test("task closure invalidates in-flight approval, even with the same task name", async () => {
+    const approval = Promise.withResolvers<boolean>();
+    const { d } = await start(workspace(), new FakeAgents({}));
+    await d.host.taskStart(task);
+    const result = d.grants.handle({ type: "grant", task: "demo", grant: "admin" }, () => approval.promise);
+    await expect(d.grants.handle({ type: "grant", task: "demo", grant: "admin" }, async () => true)).rejects.toThrow("awaiting approval");
+    await d.host.taskClose({ id: "demo" });
+    await d.host.taskStart(task);
+    approval.resolve(true);
+    await expect(result).rejects.toThrow("no longer active");
+    expect(d.tasks.get("demo")?.grants).toBeUndefined();
+  });
+
+  test("effective read-only, bad task, duration, host and path fail before authorization", async () => {
+    const config = workspace();
+    config.workspace.projects.app!.read_only = true;
+    config.workspace.workers.sandbox = "off";
+    const fakes = new FakeAgents({});
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ ...task, model: "sol" });
+    await d.runners.get("demo")!.whenIdle();
+    for (const [id, grant, extra] of [["orch", "admin"], ["nobody", "admin"], ["demo", "admin"], ["demo", "write:" + config.dir],
+      ["demo", "host:*"], ["demo", "socket:relative"], ["demo", "host:x", "25h"]]) {
+      const bad = await cli(d, "grant", id!, grant!, ...(extra ? ["--for", extra] : []));
+      expect(bad.code).toBe(1);
+      expect(bad.text).not.toContain("to confirm:");
+    }
+    const grant = await cli(d, "grant", "demo", "host:example.org");
+    expect(grant.code).toBe(0);
+    expect(grant.text).toContain("Inactive on the current backend (codex)");
+    await d.runners.get("demo")!.whenIdle();
+    expect(fakes.last("demo")!.access).toMatchObject({ readOnly: true, hosts: ["example.org"] });
   });
 });

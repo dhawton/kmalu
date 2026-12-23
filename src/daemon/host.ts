@@ -4,6 +4,7 @@ import { selfCommand } from "../self";
 // task_close removes only what kmalu made. review_run starts the fixed review models as reviewer agents.
 import { existsSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
+import { TASK_ID, type Grant } from "../grants/policy";
 import { ORCH, type Message } from "../bus";
 import { expandPath } from "../config";
 import type { Assignment, Candidate } from "../router";
@@ -22,6 +23,7 @@ export const realExec: Exec = async (cmd, cwd) => {
 
 /** A task: one worker in one worktree. Saved in the daemon state. */
 export interface TaskRec {
+  grants?: Grant[];
   id: string;
   project: string;
   brief: string;
@@ -69,7 +71,6 @@ interface ReviewRec {
 export type SavedReview = Omit<ReviewRec, "reviewers" | "timer" | "finishing"> & { reviewers: Record<string, { name: string; result?: string; error?: string }> };
 
 const MAX_OUT = 100_000;
-const TASK_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 /** Fill {repo} and {id} in one pass, so a value is never read as a placeholder or as a `$` pattern. */
 export const fillWorktree = (template: string, repo: string, id: string) => template.replace(/\{(repo|id)\}/g, (_, k: string) => (k === "repo" ? repo : id));
 const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n[output cut]` : s);

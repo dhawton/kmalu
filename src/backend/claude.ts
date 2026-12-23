@@ -52,9 +52,8 @@ export class ClaudeBackend extends CliBackend {
       filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: this.access.writable ?? [] },
       network: {
         allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true,
-        // Unix sockets only in the worktree and in the temp folder Claude gives sandboxed commands (TMPDIR), never
-        // elsewhere (no SSH agent, no Docker socket). Tests that start a local server on a socket need this.
-        allowUnixSockets: [...real(opts.cwd), ...claudeTemp()],
+        // Worktree, Claude temp, and explicitly granted socket directories only.
+        allowUnixSockets: [...real(opts.cwd), ...claudeTemp(), ...(this.access.sockets ?? [])],
       },
     } };
     const workerFlags = fenced

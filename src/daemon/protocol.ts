@@ -16,6 +16,7 @@
 // Versioning: `v` in `hello` and `welcome` is PROTOCOL_VERSION. The daemon refuses a client whose major version
 // differs. A change that only adds optional fields or new message types does not bump the version; a client must
 // ignore message types and fields it does not know. Any other change bumps it and is announced to the `view` worker.
+import type { GrantRequest } from "../grants/service";
 import type { AgentRole, AgentState } from "../bus/types";
 
 export const PROTOCOL_VERSION = 1;
@@ -113,6 +114,9 @@ export type AgentEvent =
 // ---- client → daemon --------------------------------------------------------------------------------------------
 
 export type ClientMessage =
+  | GrantRequest
+  /** Interactive CLI acknowledges the validated operation on this connection. */
+  | { type: "grant_confirm"; id: string }
   | { type: "hello"; v: number; client: "view" | "tools" | "cli"; token?: string }
   // view / cli
   /** All agents and the open questions. Answered with `status`. */
@@ -150,6 +154,8 @@ export interface ToolInfo {
 }
 
 export type DaemonMessage =
+  | { type: "grant_prompt"; id: string; action: string }
+  | { type: "grant_result"; text: string }
   | { type: "welcome"; v: number; workspace: string; profile: string; pid: number; owner: string; agent?: string }
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }

@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import { workerPolicy } from "../grants/policy";
 import { ClaudeBackend } from "./claude";
 import { CodexBackend } from "./codex";
 import { OpencodeBackend } from "./opencode";
@@ -219,4 +220,47 @@ test("the orchestrator in full access runs like an ordinary CLI session, in ever
   // Only the orchestrator reads the flag: a reviewer with it set stays read-only.
   const { defaultBackend } = await import("../daemon/daemon");
   await okay(defaultBackend(spec, "reviewer", { fullAccess: true }), undefined, { ...opts, role: "reviewer", env: { ...opts.env, TEST_ROLE: "reviewer" } });
+});
+
+test("grant policies on resume keep Claude fenced except for admin and preserve Codex full access", async () => {
+  const { defaultBackend } = await import("../daemon/daemon");
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), "grant-")));
+  const env = { ...opts.env, TEST_ROLE: "worker" };
+  try {
+    for (const admin of [false, true]) {
+      const names = ["host:extra.example", "write:" + extra, "socket:" + extra, ...(admin ? ["admin"] : [])];
+      const access = workerPolicy({ sandbox: "fenced" }, names.map(name => ({ name, issued: 1, expires: 100 })));
+      for (const model of [spec, claude]) {
+        const backend = defaultBackend(model, "worker", access);
+        const checks: Record<string, string> = admin ? { TEST_SANDBOX: "off" } : {
+          TEST_HOSTS: JSON.stringify(["extra.example"]), TEST_WRITABLE: JSON.stringify([extra]), TEST_SOCKET: extra,
+        };
+        try {
+          const start = await backend.start({ ...opts, resumeId: "saved", role: "worker", env: { ...env, ...checks } });
+          expect(start.sessionId).toBe("saved");
+          if (model === claude) expect((await collect(backend, "ok"))[0]?.type).toBe("warning");
+        } finally { await backend.stop(); }
+      }
+    }
+  } finally { rmSync(extra, { recursive: true }); }
+});
+
+test.skipIf(process.platform !== "darwin")("OpenCode resumes with only the requested writes, admin lifts the sandbox, then it returns", async () => {
+  const extra = mkdtempSync(join(tmpdir(), "granted-"));
+  const outside = mkdtempSync(join(tmpdir(), "outside-"));
+  try {
+    for (const names of [["write:" + extra], ["admin"], ["host:extra.example", "socket:" + extra], []]) {
+      const access = workerPolicy({ sandbox: "off" }, names.map(name => ({ name, issued: 1, expires: 100 })));
+      const b = new OpencodeBackend(go, access);
+      const probes = { [join(extra, "a")]: names.includes("admin") || names.includes("write:" + extra),
+        [join(outside, "b")]: names.includes("admin") };
+      try {
+        const start = await b.start({ ...opts, resumeId: "saved", role: "worker",
+          env: { ...opts.env, TEST_ROLE: "worker", TEST_PROBES: JSON.stringify(probes) } });
+        expect(start.sessionId).toBe("saved");
+      } finally { await b.stop(); }
+    }
+  } finally {
+    for (const dir of [extra, outside]) rmSync(dir, { recursive: true });
+  }
 });

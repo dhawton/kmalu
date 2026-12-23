@@ -2,6 +2,7 @@
 // write the transcript, hand over to a new model when the router switches, and deliver bus messages at turn edges.
 import type { WorkerAccess } from "../backend/process";
 import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role } from "../backend/types";
+import { workerPolicy, type Grant } from "../grants/policy";
 import type { Bus } from "../bus";
 import { runTurn, type Assignment, type Candidate, type RetryPolicy, type Router, type SwitchRecord } from "../router";
 import { buildHandover, SessionStore, TurnRecorder, type ModelSummarizer } from "../session";
@@ -39,6 +40,7 @@ export interface RunnerInit {
   sessionsDir: string;
   /** Extra sandbox access for a worker (the repo's git common dir). */
   access?: WorkerAccess;
+  grants?: () => Grant[];
   /** Saved backend session (daemon restart): resume it when the same model is picked. */
   session?: { id: string; target: string };
 }
@@ -64,6 +66,9 @@ export class AgentRunner {
   session?: { id: string; target: string };
   /** Covered escalation was used once. */
   escalated = false;
+  private grants?: () => Grant[];
+  // The grant service replaces this snapshot on every mutation, including renewal.
+  private launchedWith?: Grant[];
   private backend?: Backend;
   private candidate?: Candidate;
   private inputs: Input[] = [];
@@ -80,6 +85,7 @@ export class AgentRunner {
     this.systemPrompt = init.systemPrompt;
     this.assignment = init.assignment;
     this.access = init.access ?? {};
+    this.grants = init.grants;
     this.session = init.session;
     this.store = new SessionStore(init.sessionsDir, init.id);
   }
@@ -143,6 +149,16 @@ export class AgentRunner {
     this.backend = undefined;
   }
 
+  private policyChanged() {
+    const current = this.grants?.();
+    return (current?.length ? current : undefined) !== this.launchedWith;
+  }
+
+  private async retire() {
+    await this.backend?.stop().catch(() => {});
+    this.backend = undefined;
+  }
+
   private next(edge: boolean): Input | null {
     const { bus } = this.host;
     const busPrompt = edge ? bus.turnEdge(this.id).prompt : bus.wakeTurn(this.id).prompt;
@@ -158,6 +174,8 @@ export class AgentRunner {
     let edge = false;
     for (;;) {
       if (this.stopped) return;
+      // Even if inbox consumed the notice mid-turn, retire a stale backend before going idle.
+      if (this.backend && this.policyChanged()) await this.retire();
       // A failed agent stays failed until new user input or `retry()`.
       if (this.host.bus.state(this.id) === "failed") {
         if (!this.inputs.length) return;
@@ -200,7 +218,10 @@ export class AgentRunner {
       if (plan.notice) this.recordSwitch(plan.notice);
       let prefix = "";
       try {
-        prefix = await this.ensureBackend(plan.candidate);
+        do {
+          prefix = await this.ensureBackend(plan.candidate);
+        } while (!this.stopped && this.policyChanged());
+        if (this.stopped) return;
       } catch (e) {
         router.markFailed(plan.candidate.spec, { reason: "crash", message: (e as Error).message });
         this.host.emit(this.id, { type: "warning", message: `kmalu: ${this.id} ${plan.candidate.name} did not start: ${(e as Error).message}` });
@@ -231,6 +252,8 @@ export class AgentRunner {
     let badCalls = false;
     const restart = async () => {
       await backend.stop().catch(() => {});
+      // Do not relaunch a crashed backend with a policy withdrawn during this turn.
+      if (this.stopped || this.policyChanged()) throw Error("worker policy changed during retry");
       const r = await this.startBackend(backend, this.session?.target === targetOf(c.spec) ? this.session.id : undefined);
       this.session = { id: r.sessionId, target: targetOf(c.spec) };
       this.host.save();
@@ -281,7 +304,12 @@ export class AgentRunner {
   }
 
   private sessionOptions(resumeId?: string) {
-    return { role: this.role, cwd: this.cwd, systemPrompt: this.systemPrompt, mcpServers: [this.host.mcp(this.id)], ...(resumeId ? { resumeId } : {}) };
+    return {
+      role: this.role, cwd: this.cwd, systemPrompt: this.systemPrompt, mcpServers: [this.host.mcp(this.id)],
+      // Mark the backend itself so its shell commands inherit the interactive CLI guard.
+      env: { KMALU_AGENT: this.id, KMALU_ROLE: this.role },
+      ...(resumeId ? { resumeId } : {}),
+    };
   }
 
   private async startBackend(backend: Backend, resumeId?: string) {
@@ -300,11 +328,12 @@ export class AgentRunner {
    */
   private async ensureBackend(c: Candidate): Promise<string> {
     const target = targetOf(c.spec);
-    if (this.backend && this.candidate && targetOf(this.candidate.spec) === target) return "";
+    if (this.backend && this.candidate && targetOf(this.candidate.spec) === target && !this.policyChanged()) return "";
     const first = !this.candidate;
-    if (this.backend) await this.backend.stop().catch(() => {});
-    this.backend = undefined;
-    const backend = this.host.backend(c.spec, this.role, this.access);
+    if (this.backend) await this.retire();
+    const grants = this.grants?.() ?? [];
+    this.launchedWith = grants.length ? grants : undefined;
+    const backend = this.host.backend(c.spec, this.role, workerPolicy(this.access, grants));
     let resumed = false;
     if (this.session?.target === target) {
       try {
