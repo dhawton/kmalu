@@ -4,8 +4,10 @@ import { join, resolve } from "node:path";
 import { check } from "./check";
 import { ConfigError, loadConfig, ROUTES, type Route } from "./config";
 import { FileState, Router, statePath } from "./router";
+import { formatVersion, getVersion } from "./version";
 
 const USAGE = `usage:
+  kmalu --version | version                 print version, build and commit
   kmalu check [dir]                          validate <dir>/kmalu.toml (default: current folder)
   kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>
   kmalu view <agent> [--dir <workspace>]     follow one agent live and type to it (needs the daemon)`;
@@ -14,6 +16,10 @@ const USAGE = `usage:
 export async function main(argv: string[], out = console.log, err = console.error): Promise<number> {
   const [cmd, ...rest] = argv;
   switch (cmd) {
+    case "--version":
+    case "version":
+      out(formatVersion(getVersion()));
+      return 0;
     case "check": {
       const dir = resolve(rest[0] ?? ".");
       const r = await check(dir, { state: new FileState(statePath(dir)).load() });
