@@ -59,7 +59,7 @@ describe("tool sets", () => {
     const { client } = await connect("orchestrator", "orch");
     const list = await names(client);
     expect(list).toEqual(
-      ["answer", "ask_user", "gh_read", "greet", "lgtm", "log", "order", "peers", "review_run", "send_mail", "task_close", "task_start", "task_status"].sort(),
+      ["answer", "ask_user", "gh_read", "greet", "lgtm", "log", "order", "peers", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
     );
     for (const n of list) expect(n).not.toMatch(/shell|bash|exec|edit|write|patch|command|terminal/i);
   });

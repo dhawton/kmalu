@@ -82,6 +82,37 @@ const toldOrch = (d: Daemon, fakes: FakeAgents) => [...fakes.inputs(ORCH), ...(d
 const askId = (input: string) => /\[ask (m-[0-9a-f]+)/.exec(input)?.[1];
 
 describe("daemon", () => {
+  test("task_start attaches named workspace files and refuses unsafe ones; workspace_read lists and reads", async () => {
+    const config = workspace();
+    writeFileSync(join(config.dir, "spec.md"), "the spec text\n");
+    mkdirSync(join(config.dir, ".kmalu"), { recursive: true });
+    writeFileSync(join(config.dir, ".kmalu", "secret.txt"), "hidden");
+    const results: string[] = [];
+    const orch: Brain = async (t) => {
+      if (!t.input.includes("go")) return;
+      results.push((await t.call("task_start", { project: "app", brief: "Do it.", id: "att-1", attach: ["spec.md"] })).text);
+      results.push((await t.call("task_start", { project: "app", brief: "Do it.", id: "att-2", attach: [".kmalu/secret.txt"] })).text);
+      results.push((await t.call("task_start", { project: "app", brief: "Do it.", id: "att-3", attach: ["../x"] })).text);
+      results.push((await t.call("workspace_read", { path: "spec.md" })).text);
+      results.push((await t.call("workspace_read", { list: true })).text);
+      results.push((await t.call("workspace_read", { path: ".kmalu/secret.txt" })).text);
+    };
+    const fakes = new FakeAgents({ [ORCH]: orch, "*worker": async () => {} });
+    const { d } = await start(config, fakes);
+    d.userInput(ORCH, "go");
+    await until(() => results.length === 6, "tool results");
+    expect(results[0]).toContain("started att-1");
+    await until(() => fakes.inputs("att-1").length > 0, "worker brief");
+    expect(fakes.inputs("att-1")[0]).toContain("the spec text");
+    expect(results[1]).toContain("cannot start att-2");
+    expect(results[2]).toContain("cannot start att-3");
+    expect(d.tasks.has("att-2")).toBe(false);
+    expect(results[3]).toBe("the spec text\n");
+    expect(results[4]).toContain("spec.md");
+    expect(results[4]).not.toContain(".kmalu");
+    expect(results[5]).toContain("not readable");
+  });
+
   test("orchestrator starts a worker, the worker asks, the orchestrator answers, the worker reports done", async () => {
     const config = workspace();
     const orch: Brain = async (t) => {

@@ -3,11 +3,12 @@ import { z } from "zod";
 import { ALL, BusError, USER, renderDelivery } from "../bus";
 import type { Role } from "../backend/types";
 import type { CallInfo, ToolContext, ToolDef, ToolOutput } from "./types";
+import { MAX_ATTACH_FILES, WorkspaceFileError } from "./workspace-files";
 
 export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
-    "review_run",
+    "review_run", "workspace_read",
   ],
   worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
@@ -35,7 +36,7 @@ function define<S extends z.ZodType>(
         const out = await run(input as z.infer<S>, call);
         return typeof out === "string" ? { text: out } : out;
       } catch (e) {
-        if (e instanceof BusError) return { text: e.message, isError: true };
+        if (e instanceof BusError || e instanceof WorkspaceFileError) return { text: e.message, isError: true };
         throw e;
       }
     },
@@ -54,7 +55,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     // ---- orchestrator ---------------------------------------------------------------------------------------
     define(
       "task_start",
-      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one.`,
+      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one. Use \`attach\` for explicitly named files relative to the workspace.`,
       z.object({
         project: text,
         brief: text,
@@ -62,8 +63,16 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
         model: z.string().optional(),
         id: z.string().optional(),
         read_only: z.boolean().optional(),
+        attach: z.array(text).max(MAX_ATTACH_FILES).optional(),
       }),
-      async (i) => host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only }),
+      async (i) =>
+        host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only, attach: i.attach }),
+    ),
+    define(
+      "workspace_read",
+      "Read-only: list a folder of your workspace (`list: true`, no `path` = the root) or read one text file by relative path. Never `.kmalu`, key or login files. Size is bounded. To give a worker a file, use `attach` in task_start.",
+      z.object({ path: z.string().optional(), list: z.boolean().optional() }),
+      (i) => host.workspaceRead(i),
     ),
     define("task_close", "Close a task and its worker.", z.object({ id: text, force: z.boolean().optional() }), (i) =>
       host.taskClose(i),
