@@ -52,7 +52,9 @@ tab with `kmalu view <id>`, and the worker. `task_close` refuses a dirty worktre
 worktree kmalu made and deletes the branch only if it is merged (`git branch -d`). `review_run` starts the models of
 the `review` chain as reviewer agents in the reviewer tab and sends one summary to the caller. A review model that
 is down is left out, and the summary says so. A task review names the commit at its start: reviewers judge that
-commit, and the summary says so if the branch moved on during the review. The request also lists the orchestrator's
+commit, and the summary says so if the branch moved on during the review. The daemon runs git (or `gh` for a PR
+review, with `repo` when the PR is not in the workspace folder's repo) and writes the file list and diff into the
+request, because a reviewer may have only file-reading tools. A diff over 60 KB is cut. The request also lists the orchestrator's
 `order` and `answer` messages to the worker since the task started, newest last. They change the brief, so reviewers
 judge against the newest requirement, not against the first brief.
 
@@ -74,7 +76,9 @@ Files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 1
 
 ## Worker sandboxes
 
-`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only. The orchestrator
+`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only: Claude and
+OpenCode reviewers get only read, glob and grep; Codex reviewers keep the shell inside Codex's read-only sandbox, with
+no approvals. The orchestrator
 is read-only too, unless `[orchestrator] access = "full"` (see below).
 
 | Backend | fenced | off |
