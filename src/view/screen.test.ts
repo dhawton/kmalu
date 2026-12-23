@@ -7,7 +7,8 @@ describe("markdown", () => {
   test("headings, emphasis, code and links", () => {
     const format = (s: string) => markdown(s, 80, true, false).rows[0];
     expect(format("## Example")).toBe("\x1b[1;36mExample\x1b[0m");
-    expect(format("**bold** *italic* `a b`")).toBe("\x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[7ma b\x1b[0m");
+    expect(format("**bold** *italic* `a b`.")).toBe("\x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[33ma b\x1b[0m.");
+    expect(format("## `cmd` usage")).toBe("\x1b[33mcmd\x1b[0m \x1b[1;36musage\x1b[0m");
     expect(format("[docs](https://example.org)")).toBe("\x1b[4mdocs\x1b[0m \x1b[2mhttps://example.org\x1b[0m");
   });
 
