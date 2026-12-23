@@ -37,7 +37,7 @@ for await (const line of console) {
         assert.equal(flag("--permission-mode"), "acceptEdits");
         const sandbox = JSON.parse(flag("--settings")).sandbox;
         assert.deepEqual({ ...sandbox, network: undefined }, {
-          enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+          enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
           filesystem: { allowWrite: JSON.parse(process.env.TEST_WRITABLE ?? "[]") }, network: undefined,
         });
         for (const host of ["github.com", "registry.npmjs.org", "pypi.org", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
