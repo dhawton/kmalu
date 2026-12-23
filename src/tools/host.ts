@@ -13,6 +13,8 @@ export interface TaskStartInput {
   model?: string;
   id?: string;
   readOnly?: boolean;
+  /** Workspace files (relative paths) to attach to the brief. */
+  attach?: string[];
 }
 
 export interface GhReadInput {
@@ -38,6 +40,8 @@ export interface Host {
   taskStatus(input: { id?: string }): Promise<string>;
   /** Read-only GitHub query. */
   ghRead(input: GhReadInput): Promise<string>;
+  /** Read-only: list a workspace folder (no `path` = the root) or read one text file of the workspace. */
+  workspaceRead(input: { path?: string; list?: boolean }): Promise<string>;
   /** True only when the user said "lgtm <pr>" for this PR number. */
   prApproved(pr: number, repo?: string): Promise<boolean>;
   /** Does the project's `lgtm` action (comment, merge or off). */

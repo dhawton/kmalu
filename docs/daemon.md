@@ -54,6 +54,13 @@ is down is left out, and the summary says so. `lgtm` works only after the user t
 `lgtm owner/repo#<PR#>`), and it goes through the outward-action guard. What it does is set per project in
 kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr merge --squash`, `"off"` refuses.
 
+The orchestrator can call `workspace_read` with no arguments to list the workspace root, with
+`{ "path": "notes", "list": true }` to list a subfolder, or with `{ "path": "notes/spec.md" }` to read a file.
+Use `attach` on `task_start` to append up to eight explicitly named workspace files to the worker brief.
+Paths are relative to the daemon workspace. Listing, reading, and attaching exclude `.kmalu`, symbolic links,
+and protected key and login paths. Follow the workspace's `AGENTS.md` restrictions when selecting files.
+Files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 128 KiB combined.
+
 ## Worker sandboxes
 
 `[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers and the orchestrator are always

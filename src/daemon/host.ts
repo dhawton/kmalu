@@ -8,6 +8,7 @@ import { ORCH, type Message } from "../bus";
 import { expandPath } from "../config";
 import type { Candidate } from "../router";
 import type { GhReadInput, Host, ReviewRunInput, ShipInput, TaskStartInput } from "../tools";
+import { attachWorkspaceFiles, listWorkspace, readWorkspaceFile, WorkspaceFileError } from "../tools/workspace-files";
 import type { Daemon } from "./daemon";
 import type { Herd } from "./herdr";
 
@@ -103,6 +104,15 @@ export class DaemonHost implements Host {
     const id = (i.id ?? `${i.project.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${crypto.randomUUID().slice(0, 4)}`).toLowerCase();
     if (!TASK_ID.test(id)) return `bad task id "${id}": use lower-case letters, digits, ".", "_" and "-"`;
     if (this.d.runners.has(id) || this.d.tasks.has(id)) return `task ${id} exists already`;
+    let attached = "";
+    if (i.attach?.length) {
+      try {
+        attached = attachWorkspaceFiles(this.d.config.dir, i.attach);
+      } catch (e) {
+        if (e instanceof WorkspaceFileError) throw new WorkspaceFileError(`cannot start ${id}: ${e.message}`);
+        throw e;
+      }
+    }
     const assignment = { chain: i.type ?? "build", project: i.project, ...(i.model ? { model: i.model } : {}) } as const;
     let pick: Candidate | undefined;
     try {
@@ -126,7 +136,7 @@ export class DaemonHost implements Host {
 
     const readOnly = i.readOnly ?? cfg.read_only;
     const task: TaskRec = {
-      id, project: i.project, brief: i.brief, ...(i.type ? { type: i.type } : {}), ...(i.model ? { model: i.model } : {}),
+      id, project: i.project, brief: attached ? `${i.brief}\n\n## Attached files\n${attached}` : i.brief, ...(i.type ? { type: i.type } : {}), ...(i.model ? { model: i.model } : {}),
       readOnly, repo, worktree, branch, base, created: { worktree: true, branch: !hasBranch }, at: new Date().toISOString(),
     };
     this.d.tasks.set(id, task);
@@ -196,6 +206,11 @@ export class DaemonHost implements Host {
         ].filter(Boolean).join("\n");
       })
       .join("\n");
+  }
+
+  async workspaceRead(i: { path?: string; list?: boolean }): Promise<string> {
+    if (i.list || i.path === undefined) return listWorkspace(this.d.config.dir, i.path);
+    return readWorkspaceFile(this.d.config.dir, i.path);
   }
 
   // ---- GitHub -------------------------------------------------------------------------------------------------------
