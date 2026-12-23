@@ -1,0 +1,166 @@
+// The local socket protocol between the kmalu daemon and its clients.
+//
+// Owner: the daemon. Clients: `kmalu view <agent>` (terminal front end), the tool relay that each backend
+// spawns as its MCP server (`kmalu tools`), and the CLI (`kmalu stop`, `kmalu status`).
+//
+// Transport: a unix socket at `<workspace>/.kmalu/daemon.sock`, mode 0600 (only the user can connect).
+// Framing: newline-delimited JSON (NDJSON). One JSON object per line, UTF-8. No line is longer than 16 MiB.
+//
+// Session:
+//   1. The client sends `hello` first. The daemon answers `welcome`, or `error` and closes.
+//   2. A tool relay sends `hello { client: "tools", token }`. The token is per agent and per daemon run; it is given
+//      to the relay as the env var KMALU_TOKEN. With it the relay acts as that agent only, and may send only
+//      `tools_list`, `tool_call` and `tool_cancel`.
+//   3. A view or CLI sends `hello { client: "view" | "cli" }` with no token. It may not call tools.
+//
+// Versioning: `v` in `hello` and `welcome` is PROTOCOL_VERSION. The daemon refuses a client whose major version
+// differs. A change that only adds optional fields or new message types does not bump the version; a client must
+// ignore message types and fields it does not know. Any other change bumps it and is announced to the `view` worker.
+import type { AgentRole, AgentState } from "../bus/types";
+
+export const PROTOCOL_VERSION = 1;
+
+/** Socket file name inside `<workspace>/.kmalu/`. */
+export const SOCKET_NAME = "daemon.sock";
+
+/** The orchestrator's agent id. Clients may also say "orchestrator"; the daemon maps it to this id. */
+export const ORCHESTRATOR_ALIASES = ["orch", "orchestrator"] as const;
+
+// ---- shared shapes ----------------------------------------------------------------------------------------------
+
+/** One agent as the daemon sees it. */
+export interface AgentStatus {
+  id: string;
+  role: AgentRole;
+  state: AgentState;
+  /** Extra detail for the state, e.g. the ask kind while `waiting_ask`, or the error while `failed`. */
+  detail?: string;
+  /** Model in use: roster key and display name. Absent before the first turn or when no model is left. */
+  model?: { key: string; name: string; effort?: string };
+  task?: string;
+  project?: string;
+  branch?: string;
+  worktree?: string;
+  /** User inputs and bus messages waiting for the next turn edge. */
+  pending: number;
+}
+
+/** A question to the user (from `ask_user`, or from the outward-action guard). Shown as options 1/2/3. */
+export interface OpenQuestion {
+  /** Message id. Answer with `user_reply { re: id }`. */
+  id: string;
+  from: string;
+  at: string;
+  text: string;
+  /** Up to 3 options. Empty: free text answer. */
+  options: string[];
+}
+
+/** One line of an agent's transcript (same shape as the session store's Entry). */
+export type TranscriptEntry =
+  | { ts: string; type: "user"; text: string }
+  | { ts: string; type: "assistant"; text: string; model?: string }
+  | { ts: string; type: "tool_call"; id: string; name: string; input: unknown }
+  | { ts: string; type: "tool_result"; id: string; output: string; isError?: boolean }
+  | { ts: string; type: "model_switch"; from: string | null; to: string | null; reason: string; text: string }
+  | { ts: string; type: "turn_end"; stopReason: "done" | "interrupted" | "error"; error?: string };
+
+/** Live events of one agent, pushed to subscribed views. */
+export type AgentEvent =
+  /** A turn begins. `source`: who gave the input. `input` is the full text sent to the model. */
+  | { type: "turn_start"; source: "user" | "bus" | "kmalu"; input: string }
+  /** A piece of model text (stream it as it comes). */
+  | { type: "text"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; id: string; output: string; isError?: boolean }
+  /** A one-line notice: a same-model retry, a tool timeout, a reminder. */
+  | { type: "warning"; message: string }
+  /** The model changed (switch or first pick). `text` is the one line to show, e.g. "kmalu: w1 Sonnet rate-limited, now Sol". */
+  | { type: "model"; model: AgentStatus["model"] | null; text?: string }
+  | { type: "turn_end"; stopReason: "done" | "interrupted" | "error"; error?: string }
+  | { type: "state"; state: AgentState; detail?: string };
+
+// ---- client → daemon --------------------------------------------------------------------------------------------
+
+export type ClientMessage =
+  | { type: "hello"; v: number; client: "view" | "tools" | "cli"; token?: string }
+  // view / cli
+  /** All agents and the open questions. Answered with `status`. */
+  | { type: "status" }
+  /**
+   * Follow one agent: the daemon sends `history` (the transcript so far, last `tail` entries, default 200) and then
+   * `event` messages until `unsubscribe` or the socket closes. A client may follow several agents.
+   */
+  | { type: "subscribe"; agent: string; tail?: number }
+  | { type: "unsubscribe"; agent: string }
+  /** The user typed into an agent's pane. Starts a turn now if the agent is idle, else waits for the turn edge. */
+  | { type: "input"; agent: string; text: string }
+  /** Stop the agent's current turn (like Esc). */
+  | { type: "interrupt"; agent: string }
+  /** Answer an open question. `text` is the chosen option's text or free text. Goes to the orchestrator. */
+  | { type: "user_reply"; re: string; text: string }
+  /** Stop the daemon and all agents (`kmalu stop`). Answered with `ok`, then the daemon exits. */
+  | { type: "shutdown" }
+  // tool relay
+  /** The tools of the relay's agent. Answered with `tools`. */
+  | { type: "tools_list"; id: string }
+  /** Run one tool as the relay's agent. Answered with `tool_result` (same id). */
+  | { type: "tool_call"; id: string; name: string; arguments: unknown }
+  /** The backend cancelled a running call (e.g. the turn was interrupted). */
+  | { type: "tool_cancel"; id: string };
+
+// ---- daemon → client --------------------------------------------------------------------------------------------
+
+export interface ToolInfo {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export type DaemonMessage =
+  | { type: "welcome"; v: number; workspace: string; profile: string; pid: number; owner: string; agent?: string }
+  /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
+  | { type: "error"; message: string; re?: string }
+  | { type: "ok"; re: string }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[] }
+  /** Pushed to every view when an agent appears, goes away or changes state or model. */
+  | { type: "agents"; agents: AgentStatus[] }
+  /** Pushed to every view when the set of open questions changes. */
+  | { type: "questions"; questions: OpenQuestion[] }
+  | { type: "history"; agent: string; entries: TranscriptEntry[] }
+  | { type: "event"; agent: string; event: AgentEvent }
+  /** One-line notices for the user (model and route switches, failed agents). Pushed to every view. */
+  | { type: "notice"; text: string; at: string }
+  | { type: "tools"; id: string; tools: ToolInfo[] }
+  | { type: "tool_result"; id: string; text: string; isError?: boolean };
+
+// ---- helpers ----------------------------------------------------------------------------------------------------
+
+export function encode(msg: ClientMessage | DaemonMessage): string {
+  return `${JSON.stringify(msg)}\n`;
+}
+
+/** Splits a byte stream into messages. Feed it chunks; it calls `onMessage` per complete line. Bad JSON is skipped. */
+export class LineDecoder<T = unknown> {
+  private buf = "";
+  private dec = new TextDecoder();
+  constructor(private onMessage: (msg: T) => void, private onBad?: (line: string) => void) {}
+
+  push(chunk: Uint8Array | string): void {
+    this.buf += typeof chunk === "string" ? chunk : this.dec.decode(chunk, { stream: true });
+    let i: number;
+    while ((i = this.buf.indexOf("\n")) >= 0) {
+      const line = this.buf.slice(0, i).trim();
+      this.buf = this.buf.slice(i + 1);
+      if (!line) continue;
+      let msg: T;
+      try {
+        msg = JSON.parse(line) as T;
+      } catch {
+        this.onBad?.(line);
+        continue;
+      }
+      this.onMessage(msg);
+    }
+  }
+}

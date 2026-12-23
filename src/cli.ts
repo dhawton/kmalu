@@ -7,7 +7,8 @@ import { FileState, Router, statePath } from "./router";
 
 const USAGE = `usage:
   kmalu check [dir]                          validate <dir>/kmalu.toml (default: current folder)
-  kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>`;
+  kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>
+  kmalu view <agent> [--dir <workspace>]     follow one agent live and type to it (needs the daemon)`;
 
 /** Run the CLI. Returns the exit code. Output goes through `out` / `err` so tests can capture it. */
 export async function main(argv: string[], out = console.log, err = console.error): Promise<number> {
@@ -53,6 +54,10 @@ export async function main(argv: string[], out = console.log, err = console.erro
         }
         throw e;
       }
+    }
+    case "view": {
+      const { viewMain } = await import("./view/command");
+      return viewMain(rest, err);
     }
     case undefined:
     case "-h":

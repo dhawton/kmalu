@@ -11,6 +11,10 @@ export type ViewEvent =
   | { kind: "error"; text: string }
   | { kind: "user_input"; text: string }
   | { kind: "turn_end" }
+  | { kind: "model"; model: string | null }
+  | { kind: "state"; state: AgentState }
+  /** A dim line, e.g. input that came from the bus and not from the user. */
+  | { kind: "info"; text: string }
   /** A question for the user: an `ask_user` or an outward-action approval. */
   | { kind: "question"; id: string; text: string; options: string[]; approval: boolean }
   | { kind: "question_closed"; id: string };
@@ -53,6 +57,10 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
   switch (ev.kind) {
     case "header":
       return { state: { ...s, header: { agent: ev.agent, role: ev.role, model: ev.model, state: ev.state } }, lines: [] };
+    case "model":
+      return { state: { ...s, header: { ...s.header, model: ev.model } }, lines: [] };
+    case "state":
+      return { state: { ...s, header: { ...s.header, state: ev.state } }, lines: [] };
     case "text": {
       const all = (s.partial + ev.text).split("\n");
       const partial = all.pop() ?? "";
@@ -82,6 +90,9 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
           break;
         case "user_input":
           lines.push({ text: `you: ${ev.text}`, style: "user" });
+          break;
+        case "info":
+          lines.push({ text: ev.text, style: "dim" });
           break;
         case "turn_end":
           break;
