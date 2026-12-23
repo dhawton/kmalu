@@ -78,7 +78,7 @@ export class ClaudeBackend extends CliBackend {
       case "user":
         if (frame.error) {
           this.error ??= { type: "error", message: frame.error,
-            reason: frame.error === "authentication_failed" ? "auth" : frame.error === "rate_limit" ? "rate_limit"
+            reason: frame.error === "authentication_failed" ? "auth" : frame.error === "rate_limit" || frame.error === "server_error" || frame.error === "overloaded" ? "rate_limit"
               : frame.error === "billing_error" ? "out_of_credits" : "other" };
         }
         for (const block of frame.message?.content ?? []) {

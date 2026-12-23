@@ -31,6 +31,7 @@ test("Codex declines edits and commands, reports each once and defers retries", 
     expect(events[3]).toMatchObject({ id: "commandExecution", isError: true });
     for (const [code, reason] of Object.entries({
       unauthorized: "auth", rateLimitExceeded: "rate_limit", usageLimitExceeded: "quota", spendLimitExceeded: "quota",
+      serverOverloaded: "rate_limit", httpConnectionFailed: "crash", responseStreamDisconnected: "crash",
     })) {
       const turn = await collect(b, code);
       expect(turn).toHaveLength(2);
@@ -48,7 +49,7 @@ test("Claude warning, MCP, typed errors and rejected quota window", async () => 
     await b.start(opts);
     expect((await collect(b, "ok")).map(e => e.type)).toEqual(["warning", "tool_call", "tool_result", "turn_end"]);
     for (const [input, reason] of Object.entries({
-      rate_limit: "rate_limit", authentication_failed: "auth", billing_error: "out_of_credits", quota: "quota",
+      rate_limit: "rate_limit", server_error: "rate_limit", authentication_failed: "auth", billing_error: "out_of_credits", quota: "quota",
     })) expect(await collect(b, input)).toMatchObject([{ type: "error", reason }]);
     expect(await b.health()).toMatchObject({ reason: "quota", resetsAt: expect.any(Date) });
   } finally { await b.stop(); }
@@ -60,6 +61,8 @@ test("OpenRouter enforces routing and maps ACP errors", async () => {
     await b.start(opts);
     expect(await collect(b, "402")).toMatchObject([{ reason: "out_of_credits" }]);
     expect(await collect(b, "429")).toMatchObject([{ reason: "rate_limit", retryAfterMs: 5000 }]);
+    expect(await collect(b, "503")).toMatchObject([{ reason: "rate_limit" }]);
+    expect(await collect(b, "500 The usage limit has been reached")).toMatchObject([{ reason: "quota" }]);
     expect(await collect(b, "Allow models hosted in China")).toMatchObject([{ reason: "refused" }]);
     expect((await collect(b, "ok")).map(e => e.type)).toEqual(["tool_call", "tool_result", "turn_end"]);
   } finally { await b.stop(); }
