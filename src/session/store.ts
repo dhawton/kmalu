@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BackendEvent } from "../backend/types";
 
@@ -14,6 +14,18 @@ export type Entry =
 type NoTs<T> = T extends unknown ? Omit<T, "ts"> : never;
 export type NewEntry = NoTs<Entry>;
 
+/** A stored summary of the first `covers` turns of a transcript (turns as in `turns()`; the transcript only grows, so they stay the same). */
+export interface StoredSummary {
+  /** How many turns, counted from the start, the summary covers. */
+  covers: number;
+  text: string;
+  /** Roster key of the model that wrote it. */
+  model: string;
+  ts: string;
+  /** Tool outputs left out because they looked like keys or tokens. */
+  dropped: number;
+}
+
 /** Agent names become file names: keep them plain. */
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -28,6 +40,26 @@ export class SessionStore {
     if (!AGENT_NAME.test(agent)) throw new Error(`bad agent name "${agent}"`);
     mkdirSync(dir, { recursive: true });
     this.path = join(dir, `${agent}.jsonl`);
+  }
+
+  /** Where the summary lives: `<dir>/<agent>.summary.json`. */
+  get summaryPath() {
+    return this.path.replace(/\.jsonl$/, ".summary.json");
+  }
+
+  readSummary(): StoredSummary | undefined {
+    try {
+      const v = JSON.parse(readFileSync(this.summaryPath, "utf8")) as StoredSummary;
+      return typeof v.text === "string" && Number.isInteger(v.covers) ? v : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  writeSummary(summary: StoredSummary) {
+    const tmp = `${this.summaryPath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(summary));
+    renameSync(tmp, this.summaryPath);
   }
 
   append(entry: NewEntry): Entry {
