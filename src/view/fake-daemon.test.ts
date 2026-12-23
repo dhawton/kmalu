@@ -95,6 +95,20 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text()).toContain("w1 | worker | Sol | failed");
   });
 
+  test("typing restores live history after Page Up", async () => {
+    const d = fakeDaemon({ history: [{ ts: "t", type: "assistant", text: "row\n".repeat(50) }] });
+    const { v, s } = await open(d, "w1");
+    await until(() => s.text().includes("-- live --"));
+    v.key("\x1b[5~");
+    await until(() => s.text().includes("Scrolled back"));
+    d.push({ type: "event", agent: "w1", event: { type: "text", text: "newest row\n" } });
+    await until(() => s.text().includes("1 new line"));
+    expect(s.text()).not.toContain("newest row");
+    v.key("x");
+    await until(() => s.text().includes("newest row"));
+    expect(s.text()).toContain("you> x");
+  });
+
   test("typing sends input; Ctrl-C sends interrupt; Ctrl-D leaves", async () => {
     const d = fakeDaemon();
     const { v, s } = await open(d, "w1");

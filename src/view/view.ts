@@ -21,6 +21,7 @@ export interface RunningView {
   key(chunk: string): void;
   /** Resolves with the exit code when the view ends. */
   done: Promise<number>;
+  resize(): void;
   close(): void;
 }
 
@@ -33,7 +34,7 @@ export function notRunningMessage(dir: string): string {
 }
 
 export async function startView(o: ViewOptions): Promise<RunningView | { error: string }> {
-  const screen = new Screen(o.out);
+  const screen = new Screen(o.out, o.banner ?? "");
   const editor = new LineEditor();
   let state: ViewState = initialState(o.agent);
   let agentId = o.agent;
@@ -134,7 +135,6 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   } catch {
     return { error: notRunningMessage(o.dir) };
   }
-  if (o.banner) o.out.write(o.banner);
   send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
   refresh();
 
@@ -155,9 +155,19 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
 
   return {
     done,
+    resize: () => screen.schedule(),
     close: () => finish(0),
     key(chunk) {
       for (const a of editor.feed(chunk)) {
+        if (a.kind === "sync") {
+          screen.synced = true;
+          continue;
+        }
+        if (a.kind === "scroll") {
+          screen.scroll(a.direction, a.wheel);
+          continue;
+        }
+        if (a.kind !== "interrupt") screen.scroll(0);
         if (a.kind === "submit") submit(a.text);
         else if (a.kind === "pick") {
           const q = state.questions[0];

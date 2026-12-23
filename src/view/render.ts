@@ -1,38 +1,11 @@
-// Pure text layout: wrapping, the header line and the question box. No I/O.
-import type { Header, Line, Question } from "./model";
-
-/** Wrap one line to `width` columns, breaking at spaces when it can. Keeps leading indent on continuation lines. */
-export function wrap(text: string, width: number): string[] {
-  if (width < 8) width = 8;
-  const out: string[] = [];
-  for (const raw of text.split("\n")) {
-    let line = raw.replace(/\t/g, "  ");
-    if ([...line].length <= width) {
-      out.push(line);
-      continue;
-    }
-    const indent = /^\s*/.exec(line)?.[0] ?? "";
-    const pad = indent.length < width / 2 ? indent : "";
-    let first = true;
-    while ([...line].length > width) {
-      const chars = [...line];
-      const room = width;
-      let cut = chars.slice(0, room).join("").lastIndexOf(" ");
-      if (cut <= pad.length) cut = chars.slice(0, room).join("").length;
-      out.push(line.slice(0, cut).trimEnd());
-      line = pad + line.slice(cut).trimStart();
-      first = false;
-    }
-    if (line.trim() || first) out.push(line);
-  }
-  return out;
-}
+import type { Header, Question } from "./model";
+import { clean, clip, wrap } from "./markdown";
+export { wrap } from "./markdown";
 
 export function headerLine(h: Header, width: number): string {
   const model = h.model ?? "no model";
   const text = `${h.agent} | ${h.role} | ${model} | ${stateWord(h.state)}`;
-  const chars = [...text];
-  return chars.length > width ? `${chars.slice(0, width - 1).join("")}…` : text;
+  return clip(clean(text).replaceAll("\n", " "), width);
 }
 
 export function stateWord(s: Header["state"]): string {
@@ -64,9 +37,5 @@ export function questionBox(q: Question, width: number, more = 0): string[] {
   }
   if (more > 0) body.push(`(${more} more question${more === 1 ? "" : "s"} waiting)`);
   const bar = `+${"-".repeat(width - 2)}+`;
-  return [bar, ...body.map((l) => `| ${l.padEnd(inner)} |`), bar];
-}
-
-export function plainLines(lines: Line[], width: number): { text: string; style: Line["style"] }[] {
-  return lines.flatMap((l) => wrap(l.text, width).map((text) => ({ text, style: l.style })));
+  return [bar, ...body.map((l) => `| ${l + " ".repeat(Math.max(0, inner - Bun.stringWidth(l)))} |`), bar];
 }
