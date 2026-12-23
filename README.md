@@ -15,6 +15,12 @@ kmalu is a general engine. Each workspace repo holds a `kmalu.toml` (profile, pr
 overrides, guards, own tools); `examples/kmalu.toml` shows every field with made-up names. The default model
 roster and the fallback chain per work type are in `defaults/models.toml`.
 
+Set `prompts_dir` to a directory relative to the workspace root to customize the worker and reviewer
+system prompts. It defaults to `prompts`. Each missing `worker.md` or `reviewer.md` falls back to its own
+built-in prompt, so the directory can be absent. Absolute paths, `..` path components, and symlinks
+that resolve outside the workspace are rejected for the directory. Prompt files must also resolve
+inside the workspace to be loaded.
+
 ```sh
 bun src/cli.ts check ~/work/example           # validate a workspace; print what each chain resolves to per project
 bun src/cli.ts route opencode-go ~/work/example   # or: route openrouter (after adding credits)

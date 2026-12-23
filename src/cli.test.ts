@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "./cli";
@@ -39,6 +39,29 @@ async function cli(...argv: string[]) {
 }
 
 describe("kmalu check", () => {
+  test.each(["absent/nested", "linked/nested"])("accepts a missing prompts directory at %s", async (promptsDir) => {
+    const dir = workspace(() => `name = "test"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\nprompts_dir = "${promptsDir}"\n`);
+    mkdirSync(join(dir, "inside"));
+    symlinkSync("inside", join(dir, "linked"));
+    const r = await cli("check", dir);
+    expect(r.code).toBe(0);
+    expect(r.err).toBe("");
+  });
+
+  test.each(["/absolute", "first/../prompts", "linked", "linked/absent", "dangling", "AGENTS.md"])(
+    "rejects an invalid prompts directory at %s",
+    async (promptsDir) => {
+      const dir = workspace(() => `name = "test"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\nprompts_dir = "${promptsDir}"\n`);
+      // The shared prefix catches containment checks that compare paths without a separator.
+      mkdirSync(`${dir}-outside`);
+      symlinkSync(`${dir}-outside`, join(dir, "linked"));
+      symlinkSync(`${dir}-outside/missing`, join(dir, "dangling"));
+      const r = await cli("check", dir);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("prompts_dir:");
+    },
+  );
+
   test("ok, and prints what each chain resolves to per project", async () => {
     const dir = workspace((d) => base(d, '["openai", "anthropic", "openrouter", "opencode-go"]', '[open_weights]\nroute = "openrouter"'));
     const r = await cli("check", dir);

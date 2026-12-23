@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CHAIN_NAMES, ConfigError, expandPath, loadConfig, type Config } from "./config";
+import { resolvePromptPath } from "./config/prompt-path";
 import { describe, resolveChain, type RouterState } from "./router";
 
 export interface CheckResult {
@@ -55,10 +56,16 @@ function isGitRoot(p: string) {
   return existsSync(join(p, ".git")) || ["HEAD", "objects", "refs"].every((f) => existsSync(join(p, f)));
 }
 
-function checkPaths({ dir, workspace }: Config): string[] {
+function checkPaths(config: Config): string[] {
+  const { dir, workspace } = config;
   const out: string[] = [];
   const prompt = expandPath(workspace.prompt, dir);
   if (!existsSync(prompt)) out.push(`prompt: file not found (${prompt})`);
+  try {
+    resolvePromptPath(config);
+  } catch (error) {
+    out.push(`prompts_dir: ${(error as Error).message}`);
+  }
   for (const [name, p] of Object.entries(workspace.projects)) {
     const folder = expandPath(p.folder, dir);
     if (!existsSync(folder)) out.push(`projects.${name}.folder: folder not found (${folder})`);

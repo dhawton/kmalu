@@ -10,6 +10,7 @@ import type { WorkerAccess } from "../backend/process";
 import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import { Bus, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
+import { resolvePromptPath } from "../config/prompt-path";
 import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SwitchRecord } from "../router";
 import { startRelay, type RelayHandle } from "../relay";
 import { ModelSummarizer } from "../session";
@@ -222,10 +223,16 @@ export class Daemon {
   // ---- agents -----------------------------------------------------------------------------------------------------
 
   systemPrompt(role: Role): string {
-    const file = role === "orchestrator" ? this.config.workspace.prompt : join("prompts", `${role}.md`);
-    const path = expandPath(file, this.config.dir);
-    if (existsSync(path)) return fill(readFileSync(path, "utf8"), this.owner);
-    if (role === "orchestrator") return "";
+    if (role === "orchestrator") {
+      const path = expandPath(this.config.workspace.prompt, this.config.dir);
+      return existsSync(path) ? fill(readFileSync(path, "utf8"), this.owner) : "";
+    }
+    try {
+      const path = resolvePromptPath(this.config, role);
+      if (path !== undefined) return fill(readFileSync(path, "utf8"), this.owner);
+    } catch {
+      // An unavailable or unsafe override cannot replace the built-in prompt.
+    }
     return fill(role === "worker" ? WORKER_PROMPT : REVIEWER_PROMPT, this.owner);
   }
 
