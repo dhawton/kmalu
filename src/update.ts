@@ -68,7 +68,9 @@ export async function updateMain(cmd: "upgrade" | "update", args: string[], out:
     out("restart the daemon: kmalu restart <dir>");
     return 0;
   } catch (error) {
-    err(`kmalu ${cmd}: ${error instanceof Error ? error.message : String(error)}`);
+    const missingGh = check && error instanceof Error && "code" in error && error.code === "ENOENT";
+    const detail = missingGh ? "GitHub CLI (gh) was not found on PATH" : error instanceof Error ? error.message : String(error);
+    err(`kmalu ${cmd}: ${detail}`);
     return 1;
   }
 }

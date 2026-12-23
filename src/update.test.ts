@@ -93,7 +93,7 @@ exit "$DOWNLOAD_EXIT"
     });
     const missing = run();
     expect(missing.exitCode).toBe(1);
-    expect(missing.stderr.toString()).toContain("gh");
+    expect(missing.stderr.toString()).toContain("GitHub CLI (gh) was not found on PATH");
     writeFileSync(join(dir, "gh"), `#!/bin/sh
 printf '%s\\n' "$@" > "$GH_ARGS"
 [ "$GH_PROMPT_DISABLED" = 1 ] && [ "$PWD" = / ] || exit 1

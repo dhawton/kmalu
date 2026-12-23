@@ -6,6 +6,10 @@ import { startView } from "./view";
 
 export const VIEW_USAGE = "kmalu view <agent> [--dir <workspace>]   (agent: orchestrator, or a worker id)";
 
+export function interactiveView(stdinTTY: boolean, stdoutTTY: boolean, env: Record<string, string | undefined>): boolean {
+  return stdinTTY && stdoutTTY && env.TERM !== "dumb" && !env.NO_COLOR;
+}
+
 export function animateIdle(isTTY: boolean, env: Record<string, string | undefined>): boolean {
   // Use a static ASCII label for plain output. Accept a per-view opt-out and shell-wide preferences.
   return isTTY && env.TERM !== "dumb" && !env.NO_COLOR && !env.NO_ANIMATION &&
@@ -38,7 +42,7 @@ export async function viewMain(args: string[], err = console.error, o: { banner?
   const logo = logoText({ ...env, rows: Math.max(28, env.rows), noColor: false });
   const v = await startView({
     ...p,
-    checkUpdate: viewerCheck(tty && env.isTTY && !env.noColor && process.env.TERM !== "dumb"),
+    checkUpdate: viewerCheck(interactiveView(tty, env.isTTY, process.env)),
     banner: o.banner ?? (env.noColor && logo ? Bun.stripANSI(logo) : logo),
     out: {
       write: s => void process.stdout.write(s),

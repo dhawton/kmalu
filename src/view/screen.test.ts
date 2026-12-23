@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
-import { animateIdle } from "./command";
+import { animateIdle, interactiveView } from "./command";
 import { LineEditor } from "./input";
 import { markdown } from "./markdown";
 import { diff, Screen } from "./screen";
@@ -138,6 +138,15 @@ test("idle pulses at a fixed width, repaints only the header, pauses on reconnec
     screen.close();
     jest.useRealTimers();
   }
+});
+
+test("update checks require interactive input and output and skip plain terminals", () => {
+  expect(interactiveView(true, true, { TERM: "xterm" })).toBe(true);
+  expect(interactiveView(true, true, { REDUCE_MOTION: "1" })).toBe(true);
+  expect(interactiveView(false, true, {})).toBe(false);
+  expect(interactiveView(true, false, {})).toBe(false);
+  expect(interactiveView(true, true, { TERM: "dumb" })).toBe(false);
+  expect(interactiveView(true, true, { NO_COLOR: "1" })).toBe(false);
 });
 
 test("a plain or reduced-motion terminal shows a static ready label", () => {
