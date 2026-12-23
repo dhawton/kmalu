@@ -1,10 +1,11 @@
 // The kmalu daemon: one process per workspace. It holds the bus, the router, every agent's loop and the socket that
 // views and tool relays connect to.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ClaudeBackend } from "../backend/claude";
 import { CodexBackend } from "../backend/codex";
 import { OpencodeBackend } from "../backend/opencode";
+import type { WorkerAccess } from "../backend/process";
 import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import { Bus, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
@@ -25,7 +26,7 @@ export const CLI_PATH = join(import.meta.dir, "..", "cli.ts");
 export interface DaemonOptions {
   config: Config;
   /** Makes a backend for a model. Default: the real Codex, Claude and OpenCode adapters. */
-  backend?: (spec: ModelSpec, role: Role) => Backend;
+  backend?: (spec: ModelSpec, role: Role, access?: WorkerAccess) => Backend;
   /** herdr panes. Null: run without panes (agents still run; `kmalu view <id>` works in any terminal). */
   herd?: Herd | null;
   /** Runs git and gh. */
@@ -217,7 +218,10 @@ export class Daemon {
     this.bus.register({ id: a.id, role: a.role, task: a.task?.brief.split("\n")[0]?.slice(0, 120), branch: a.task?.branch });
     this.router.assign(a.id, a.assignment);
     const runner = new AgentRunner(
-      { id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment, sessionsDir: join(this.dir, "sessions"), session: a.session },
+      {
+        id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
+        sessionsDir: join(this.dir, "sessions"), session: a.session, access: a.role === "worker" ? workerAccess(a.cwd) : {},
+      },
       this.runnerHost,
     );
     runner.escalated = !!a.escalated;
@@ -248,7 +252,7 @@ export class Daemon {
     return {
       bus: this.bus,
       router: this.router,
-      backend: (spec, role) => (this.opts.backend ?? defaultBackend)(spec, role),
+      backend: (spec, role, access) => (this.opts.backend ?? defaultBackend)(spec, role, access),
       mcp: (id) => this.mcpSpec(id),
       emit: (id, e) => this.emitAgent(id, e),
       notice: (text) => this.notice(text),
@@ -648,13 +652,32 @@ export class Daemon {
   }
 }
 
-export function defaultBackend(spec: ModelSpec): Backend {
+export function defaultBackend(spec: ModelSpec, _role?: Role, access: WorkerAccess = {}): Backend {
   switch (spec.backend) {
     case "claude":
-      return new ClaudeBackend(spec);
+      return new ClaudeBackend(spec, access);
     case "codex":
-      return new CodexBackend(spec);
+      return new CodexBackend(spec, "workspace-write", access);
     case "opencode":
-      return new OpencodeBackend(spec);
+      return new OpencodeBackend(spec, access);
   }
+}
+
+/**
+ * A worker in a git worktree must write the repo's git common dir (`<repo>/.git`: objects, refs, the worktree's own
+ * gitdir) to commit. It lies outside the worktree, so every backend sandbox gets it as an extra writable folder.
+ */
+export function workerAccess(cwd: string): WorkerAccess {
+  const r = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, stdout: "pipe", stderr: "ignore" });
+  const dir = r.exitCode === 0 ? r.stdout.toString().trim() : "";
+  if (!dir) return {};
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const inside = real(dir).startsWith(real(cwd) + "/");
+  return inside ? {} : { writable: [real(dir)] };
 }

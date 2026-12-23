@@ -1,6 +1,19 @@
 import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from "./types";
 
 export type Failure = Extract<BackendEvent, { type: "error" }>;
+
+/**
+ * Extra sandbox access for a worker. Not part of the Backend contract: the daemon passes it to the adapter's
+ * constructor. `writable`: absolute folders outside the worktree the worker may write, e.g. the repo's git common dir
+ * (a worktree's `.git` points into `<repo>/.git/worktrees/<id>`, so `git commit` needs it). Workers also get network
+ * for `git push`.
+ */
+export interface WorkerAccess {
+  writable?: string[];
+}
+
+/** Hosts a sandboxed worker may reach (git push). */
+export const WORKER_HOSTS = ["github.com"];
 export const crash = (): Failure => ({ type: "error", reason: "crash", message: "Backend process or protocol failed" });
 export const output = (value: unknown): string => typeof value === "string" ? value : JSON.stringify(value ?? "");
 

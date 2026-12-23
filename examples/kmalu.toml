@@ -21,6 +21,7 @@ folder      = "~/work/client-a"
 worktrees   = "~/work/client-a/.worktrees/{id}"
 read_only   = true                 # default for tasks here
 deny_models = ["grok-4.7"]         # this provider keeps prompts 30 days: never for client code
+lgtm        = "comment"            # after "lgtm <PR#>": "comment" posts /lgtm (default), "merge" squash-merges, "off"
 
 [models]                           # overrides of defaults/models.toml
 chains.ui = ["astra", "sonnet"]

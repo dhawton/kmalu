@@ -216,16 +216,31 @@ export class DaemonHost implements Host {
     return this.d.approvedPrs.has(String(pr)) || (!!repo && this.d.approvedPrs.has(`${repo}#${pr}`));
   }
 
-  /** Approve with a `/lgtm` comment (the review-bot convention). An outward action: the guard may hold it. */
-  async lgtm(i: { pr: number; repo?: string }): Promise<string> {
+  /**
+   * The project's `lgtm` action: "comment" posts "/lgtm" (the review-bot convention, default), "merge" squash-merges,
+   * "off" refuses. Without `project`, a workspace with one project uses it; with several, all must agree.
+   * An outward action: the guard may hold it. gh runs in the project folder, so it finds the repo without `repo`.
+   */
+  async lgtm(i: { pr: number; repo?: string; project?: string }): Promise<string> {
+    const projects = this.d.config.workspace.projects;
+    if (i.project && !projects[i.project]) return `unknown project "${i.project}"`;
+    const names = i.project ? [i.project] : Object.keys(projects);
+    const modes = new Set(names.map((n) => projects[n]!.lgtm));
+    if (modes.size > 1) return `projects differ in their lgtm rule: give project (one of ${names.join(", ")})`;
+    const mode = [...modes][0] ?? "comment";
+    const where = i.project ?? (names.length === 1 ? names[0] : undefined);
+    if (mode === "off") return `lgtm is off for ${where ? `project ${where}` : "this workspace"}. Tell ${this.d.owner} to merge or approve by hand.`;
     const wait = this.d.guard.check("lgtm", i);
     if (wait) return wait;
-    const r = await this.exec(["gh", "pr", "comment", String(i.pr), "--body", "/lgtm", ...(i.repo ? ["--repo", i.repo] : [])], this.d.config.dir);
-    if (r.code !== 0) return `gh pr comment failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
+    const cwd = where ? expandPath(projects[where]!.folder, this.d.config.dir) : this.d.config.dir;
+    const repo = i.repo ? ["--repo", i.repo] : [];
+    const cmd = mode === "merge" ? ["gh", "pr", "merge", String(i.pr), "--squash", ...repo] : ["gh", "pr", "comment", String(i.pr), "--body", "/lgtm", ...repo];
+    const r = await this.exec(cmd, cwd);
+    if (r.code !== 0) return `${cmd.slice(0, 3).join(" ")} failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
     this.d.approvedPrs.delete(String(i.pr));
     if (i.repo) this.d.approvedPrs.delete(`${i.repo}#${i.pr}`);
     this.d.save();
-    return `commented /lgtm on PR ${i.pr}${i.repo ? ` in ${i.repo}` : ""}`;
+    return `${mode === "merge" ? "squash-merged" : "commented /lgtm on"} PR ${i.pr}${i.repo ? ` in ${i.repo}` : ""}`;
   }
 
   // ---- review -------------------------------------------------------------------------------------------------------

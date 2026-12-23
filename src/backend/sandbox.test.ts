@@ -1,8 +1,32 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { sandboxCommand } from "./opencode";
+
+test.skipIf(process.platform !== "darwin")("OpenCode worker in a git worktree can commit only when the git common dir is writable", () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-git-")));
+  const repo = join(parent, "repo");
+  const wt = join(parent, "wt");
+  const temp = join(parent, "temp");
+  const env = { HOME: parent, TMPDIR: temp, PATH: process.env.PATH, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1" };
+  const run = (cmd: string[], cwd: string) => Bun.spawnSync(cmd, { cwd, env, stderr: "pipe" });
+  try {
+    mkdirSync(repo);
+    mkdirSync(temp);
+    for (const c of [["git", "init", "-q", "-b", "main"], ["git", "commit", "-q", "--allow-empty", "-m", "init"], ["git", "worktree", "add", "-q", "-b", "kmalu/t1", wt]]) {
+      expect(run(c, repo).exitCode).toBe(0);
+    }
+    writeFileSync(join(wt, "a.txt"), "x");
+    const common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], wt).stdout.toString().trim();
+    const commit = ["/bin/sh", "-c", "git add a.txt && git commit -q -m work"];
+    expect(run(sandboxCommand(wt, temp, env, commit), wt).exitCode).not.toBe(0);
+    expect(run(sandboxCommand(wt, temp, env, commit, [common]), wt).exitCode).toBe(0);
+    expect(run(["git", "log", "--oneline", "-1", "kmalu/t1"], repo).stdout.toString()).toContain("work");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
 
 test.skipIf(process.platform !== "darwin")("OpenCode worker can write inside worktree and temp only", () => {
   const parent = mkdtempSync(join(tmpdir(), "sandbox-test-"));

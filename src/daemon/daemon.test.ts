@@ -118,6 +118,10 @@ describe("daemon", () => {
     expect(w.spec.key).toBe("sonnet");
     expect(w.starts[0]!.mcpServers[0]!.env![SOCKET_ENV]).toBe(d.socketPath);
     expect(w.starts[0]!.cwd).toBe(task.worktree);
+    // The worker's sandbox may write the repo's git common dir (outside the worktree), so it can commit.
+    expect(w.access).toEqual({ writable: [realpathSync(join(task.repo, ".git"))] });
+    // The orchestrator gets no extra access.
+    expect(fakes.last(ORCH)!.access).toEqual({});
     // The answer reached the worker inside its ask call.
     expect(d.runners.get("app-1")!.store.read().some((e) => e.type === "tool_result" && e.output.includes("8080"))).toBe(true);
     // The orchestrator's system prompt is the workspace prompt with the owner's name.
@@ -289,6 +293,25 @@ describe("daemon", () => {
     expect(ghCalls.some((c) => c.includes("/lgtm"))).toBe(false);
     d.userInput(ORCH, "lgtm 7, approve 7");
     await until(() => ghCalls.some((c) => c.join(" ") === "gh pr comment 7 --body /lgtm"), "lgtm comment");
+  });
+
+  test("lgtm follows the project's rule: comment (default), merge (squash) or off", async () => {
+    const base = workspace();
+    const app = base.workspace.projects.app!;
+    const config = workspace({
+      projects: {
+        app: { folder: app.folder, worktrees: app.worktrees },
+        lib: { folder: app.folder, lgtm: "merge" },
+        docs: { folder: app.folder, lgtm: "off" },
+      },
+    });
+    const { d } = await start(config, new FakeAgents({}));
+    ghCalls.length = 0;
+    expect(await d.host.lgtm({ pr: 1, project: "app" })).toContain("commented /lgtm on PR 1");
+    expect(await d.host.lgtm({ pr: 2, project: "lib", repo: "acme/lib" })).toContain("squash-merged PR 2");
+    expect(await d.host.lgtm({ pr: 3, project: "docs" })).toContain("lgtm is off for project docs");
+    expect(await d.host.lgtm({ pr: 4 })).toContain("give project");
+    expect(ghCalls.map((c) => c.join(" "))).toEqual(["gh pr comment 1 --body /lgtm", "gh pr merge 2 --squash --repo acme/lib"]);
   });
 
   test("review_run: the review models run as reviewers in the reviewer tab; one summary goes back to the worker", async () => {

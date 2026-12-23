@@ -30,7 +30,7 @@ export class FakeHost implements Host {
     this.rec("prApproved", { pr });
     return this.approved.has(pr);
   }
-  async lgtm(i: { pr: number; repo?: string }) {
+  async lgtm(i: { pr: number; repo?: string; project?: string }) {
     this.rec("lgtm", i);
     return `merged-ready ${i.pr}`;
   }

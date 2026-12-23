@@ -108,6 +108,21 @@ test("workers keep CLI tools and reviewers have read-only tools", async () => {
   }
 });
 
+test("workers may write the git common dir and reach the git host, in every sandbox", async () => {
+  const gitDir = mkdtempSync(join(tmpdir(), "gitdir-"));
+  const env = { ...opts.env, TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify([gitDir]) };
+  try {
+    for (const b of [new ClaudeBackend(claude, { writable: [gitDir] }), new CodexBackend(spec, "workspace-write", { writable: [gitDir] })]) {
+      try {
+        await b.start({ ...opts, role: "worker", env });
+        expect((await collect(b, "ok")).length).toBeGreaterThan(0);
+      } finally { await b.stop(); }
+    }
+    const dropped = new CodexBackend(spec, "workspace-write", { writable: [gitDir] });
+    expect(dropped.start({ ...opts, role: "worker", env: { ...env, TEST_DROP: "1" } })).rejects.toThrow("writable folders");
+  } finally { rmSync(gitDir, { recursive: true, force: true }); }
+});
+
 test("stop kills a CLI that ignores stdin EOF", async () => {
   const b = new ClaudeBackend(claude);
   try {

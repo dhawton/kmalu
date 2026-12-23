@@ -1,5 +1,6 @@
 // One agent's loop: pick the model at each turn edge, keep one backend session, run turns with same-model retry,
 // write the transcript, hand over to a new model when the router switches, and deliver bus messages at turn edges.
+import type { WorkerAccess } from "../backend/process";
 import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import type { Bus } from "../bus";
 import { runTurn, type Assignment, type Candidate, type RetryPolicy, type Router, type SwitchRecord } from "../router";
@@ -10,7 +11,7 @@ import type { AgentEvent, AgentStatus } from "./protocol";
 export interface RunnerHost {
   bus: Bus;
   router: Router;
-  backend(spec: ModelSpec, role: Role): Backend;
+  backend(spec: ModelSpec, role: Role, access: WorkerAccess): Backend;
   /** The MCP server spec (kmalu's tool relay) for this agent. */
   mcp(agentId: string): McpServerSpec;
   emit(agentId: string, e: AgentEvent): void;
@@ -35,6 +36,8 @@ export interface RunnerInit {
   systemPrompt: string;
   assignment: Assignment;
   sessionsDir: string;
+  /** Extra sandbox access for a worker (the repo's git common dir). */
+  access?: WorkerAccess;
   /** Saved backend session (daemon restart): resume it when the same model is picked. */
   session?: { id: string; target: string };
 }
@@ -56,6 +59,7 @@ export class AgentRunner {
   readonly store: SessionStore;
   systemPrompt: string;
   assignment: Assignment;
+  readonly access: WorkerAccess;
   session?: { id: string; target: string };
   /** Covered escalation was used once. */
   escalated = false;
@@ -74,6 +78,7 @@ export class AgentRunner {
     this.cwd = init.cwd;
     this.systemPrompt = init.systemPrompt;
     this.assignment = init.assignment;
+    this.access = init.access ?? {};
     this.session = init.session;
     this.store = new SessionStore(init.sessionsDir, init.id);
   }
@@ -288,7 +293,7 @@ export class AgentRunner {
     const first = !this.candidate;
     if (this.backend) await this.backend.stop().catch(() => {});
     this.backend = undefined;
-    const backend = this.host.backend(c.spec, this.role);
+    const backend = this.host.backend(c.spec, this.role, this.access);
     let resumed = false;
     if (this.session?.target === target) {
       try {

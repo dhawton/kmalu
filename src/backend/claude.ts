@@ -1,7 +1,11 @@
-import { childEnv, CliBackend, output, servers, Wire, type Failure } from "./process";
-import type { Health, SessionOptions } from "./types";
+import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
+import type { Health, ModelSpec, SessionOptions } from "./types";
 
 export class ClaudeBackend extends CliBackend {
+  constructor(spec: ModelSpec, private access: WorkerAccess = {}) {
+    super(spec);
+  }
+
   private error?: Failure;
   private cancelId?: string;
   private cancelled = false;
@@ -14,7 +18,12 @@ export class ClaudeBackend extends CliBackend {
     const tools = opts.role === "reviewer" ? ["Read", "Glob", "Grep"] : [];
     const mcp = opts.mcpServers.map(s => "mcp__" + s.name);
     const allowed = [...tools, ...mcp];
-    const settings = { sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false } };
+    // Sandboxed Bash may write the worktree (cwd) plus `access.writable` (git common dir), and reach the git host.
+    const settings = { sandbox: {
+      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+      filesystem: { allowWrite: this.access.writable ?? [] },
+      network: { allowedDomains: WORKER_HOSTS },
+    } };
     this.wire = new Wire([
       "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
       "--verbose", "--include-partial-messages", "--model", this.spec.model,

@@ -50,8 +50,19 @@ agent can only act as itself, and the tools run next to the bus.
 tab with `kmalu view <id>`, and the worker. `task_close` refuses a dirty worktree without `force`, removes the
 worktree kmalu made and deletes the branch only if it is merged (`git branch -d`). `review_run` starts the models of
 the `review` chain as reviewer agents in the reviewer tab and sends one summary to the caller. A review model that
-is down is left out, and the summary says so. `lgtm` comments `/lgtm` on the PR, only after the user typed
-`lgtm <PR#>` (or `lgtm owner/repo#<PR#>`), and it goes through the outward-action guard.
+is down is left out, and the summary says so. `lgtm` works only after the user typed `lgtm <PR#>` (or
+`lgtm owner/repo#<PR#>`), and it goes through the outward-action guard. What it does is set per project in
+kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr merge --squash`, `"off"` refuses.
+
+## Worker sandboxes
+
+A worker works in a git worktree. Its `.git` file points into the repo's git common dir (`<repo>/.git`), which lies
+outside the worktree, so `git commit` needs write access there. The daemon finds it with
+`git rev-parse --git-common-dir` and gives it to every backend's sandbox as an extra writable folder: Codex
+`sandbox_workspace_write.writable_roots` (the adapter checks that Codex took it), Claude
+`sandbox.filesystem.allowWrite`, OpenCode the `sandbox-exec` profile. Workers also get network for `git push`: Codex
+`network_access`, Claude `sandbox.network.allowedDomains = ["github.com"]` (HTTPS remotes), OpenCode already
+has network.
 
 ## Restart
 

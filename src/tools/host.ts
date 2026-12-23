@@ -40,6 +40,7 @@ export interface Host {
   ghRead(input: GhReadInput): Promise<string>;
   /** True only when the user said "lgtm <pr>" for this PR number. */
   prApproved(pr: number, repo?: string): Promise<boolean>;
-  lgtm(input: { pr: number; repo?: string }): Promise<string>;
+  /** Does the project's `lgtm` action (comment, merge or off). */
+  lgtm(input: { pr: number; repo?: string; project?: string }): Promise<string>;
   reviewRun(input: ReviewRunInput): Promise<string>;
 }

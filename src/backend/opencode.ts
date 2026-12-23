@@ -1,8 +1,8 @@
 import { mkdtempSync, realpathSync, rmSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure } from "./process";
-import type { Health, SessionOptions } from "./types";
+import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
+import type { Health, ModelSpec, SessionOptions } from "./types";
 
 function canonical(path: string): string {
   if (existsSync(path)) return realpathSync(path);
@@ -10,11 +10,12 @@ function canonical(path: string): string {
   return join(canonical(parent), path.slice(parent.length));
 }
 
-export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[]) {
+/** `extra`: more folders the worker may write (the repo's git common dir). */
+export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[], extra: string[] = []) {
   if (process.platform !== "darwin") throw Error("OpenCode workers require macOS sandbox-exec");
   const home = env.HOME ?? homedir();
   const writable = [
-    cwd, temp,
+    cwd, temp, ...extra,
     join(env.XDG_DATA_HOME || join(home, ".local/share"), "opencode"),
     join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode"),
     join(env.XDG_CACHE_HOME || join(home, ".cache"), "opencode"),
@@ -47,6 +48,10 @@ function failure({ message, data, code }: any): Failure {
 export class OpencodeBackend extends CliBackend {
   private temp?: string;
 
+  constructor(spec: ModelSpec, private access: WorkerAccess = {}) {
+    super(spec);
+  }
+
   protected async open(opts: SessionOptions) {
     const { provider, model, effort } = this.spec;
     if (!["openrouter", "opencode-go"].includes(provider) || !model.startsWith(provider + "/"))
@@ -72,7 +77,7 @@ export class OpencodeBackend extends CliBackend {
     if (opts.role === "worker") {
       this.temp = mkdtempSync(join(tmpdir(), "kmalu-"));
       env.TMPDIR = env.TMP = env.TEMP = this.temp;
-      cmd = sandboxCommand(opts.cwd, this.temp, env, cmd);
+      cmd = sandboxCommand(opts.cwd, this.temp, env, cmd, this.access.writable);
     }
     const wire = this.wire = new Wire(cmd, opts.cwd, env);
     wire.onFrame = frame => {

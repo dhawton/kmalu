@@ -130,8 +130,8 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "lgtm",
-      `Approve a PR. Works only after ${owner} said "lgtm <PR#>" for this exact number.`,
-      z.object({ pr: z.number().int().positive(), repo: z.string().optional() }),
+      `Approve a PR the project's way (a "/lgtm" comment or a squash merge, set per project). Works only after ${owner} said "lgtm <PR#>" for this exact number. Give \`project\` so kmalu knows the project's rule and repo.`,
+      z.object({ pr: z.number().int().positive(), repo: z.string().optional(), project: z.string().optional() }),
       async (i) => {
         if (!(await host.prApproved(i.pr, i.repo))) {
           return { text: `${owner} has not said "lgtm ${i.pr}". Ask with ask_user.`, isError: true };

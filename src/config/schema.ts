@@ -62,6 +62,8 @@ const ProjectSchema = z.strictObject({
   worktrees: z.string().includes("{id}", { message: 'must contain "{id}"' }).optional(),
   read_only: z.boolean().default(false),
   deny_models: z.array(z.string()).default([]),
+  /** What the `lgtm` tool does: post a "/lgtm" comment, squash-merge the PR, or nothing (refused). */
+  lgtm: z.enum(["comment", "merge", "off"]).default("comment"),
 });
 
 const ToolSchema = z.strictObject({

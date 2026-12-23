@@ -32,6 +32,8 @@ for await (const line of console) {
       assert(!args.includes("--tools"));
       assert.deepEqual(JSON.parse(flag("--settings")).sandbox, {
         enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+        filesystem: { allowWrite: JSON.parse(process.env.TEST_WRITABLE ?? "[]") },
+        network: { allowedDomains: ["github.com"] },
       });
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert.equal(flag("--tools"), "Read,Glob,Grep");
@@ -73,7 +75,11 @@ for await (const line of console) {
       if (process.env.TEST_ROLE === "worker") {
         assert.equal(p.sandbox, "workspace-write");
         assert(!args.includes("shell_tool"));
-        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "workspaceWrite" } });
+        const roots = JSON.parse(process.env.TEST_WRITABLE ?? "[]");
+        assert.deepEqual(p.config.sandbox_workspace_write, { writable_roots: roots, network_access: true });
+        // TEST_DROP: a Codex that ignores the extra folder must be refused by the adapter.
+        const writableRoots = process.env.TEST_DROP ? [p.cwd] : [p.cwd, ...roots];
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "workspaceWrite", writableRoots, networkAccess: true } });
         break;
       }
       assert.equal(p.approvalPolicy, "on-request");

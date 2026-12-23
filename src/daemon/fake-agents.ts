@@ -1,5 +1,6 @@
 // Scripted fake backends for daemon tests. A "brain" plays the model: it gets the turn input and calls kmalu tools
 // through the real path (the daemon socket, with the agent's token), like a CLI's MCP client would.
+import type { WorkerAccess } from "../backend/process";
 import type { Backend, BackendEvent, FailReason, Health, ModelSpec, Role, SessionOptions } from "../backend/types";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV } from "./relay";
@@ -32,6 +33,7 @@ class Failed extends Error {
 export interface FakeRecord {
   agent: string;
   spec: ModelSpec;
+  access: WorkerAccess;
   starts: SessionOptions[];
   inputs: string[];
 }
@@ -44,7 +46,7 @@ export class FakeAgents {
 
   constructor(public brains: Record<string, Brain>) {}
 
-  factory = (spec: ModelSpec, role: Role): Backend => new ScriptBackend(spec, role, this);
+  factory = (spec: ModelSpec, role: Role, access: WorkerAccess = {}): Backend => new ScriptBackend(spec, role, this, access);
 
   brainFor(agent: string, role: Role): Brain | undefined {
     return this.brains[agent] ?? this.brains[`*${role}`] ?? (role === "reviewer" ? this.brains["*reviewer"] : undefined);
@@ -68,7 +70,7 @@ export class ScriptBackend implements Backend {
   private abort?: AbortController;
   private seq = 0;
 
-  constructor(readonly spec: ModelSpec, readonly role: Role, private fakes: FakeAgents) {}
+  constructor(readonly spec: ModelSpec, readonly role: Role, private fakes: FakeAgents, readonly access: WorkerAccess = {}) {}
 
   async start(opts: SessionOptions) {
     const env = opts.mcpServers[0]?.env ?? {};
@@ -82,7 +84,7 @@ export class ScriptBackend implements Backend {
       throw new Error("cannot resume");
     }
     this.client = client;
-    this.rec = { agent: this.agent, spec: this.spec, starts: [opts], inputs: [] };
+    this.rec = { agent: this.agent, spec: this.spec, access: this.access, starts: [opts], inputs: [] };
     this.fakes.records.push(this.rec);
     return { sessionId: opts.resumeId ?? `s-${crypto.randomUUID().slice(0, 6)}` };
   }
