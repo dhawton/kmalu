@@ -1,0 +1,91 @@
+import { z } from "zod";
+
+export const PROVIDERS = ["openai", "anthropic", "openrouter", "opencode-go"] as const;
+export const ROUTES = ["openrouter", "opencode-go"] as const;
+export const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export const ROLES = ["orchestrator", "worker", "reviewer"] as const;
+/** Work types the orchestrator can pick, plus the fixed chains. */
+export const WORK_TYPES = ["plan", "hard", "build", "quick", "scan", "docs", "ui"] as const;
+export const CHAIN_NAMES = [...WORK_TYPES, "review", "orchestrator"] as const;
+
+export type Route = (typeof ROUTES)[number];
+export type Effort = (typeof EFFORTS)[number];
+export type WorkType = (typeof WORK_TYPES)[number];
+export type ChainName = (typeof CHAIN_NAMES)[number];
+
+const effort = z.enum(EFFORTS);
+
+/** "sonnet" or "grok-4.7:high". */
+const chainItem = z
+  .string()
+  .regex(/^[A-Za-z0-9._-]+(:(low|medium|high|xhigh))?$/, 'expected "<model>" or "<model>:<low|medium|high|xhigh>"');
+
+export const RosterEntrySchema = z
+  .strictObject({
+    name: z.string().min(1),
+    backend: z.enum(["codex", "claude", "opencode"]),
+    provider: z.enum(["openai", "anthropic"]).optional(),
+    model: z.string().min(1).optional(),
+    routes: z.strictObject({ openrouter: z.string().min(1).optional(), "opencode-go": z.string().min(1).optional() }).optional(),
+    effort: effort.optional(),
+    limit: z.string().regex(/^[a-z_]+\.[a-z0-9_]+_per_\d+h$/, 'expected "<table>.<name>_per_<N>h"').optional(),
+  })
+  .superRefine((e, ctx) => {
+    const fixed = e.provider !== undefined || e.model !== undefined;
+    if (fixed && e.routes) ctx.addIssue({ code: "custom", message: "give either provider + model, or routes, not both" });
+    if (!fixed && !e.routes) ctx.addIssue({ code: "custom", message: "give provider + model, or routes" });
+    if (fixed && (!e.provider || !e.model)) ctx.addIssue({ code: "custom", message: "provider and model go together" });
+    if (e.routes && !e.routes.openrouter && !e.routes["opencode-go"])
+      ctx.addIssue({ code: "custom", path: ["routes"], message: "needs at least one route" });
+  });
+
+export type RosterEntry = z.infer<typeof RosterEntrySchema>;
+
+/** The shape of defaults/models.toml, after a workspace's [models] overrides are merged in. */
+export const ModelsSchema = z.strictObject({
+  cooldown_minutes: z.number().positive(),
+  openrouter_key_env: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
+  opencode_go: z.record(z.string(), z.number().int().nonnegative()).default({}),
+  roster: z.record(z.string().regex(/^[A-Za-z0-9._-]+$/), RosterEntrySchema),
+  chains: z.strictObject(Object.fromEntries(CHAIN_NAMES.map((c) => [c, z.array(chainItem)])) as Record<ChainName, z.ZodArray<typeof chainItem>>),
+});
+
+export type Models = z.infer<typeof ModelsSchema>;
+
+const ProjectSchema = z.strictObject({
+  folder: z.string().min(1),
+  worktrees: z.string().includes("{id}", { message: 'must contain "{id}"' }).optional(),
+  read_only: z.boolean().default(false),
+  deny_models: z.array(z.string()).default([]),
+});
+
+const ToolSchema = z.strictObject({
+  name: z.string().regex(/^[a-z][a-z0-9_]*$/, "use lower_snake_case"),
+  role: z.enum(ROLES),
+  command: z.array(z.string().min(1)).min(1),
+  input: z.string().min(1),
+});
+
+/** A workspace's kmalu.toml. */
+export const WorkspaceSchema = z.strictObject({
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and dashes"),
+  prompt: z.string().min(1),
+  providers: z.array(z.enum(PROVIDERS)).min(1),
+  herdr: z.strictObject({ work_tab: z.string().optional(), reviewer_tab: z.string().optional() }).optional(),
+  projects: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/), ProjectSchema).default({}),
+  /** Deep-merged over defaults/models.toml. Validated after the merge. */
+  models: z.record(z.string(), z.unknown()).default({}),
+  open_weights: z
+    .strictObject({
+      route: z.enum(ROUTES),
+      when_openrouter_spent: z.enum(ROUTES).default("opencode-go"),
+      projects: z.record(z.string(), z.enum(ROUTES)).default({}),
+    })
+    .optional(),
+  guards: z.strictObject({ outward_actions: z.enum(["allow", "ask"]).default("allow") }).default({ outward_actions: "allow" }),
+  tools: z.array(ToolSchema).default([]),
+});
+
+export type Workspace = z.infer<typeof WorkspaceSchema>;
+export type ProjectConfig = Workspace["projects"][string];
+export type ToolConfig = Workspace["tools"][number];

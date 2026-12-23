@@ -1,0 +1,39 @@
+# Example kmalu.toml. All names here are made up.
+# A workspace repo holds this file, its system prompt and the scripts behind its own tools.
+# `kmalu check <folder>` validates it. Add `.kmalu/` (state and logs) to the workspace's .gitignore.
+
+name      = "example"
+prompt    = "AGENTS.md"
+# A work profile that may use only OpenAI and Anthropic: providers = ["openai", "anthropic"]
+providers = ["openai", "anthropic", "openrouter", "opencode-go"]
+
+[herdr]
+work_tab     = "{project} Work"
+reviewer_tab = "{project} Reviewer"
+
+[projects.app]
+folder    = "~/work/example-app"
+worktrees = "~/work/example-app/.worktrees/{id}"
+
+[projects.client-a]
+folder      = "~/work/client-a"
+worktrees   = "~/work/client-a/.worktrees/{id}"
+read_only   = true                 # default for tasks here
+deny_models = ["grok-4.7"]         # this provider keeps prompts 30 days: never for client code
+
+[models]                           # overrides of defaults/models.toml
+chains.ui = ["astra", "sonnet"]
+
+[open_weights]
+route = "openrouter"               # until the credits are gone
+when_openrouter_spent = "opencode-go"
+# per project override:  projects = { app = "opencode-go" }
+
+[guards]
+outward_actions = "allow"          # "ask": every GitHub, mail or issue write waits for a human
+
+[[tools]]                          # own tools: a script, offered to the model as a tool
+name    = "morning_report"
+role    = "orchestrator"
+command = ["bun", "tools/morning-report.ts"]
+input   = "tools/morning-report.schema.json"

@@ -1,0 +1,69 @@
+#!/usr/bin/env bun
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { check } from "./check";
+import { ConfigError, loadConfig, ROUTES, type Route } from "./config";
+import { FileState, Router, statePath } from "./router";
+
+const USAGE = `usage:
+  kmalu check [dir]                          validate <dir>/kmalu.toml (default: current folder)
+  kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>`;
+
+/** Run the CLI. Returns the exit code. Output goes through `out` / `err` so tests can capture it. */
+export async function main(argv: string[], out = console.log, err = console.error): Promise<number> {
+  const [cmd, ...rest] = argv;
+  switch (cmd) {
+    case "check": {
+      const dir = resolve(rest[0] ?? ".");
+      const r = await check(dir, { state: new FileState(statePath(dir)).load() });
+      if (r.report.length) out(`chains for ${dir}:\n${r.report.join("\n")}`);
+      if (!r.ok) {
+        err(`kmalu check: ${r.problems.length} problem(s):\n${r.problems.map((p) => `  ${p}`).join("\n")}`);
+        return 1;
+      }
+      out("kmalu check: ok");
+      return 0;
+    }
+    case "route": {
+      const route = rest[0] as Route | undefined;
+      if (!route || !ROUTES.includes(route)) {
+        err(USAGE);
+        return 2;
+      }
+      const dir = resolve(rest[1] ?? ".");
+      try {
+        const config = await loadConfig(dir);
+        if (!config.workspace.providers.includes(route)) {
+          err(`kmalu route: provider "${route}" is not in this profile's providers list`);
+          return 1;
+        }
+        const router = new Router(config, {
+          state: new FileState(statePath(config.dir)),
+          log: (rec) => {
+            mkdirSync(join(config.dir, ".kmalu"), { recursive: true });
+            appendFileSync(join(config.dir, ".kmalu", "log.jsonl"), `${JSON.stringify(rec)}\n`);
+          },
+        });
+        out(router.setRoute(route).text);
+        return 0;
+      } catch (e) {
+        if (e instanceof ConfigError) {
+          err(e.message);
+          return 1;
+        }
+        throw e;
+      }
+    }
+    case undefined:
+    case "-h":
+    case "--help":
+    case "help":
+      out(USAGE);
+      return cmd === undefined ? 2 : 0;
+    default:
+      err(`kmalu: unknown command "${cmd}"\n${USAGE}`);
+      return 2;
+  }
+}
+
+if (import.meta.main) process.exit(await main(process.argv.slice(2)));

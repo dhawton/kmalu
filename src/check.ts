@@ -1,0 +1,88 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { CHAIN_NAMES, ConfigError, expandPath, loadConfig, type Config } from "./config";
+import { describe, resolveChain, type RouterState } from "./router";
+
+export interface CheckResult {
+  ok: boolean;
+  /** Problems (each makes the check fail). */
+  problems: string[];
+  /** What each chain resolves to, per project. */
+  report: string[];
+}
+
+const SCRIPT = /\.(ts|tsx|js|mjs|sh|py|rb)$/;
+
+/** `kmalu check`: schema, paths exist, tools exist, models known, chains non-empty after filters. */
+export async function check(dir: string, opts: { defaultsPath?: string; state?: RouterState } = {}): Promise<CheckResult> {
+  let config: Config;
+  try {
+    config = await loadConfig(dir, opts);
+  } catch (e) {
+    if (e instanceof ConfigError) return { ok: false, problems: e.problems, report: [] };
+    throw e;
+  }
+  const problems = [...checkPaths(config), ...checkTools(config)];
+  const report: string[] = [];
+  const state = opts.state ?? { requests: {} };
+  const projects: (string | undefined)[] = [undefined, ...Object.keys(config.workspace.projects)];
+  const width = Math.max(12, ...projects.map((p) => (p ?? "").length + 2));
+
+  for (const chain of CHAIN_NAMES) {
+    report.push(`${chain}`);
+    for (const project of projects) {
+      const { candidates, skipped } = resolveChain(config, chain, state, project);
+      const label = (project ?? "(default)").padEnd(width);
+      const line = candidates.length ? candidates.map(describe).join(" → ") : "(empty)";
+      const drop = skipped.length ? `   [dropped: ${skipped.map((s) => `${s.key} (${s.why})`).join(", ")}]` : "";
+      report.push(`  ${label}${line}${drop}`);
+      if (!candidates.length) problems.push(`chain "${chain}" is empty for ${project ? `project ${project}` : "the profile"}`);
+    }
+  }
+  return { ok: problems.length === 0, problems, report };
+}
+
+function isDir(p: string) {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function checkPaths({ dir, workspace }: Config): string[] {
+  const out: string[] = [];
+  const prompt = expandPath(workspace.prompt, dir);
+  if (!existsSync(prompt)) out.push(`prompt: file not found (${prompt})`);
+  for (const [name, p] of Object.entries(workspace.projects)) {
+    const folder = expandPath(p.folder, dir);
+    if (!isDir(folder)) out.push(`projects.${name}.folder: folder not found (${folder})`);
+  }
+  return out;
+}
+
+function checkTools({ dir, workspace }: Config): string[] {
+  const out: string[] = [];
+  workspace.tools.forEach((t, i) => {
+    const at = `tools.${i} (${t.name})`;
+    const [cmd, ...args] = t.command as [string, ...string[]];
+    const local = expandPath(cmd, dir);
+    if (!Bun.which(cmd) && !(cmd.includes("/") && existsSync(local))) out.push(`${at}.command: "${cmd}" not found`);
+    for (const a of args) {
+      if (a.startsWith("-") || !SCRIPT.test(a)) continue;
+      const p = expandPath(a, dir);
+      if (!existsSync(p)) out.push(`${at}.command: script not found (${p})`);
+    }
+    const input = expandPath(t.input, dir);
+    if (!existsSync(input)) {
+      out.push(`${at}.input: file not found (${input})`);
+      return;
+    }
+    try {
+      const schema = JSON.parse(readFileSync(input, "utf8")) as { type?: unknown };
+      if (schema.type !== "object") out.push(`${at}.input: the schema's "type" must be "object"`);
+    } catch (e) {
+      out.push(`${at}.input: not valid JSON (${(e as Error).message})`);
+    }
+  });
+  return out;
+}
