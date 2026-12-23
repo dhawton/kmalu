@@ -11,8 +11,6 @@ Plan
 
 
 
-
-
 +------------------------------------------------------------------------------+
 | Continue?                                                                    |
 |                                                                              |
@@ -22,7 +20,9 @@ Plan
 | Press 1-2, or type your own answer and Enter.                                |
 | (1 more question waiting)                                                    |
 +------------------------------------------------------------------------------+
-orch | orchestrator | model-a | idle | 2 open
+
+kmalu | orchestrator | model-a | ready | 2 open
+
 answer> Check
 again"
 `;
@@ -54,8 +54,6 @@ Plan
 
 
 
-
-
 +----------------------------------------------------------------------------------------------------------------------+
 | Continue?                                                                                                            |
 |                                                                                                                      |
@@ -65,7 +63,9 @@ Plan
 | Press 1-2, or type your own answer and Enter.                                                                        |
 | (1 more question waiting)                                                                                            |
 +----------------------------------------------------------------------------------------------------------------------+
-orch | orchestrator | model-a | idle | 2 open
+
+kmalu | orchestrator | model-a | ready | 2 open
+
 answer> Check
 again"
 `;

@@ -74,7 +74,9 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
     editor.options = q && !q.approval ? q.options.length : 0;
     editor.approval = !!q?.approval;
     screen.update({
-      header: state.header,
+      // Display the orchestrator identity even before the first status arrives.
+      header: state.header.role === "?" && isOrchestrator(agentId)
+        ? { ...state.header, role: "orchestrator" } : state.header,
       question: q ? { q, more: state.questions.length - 1 } : null,
       input: editor.text,
       partial: state.partial,
