@@ -76,3 +76,20 @@ describe("screen", () => {
     expect(buf.startsWith("\r\x1b[1A\x1b[J")).toBe(true);
   });
 });
+
+import { logoText } from "./logo";
+
+describe("logo", () => {
+  const ok = { isTTY: true, columns: 80, rows: 40, noColor: false };
+  test("printed on a roomy TTY, with the version under it", () => {
+    const t = logoText(ok, "1.2.3")!;
+    expect(t).toContain("\x1b[38;2;");
+    expect(t.trimEnd().split("\n").pop()).toBe("kmalu 1.2.3");
+  });
+  test("skipped: no TTY, NO_COLOR, narrow, short", () => {
+    expect(logoText({ ...ok, isTTY: false })).toBeNull();
+    expect(logoText({ ...ok, noColor: true })).toBeNull();
+    expect(logoText({ ...ok, columns: 30 })).toBeNull();
+    expect(logoText({ ...ok, rows: 20 })).toBeNull();
+  });
+});
