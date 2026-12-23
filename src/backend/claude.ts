@@ -25,7 +25,7 @@ export class ClaudeBackend extends CliBackend {
     const settings = { sandbox: {
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
       filesystem: { allowWrite: this.access.writable ?? [] },
-      network: { allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])] },
+      network: { allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true },
     } };
     const workerFlags = fenced
       ? ["--settings", JSON.stringify(settings), "--permission-mode", "acceptEdits"]

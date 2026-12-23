@@ -9,7 +9,7 @@ export const ROLE_TOOLS: Record<Role, readonly string[]> = {
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
     "review_run",
   ],
-  worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run"],
+  worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
 };
 
@@ -197,6 +197,19 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       const m = bus.inbox(agentId);
       return m.length ? renderDelivery(m) : "no new messages";
     }),
+
+    define(
+      "git_fetch",
+      "Run `git fetch origin` in your worktree. kmalu runs it for you, with the owner's git login.",
+      z.object({}),
+      () => host.gitFetch({ caller: agentId }),
+    ),
+    define(
+      "ship",
+      "Push your task branch and open its PR (or show the open one). Commit first. kmalu runs it with the owner's git login. After a rebase set `rebased: true` (force-with-lease, your branch only).",
+      z.object({ title: text, body: text, rebased: z.boolean().optional(), draft: z.boolean().optional() }),
+      (i) => host.ship({ caller: agentId, ...i }),
+    ),
 
     // ---- orchestrator and worker ----------------------------------------------------------------------------
     define(

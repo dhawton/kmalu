@@ -304,6 +304,48 @@ describe("daemon", () => {
     expect(fakes.last("app-11")!.access).toMatchObject({ sandbox: "off", hosts: ["registry.example.com"] });
   });
 
+  test("git_fetch and ship: the daemon fetches, pushes the task's own branch and opens its PR", async () => {
+    const config = workspace();
+    const repo = config.workspace.projects.app!.folder;
+    const origin = join(config.dir, "origin.git");
+    git(config.dir, "init", "-q", "--bare", "-b", "main", origin);
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "push", "-q", "-u", "origin", "main");
+    git(repo, "remote", "set-head", "origin", "main");
+    const calls: string[][] = [];
+    let openPr = "";
+    const shipExec: Exec = async (cmd, cwd) => {
+      if (cmd[0] !== "gh") return realExec(cmd, cwd);
+      calls.push(cmd);
+      if (cmd[2] === "view") return { code: 0, out: openPr, err: "" };
+      return { code: 0, out: "https://github.example/acme/app/pull/5\n", err: "" };
+    };
+    const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { exec: shipExec });
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-20" });
+    const wt = d.tasks.get("app-20")!.worktree;
+
+    expect(await d.host.ship({ caller: "nobody", title: "t", body: "b" })).toContain("has no task");
+    expect(await d.host.ship({ caller: "app-20", title: "t", body: "b" })).toContain("nothing to ship");
+    writeFileSync(join(wt, "a.txt"), "a\n");
+    expect(await d.host.ship({ caller: "app-20", title: "t", body: "b" })).toContain("commit first");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "Add a");
+    expect(await d.host.ship({ caller: "app-20", title: "Add a", body: "Why." })).toBe("pushed kmalu/app-20; opened https://github.example/acme/app/pull/5");
+    expect(git(origin, "rev-parse", "refs/heads/kmalu/app-20")).toBe(git(wt, "rev-parse", "HEAD"));
+    expect(calls.at(-1)).toEqual(["gh", "pr", "create", "--base", "main", "--head", "kmalu/app-20", "--title", "Add a", "--body", "Why."]);
+
+    // A rewritten branch needs rebased: true (force-with-lease), and the open PR is reported, not made again.
+    git(wt, "commit", "-q", "--amend", "-m", "Add a (amended)");
+    openPr = "https://github.example/acme/app/pull/5";
+    expect(await d.host.ship({ caller: "app-20", title: "t", body: "b" })).toContain("rebased: true");
+    expect(await d.host.ship({ caller: "app-20", title: "t", body: "b", rebased: true })).toBe("pushed kmalu/app-20; PR already open: https://github.example/acme/app/pull/5");
+    expect(git(origin, "rev-parse", "refs/heads/kmalu/app-20")).toBe(git(wt, "rev-parse", "HEAD"));
+    expect(calls.filter((c) => c[2] === "create")).toHaveLength(1);
+
+    expect(await d.host.gitFetch({ caller: "app-20" })).toContain("fetched origin");
+    expect(await d.host.gitFetch({ caller: "nobody" })).toContain("has no task");
+  });
+
   test("lgtm follows the project's rule: comment (default), merge (squash) or off", async () => {
     const base = workspace();
     const app = base.workspace.projects.app!;
@@ -481,7 +523,7 @@ describe("kmalu tools (the MCP relay process)", () => {
     await client.connect(transport);
     try {
       const names = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(names).toEqual(["ask", "claim", "inbox", "msg", "peers", "release", "report", "review_run"]);
+      expect(names).toEqual(["ask", "claim", "git_fetch", "inbox", "msg", "peers", "release", "report", "review_run", "ship"]);
       const r = (await client.callTool({ name: "report", arguments: { kind: "progress", text: "via relay" } })) as { content: { text: string }[] };
       expect(r.content[0]!.text).toContain("sent");
       expect(d.bus.log.read().at(-1)).toMatchObject({ kind: "report", from: "app-10", text: "via relay" });

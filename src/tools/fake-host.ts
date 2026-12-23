@@ -1,4 +1,4 @@
-import type { GhReadInput, Host, ReviewRunInput, TaskStartInput } from "./host";
+import type { GhReadInput, Host, ReviewRunInput, ShipInput, TaskStartInput } from "./host";
 
 /** A Host for tests: records every call and answers with fixed text. */
 export class FakeHost implements Host {
@@ -37,5 +37,13 @@ export class FakeHost implements Host {
   async reviewRun(i: ReviewRunInput) {
     this.rec("reviewRun", i);
     return `review started for ${i.caller}`;
+  }
+  async gitFetch(i: { caller: string }) {
+    this.rec("gitFetch", i);
+    return `fetched for ${i.caller}`;
+  }
+  async ship(i: ShipInput) {
+    this.rec("ship", i);
+    return `shipped ${i.caller}: ${i.title}`;
   }
 }

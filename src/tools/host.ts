@@ -43,4 +43,18 @@ export interface Host {
   /** Does the project's `lgtm` action (comment, merge or off). */
   lgtm(input: { pr: number; repo?: string; project?: string }): Promise<string>;
   reviewRun(input: ReviewRunInput): Promise<string>;
+  /** `git fetch origin` in the caller's task worktree, run by the daemon (outside any worker sandbox). */
+  gitFetch(input: { caller: string }): Promise<string>;
+  /** Push the caller's task branch (never another branch) and open its PR, or report the open one. */
+  ship(input: ShipInput): Promise<string>;
+}
+
+export interface ShipInput {
+  /** Agent id of the caller: its task decides the worktree and branch. */
+  caller: string;
+  title: string;
+  body: string;
+  /** After a rebase: push with --force-with-lease (only ever to the task's own branch). */
+  rebased?: boolean;
+  draft?: boolean;
 }
