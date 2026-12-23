@@ -185,3 +185,25 @@ test("first frame and resize repaint every row even after layout or an unchanged
   }
   screen.close();
 });
+
+test("mouse reporting stays off unless KMALU_MOUSE=1, so text can be selected", () => {
+  const run = (mouse?: string) => {
+    const before = process.env.KMALU_MOUSE;
+    if (mouse === undefined) delete process.env.KMALU_MOUSE;
+    else process.env.KMALU_MOUSE = mouse;
+    try {
+      let written = "";
+      const screen = new Screen({ columns: 80, rows: 24, write: (s: string) => void (written += s) } as never);
+      screen.update({ lines: [], input: "" } as never);
+      screen.close();
+      return written;
+    } finally {
+      if (before === undefined) delete process.env.KMALU_MOUSE;
+      else process.env.KMALU_MOUSE = before;
+    }
+  };
+  expect(run()).not.toContain("\x1b[?1000h");
+  expect(run()).not.toContain("\x1b[?1006h");
+  expect(run("1")).toContain("\x1b[?1000h");
+  expect(run("1")).toContain("\x1b[?1000l");
+});
