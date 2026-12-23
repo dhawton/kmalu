@@ -47,6 +47,12 @@ export class Screen {
   private closed = false;
   synced = false;
 
+  /**
+   * Mouse reporting (wheel scrolling) is off by default: while it is on, the terminal sends clicks to kmalu and the
+   * user cannot select or copy text. `KMALU_MOUSE=1` turns it on.
+   */
+  private mouse = process.env.KMALU_MOUSE === "1";
+
   constructor(private out: ScreenOut, private banner = "") {}
 
   print(lines: Line[]) {
@@ -60,7 +66,7 @@ export class Screen {
       // Switch buffers before queuing the first frame. A pane may still be
       // initializing its alternate buffer while processing the mode change.
       this.entered = true;
-      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}?2026$p${ESC}?1000h${ESC}?1006h`);
+      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}?2026$p${this.mouse ? `${ESC}?1000h${ESC}?1006h` : ""}`);
     }
     this.schedule();
   }
@@ -175,6 +181,6 @@ export class Screen {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.timer);
-    if (this.entered) this.out.write(`${ESC}?1006l${ESC}?1000l${ESC}0m${ESC}?25h${ESC}?1049l`);
+    if (this.entered) this.out.write(`${this.mouse ? `${ESC}?1006l${ESC}?1000l` : ""}${ESC}0m${ESC}?25h${ESC}?1049l`);
   }
 }
