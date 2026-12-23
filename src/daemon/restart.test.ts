@@ -45,20 +45,23 @@ describe("the installed executable path", () => {
 describe("a daemon run by kmalu service", () => {
   test("is told to restart through its service manager", () => {
     const cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kmalu.ws.service\n";
-    expect(serviceRestartCommand("ws", { platform: "linux", cgroup })).toBe("systemctl --user restart kmalu.ws");
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup })).toBe("systemctl --user restart kmalu.ws.service");
+    // A system unit gets no --user, and a unit saved under another kmalu name is named in the command.
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/system.slice/kmalu.ws.service\n" })).toBe("systemctl restart kmalu.ws.service");
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kmalu.service\n" })).toBe("systemctl --user restart kmalu.service");
     expect(serviceRestartCommand("ws", { platform: "darwin", env: { XPC_SERVICE_NAME: "kmalu.ws" }, uid: 501 })).toBe("launchctl kickstart -k gui/501/kmalu.ws");
   });
 
-  test("an inherited INVOCATION_ID is no evidence: unrelated units and CI jobs have one", () => {
+  test("only this workspace's own unit or job counts: an inherited INVOCATION_ID is no evidence", () => {
     const env = { INVOCATION_ID: "abc", XPC_SERVICE_NAME: "0" };
     expect(serviceRestartCommand("ws", { platform: "linux", env, cgroup: "0::/system.slice/runner.service\n" })).toBeNull();
     expect(serviceRestartCommand("ws", { platform: "linux", env, cgroup: "" })).toBeNull();
     expect(serviceRestartCommand("ws", { platform: "darwin", env })).toBeNull();
   });
 
-  test("another workspace's unit or a similar name is not this daemon's service", () => {
-    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/app.slice/kmalu.other.service\n" })).toBeNull();
-    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/app.slice/kmalu.ws2.service\n" })).toBeNull();
+  test("any kmalu unit refuses and is named; other units and other launchd jobs do not", () => {
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/app.slice/kmalu.other.service\n" })).toBe("systemctl restart kmalu.other.service");
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/app.slice/not-kmalu.service\n" })).toBeNull();
     expect(serviceRestartCommand("ws", { platform: "darwin", env: { XPC_SERVICE_NAME: "kmalu.other" } })).toBeNull();
   });
 });

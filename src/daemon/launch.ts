@@ -25,7 +25,7 @@ function ownCgroup(platform: string): string {
  * The command that restarts a daemon run by `kmalu service`, or null when this daemon is not run by that service.
  * A replacement started by the old daemon would die with its unit (systemd) or run outside its job (launchd).
  * Only this workspace's own unit or job counts: on Linux the process sits in the cgroup of `kmalu.<name>.service`
- * (this also finds services installed before this check existed), on macOS launchd names the job in
+ * (this also finds services installed before this check existed; any other `kmalu*.service` unit counts too), on macOS launchd names the job in
  * XPC_SERVICE_NAME. A systemd INVOCATION_ID alone proves nothing: any systemd service or CI job passes it on.
  */
 export function serviceRestartCommand(
@@ -36,8 +36,13 @@ export function serviceRestartCommand(
   const platform = o.platform ?? process.platform;
   const label = `kmalu.${name}`;
   if (platform === "linux") {
-    const inUnit = (o.cgroup ?? ownCgroup(platform)).split(/[\n/]/).includes(`${label}.service`);
-    return inUnit ? `systemctl --user restart ${label}` : null;
+    const text = o.cgroup ?? ownCgroup(platform);
+    const parts = text.split(/[\n/]/);
+    // A kmalu unit saved under another name (kmalu.service) is also a kmalu service: refuse and name it.
+    const unit = parts.includes(`${label}.service`) ? `${label}.service` : parts.find((p) => /^kmalu[.\w-]*\.service$/.test(p));
+    if (!unit) return null;
+    const user = parts.some((p) => /^user@\d+\.service$/.test(p));
+    return `systemctl ${user ? "--user " : ""}restart ${unit}`;
   }
   if (platform === "darwin" && env.XPC_SERVICE_NAME === label) return `launchctl kickstart -k gui/${o.uid ?? process.getuid?.() ?? 0}/${label}`;
   return null;

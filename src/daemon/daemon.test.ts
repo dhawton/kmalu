@@ -72,6 +72,10 @@ async function start(config: Config, fakes: FakeAgents, herd = new FakeHerd(), m
     retryFailedMs: 0,
     retry: { tries: {}, silenceMs: 0 },
     viewCommand: (a) => ["kmalu", "view", a],
+    // Hermetic: a test run inside a kmalu service must not change what restart does.
+    env: {},
+    platform: "linux",
+    cgroup: "",
     ...more,
   });
   await d.start();
@@ -405,8 +409,8 @@ describe("daemon", () => {
     test("under a service manager restart refuses with the service command and starts nothing", async () => {
       const config = workspace();
       const fake = launcher();
-      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch, platform: "linux", cgroup: `0::/app.slice/kmalu.${config.workspace.name}.service\n` });
-      expect(() => d.restart()).toThrow(`systemctl --user restart kmalu.${config.workspace.name}`);
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch, platform: "linux", cgroup: `0::/user.slice/user@1000.service/app.slice/kmalu.${config.workspace.name}.service\n` });
+      expect(() => d.restart()).toThrow(`systemctl --user restart kmalu.${config.workspace.name}.service`);
       expect(fake.launched).toHaveLength(0);
       await Bun.sleep(120);
       expect(existsSync(d.socketPath)).toBe(true);
