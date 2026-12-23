@@ -35,6 +35,8 @@ export class ClaudeBackend extends CliBackend {
   protected async open(opts: SessionOptions) {
     const sessionId = opts.resumeId ?? crypto.randomUUID();
     const worker = opts.role === "worker";
+    // The orchestrator with full access runs like an ordinary CLI session: every native tool, nothing restricted.
+    const full = opts.role === "orchestrator" && !!this.access.fullAccess;
     const tools = opts.role === "reviewer" ? ["Read", "Glob", "Grep"] : [];
     const mcp = opts.mcpServers.map(s => "mcp__" + s.name);
     const allowed = [...tools, ...mcp];
@@ -66,14 +68,15 @@ export class ClaudeBackend extends CliBackend {
       opts.resumeId ? "--resume" : "--session-id", sessionId,
       ...(opts.systemPrompt ? ["--append-system-prompt", opts.systemPrompt] : []),
       ...(this.spec.effort ? ["--effort", this.spec.effort] : []),
-      ...(worker ? workerFlags : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk"]),
+      ...(worker ? workerFlags : full ? ["--permission-mode", "bypassPermissions"]
+        : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk"]),
       ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
     ], opts.cwd, childEnv(this.spec, opts.env));
     this.wire.onFrame = frame => {
       // The CLI emits init only after its first user frame.
       if (frame.type === "system" && frame.subtype === "init") {
         if (frame.session_id !== sessionId || frame.model !== this.spec.model ||
-          (!worker && frame.tools.some((name: string) =>
+          (!worker && !full && frame.tools.some((name: string) =>
             !tools.includes(name) && !mcp.some(prefix => name.startsWith(prefix + "__"))))) {
           throw Error("Unexpected Claude session or tools");
         }

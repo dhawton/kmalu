@@ -3,7 +3,7 @@ import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from ".
 export type Failure = Extract<BackendEvent, { type: "error" }>;
 
 /**
- * Extra sandbox access for a worker. Not part of the Backend contract: the daemon passes it to the adapter's
+ * Extra access for a worker, plus the orchestrator's `fullAccess` flag. Not part of the Backend contract: the daemon passes it to the adapter's
  * constructor. `writable`: absolute folders outside the worktree the worker may write, e.g. the repo's git common dir
  * (a worktree's `.git` points into `<repo>/.git/worktrees/<id>`, so `git commit` needs it). Workers also get network
  * for `git push`.
@@ -20,6 +20,11 @@ export interface WorkerAccess {
    * its sandbox grants no project folder.
    */
   readOnly?: boolean;
+  /**
+   * The orchestrator runs with the native capabilities of an ordinary interactive CLI session ([orchestrator]
+   * access = "full"): no tool allowlist and no sandbox. Only the orchestrator role reads it; kmalu's MCP tools stay.
+   */
+  fullAccess?: boolean;
 }
 
 /**

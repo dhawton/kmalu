@@ -41,6 +41,9 @@ when_openrouter_spent = "opencode-go"
 sandbox = "fenced"                 # "off": Claude workers without the OS sandbox (Codex workers always run with full access)
 hosts   = []                       # more hosts a fenced Claude worker may reach, e.g. ["npm.example.com"]
 
+[orchestrator]
+access = "tools"                   # "full": the orchestrator runs commands and reads files itself, unsandboxed, in this folder
+
 [guards]
 outward_actions = "allow"          # "ask": every GitHub, mail or issue write waits for a human
 

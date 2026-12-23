@@ -19,7 +19,7 @@ import { AgentRunner, type RunnerHost } from "./agent";
 import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
-import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { fill, ORCHESTRATOR_FULL_LINE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
 import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
@@ -259,7 +259,8 @@ export class Daemon {
   systemPrompt(role: Role): string {
     if (role === "orchestrator") {
       const path = expandPath(this.config.workspace.prompt, this.config.dir);
-      return existsSync(path) ? fill(readFileSync(path, "utf8"), this.owner) : "";
+      const prompt = existsSync(path) ? fill(readFileSync(path, "utf8"), this.owner) : "";
+      return this.config.workspace.orchestrator.access === "full" ? (prompt ? prompt.trimEnd() + "\n\n" : "") + ORCHESTRATOR_FULL_LINE : prompt;
     }
     try {
       const path = resolvePromptPath(this.config, role);
@@ -281,7 +282,7 @@ export class Daemon {
         // A read-only task (also restored on resume) carries readOnly into every backend it starts or switches to.
         access: a.role === "worker"
           ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts, ...(a.task?.readOnly ? { readOnly: true } : {}) }
-          : {},
+          : a.role === "orchestrator" && this.config.workspace.orchestrator.access === "full" ? { fullAccess: true } : {},
       },
       this.runnerHost,
     );
@@ -651,7 +652,7 @@ export class Daemon {
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns() });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);

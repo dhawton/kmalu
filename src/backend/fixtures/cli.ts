@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Replay the JSON lines in docs/spike. Only synthetic credentials reach this fixture.
 import { strict as assert } from "node:assert";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 const args = Bun.argv.slice(2);
 if (process.env.TEST_ARGV_FILE) await Bun.write(process.env.TEST_ARGV_FILE, JSON.stringify(args));
 const flag = (name: string) => args[args.indexOf(name) + 1]!;
@@ -62,13 +62,19 @@ for await (const line of console) {
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert(args.includes("--restricted"));
       assert.equal(flag("--tools"), "Read,Glob,Grep");
+    } else if (process.env.TEST_ORCH_FULL) {
+      // Full access: a normal CLI session. No tool allowlist, not restricted, nothing to ask; kmalu's MCP tools stay.
+      assert(!args.includes("--tools") && !args.includes("--restricted") && !args.includes("--settings"));
+      assert.equal(flag("--permission-mode"), "bypassPermissions");
+      assert(JSON.parse(flag("--mcp-config")).mcpServers.test);
     } else {
       assert.equal(flag("--tools"), "");
       assert(args.includes("--restricted"));
       assert.equal(flag("--allowedTools"), "mcp__test");
+      assert.equal(flag("--permission-mode"), "dontAsk");
     }
     const sid = flag(args.includes("--resume") ? "--resume" : "--session-id");
-    send({ type: "system", subtype: "init", model: "model", tools: ["mcp__test__ping"], session_id: sid });
+    send({ type: "system", subtype: "init", model: "model", tools: process.env.TEST_ORCH_FULL ? ["Bash", "Read", "Edit", "mcp__test__ping"] : ["mcp__test__ping"], session_id: sid });
     if (message.content === "wait") {
       send({ type: "stream_event", event: { delta: { type: "text_delta", text: "start" } } });
       continue;
@@ -86,6 +92,11 @@ for await (const line of console) {
   } else if (type === "control_request") {
     send({ type: "control_response", response: { request_id, subtype: "success" } });
     send({ type: "result", subtype: "error_during_execution", is_error: true });
+  } else if (result?.outcome) {
+    // OpenCode permission answer: full access allows, every other role declines.
+    if (process.env.TEST_ORCH_FULL) assert.deepEqual(result.outcome, { outcome: "selected", optionId: "yes" });
+    else assert.deepEqual(result.outcome, { outcome: "cancelled" });
+    send({ id: promptId, result: { stopReason: "end_turn" } });
   } else if (result) {
     assert.equal(result.decision, "decline");
     const item = { type: id, id, status: "declined" };
@@ -120,6 +131,15 @@ for await (const line of console) {
         // TEST_DROP: a Codex that ignores the extra folder must be refused by the adapter.
         const writableRoots = process.env.TEST_DROP ? [p.cwd] : [p.cwd, ...roots];
         reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "workspaceWrite", writableRoots, networkAccess: true } });
+        break;
+      }
+      if (process.env.TEST_ORCH_FULL) {
+        assert.equal(p.approvalPolicy, "never");
+        assert.equal(p.sandbox, "danger-full-access");
+        assert(!args.includes("shell_tool") && !args.includes("unified_exec"), "full access keeps the shell and patch tools");
+        assert(args.includes("multi_agent") && args.includes("apps"));
+        assert(p.config.mcp_servers.test.required);
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "dangerFullAccess" } });
         break;
       }
       assert.equal(p.approvalPolicy, "on-request");
@@ -172,6 +192,16 @@ for await (const line of console) {
         reply({});
         break;
       }
+      if (process.env.TEST_ORCH_FULL) {
+        // Full access: every normal tool, and no sandbox (a write outside the working folder works).
+        assert.equal(cfg.agent.build.tools, undefined);
+        assert.equal(cfg.agent.build.permission, undefined);
+        const probe = process.cwd() + "-full-probe";
+        writeFileSync(probe, "x");
+        rmSync(probe);
+        reply({});
+        break;
+      }
       assert.deepEqual(cfg.agent.build.tools, { "*": false, "test_*": true });
       if (p.value === "openrouter/test/model")
         assert.deepEqual(cfg.provider.openrouter.models["test/model"].options.provider,
@@ -183,7 +213,11 @@ for await (const line of console) {
       promptId = id;
       const text = p.prompt[0].text;
       if (text === "wait") update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "start" } });
-      else if (text === "ok") {
+      else if (text === "perm") {
+        send({ jsonrpc: "2.0", id: "perm", method: "session/request_permission", params: { options: [
+          { kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "no" }, { kind: "allow_once", optionId: "yes" },
+        ] } });
+      } else if (text === "ok") {
         update({ sessionUpdate: "tool_call", toolCallId: "1", title: "execute", rawInput: {} });
         update({ sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed", rawOutput: "pong" });
         reply({ stopReason: "end_turn" });

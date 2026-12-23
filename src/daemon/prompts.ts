@@ -32,3 +32,7 @@ the change.
 export function fill(prompt: string, owner: string): string {
   return prompt.replaceAll("{owner}", owner);
 }
+
+/** One line added to the orchestrator prompt when `[orchestrator] access = "full"`. */
+export const ORCHESTRATOR_FULL_LINE =
+  "You may run commands and read files yourself. Project code changes still go to workers.";

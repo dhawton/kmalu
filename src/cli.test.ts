@@ -62,6 +62,15 @@ describe("kmalu check", () => {
     },
   );
 
+  test("shows the orchestrator access: tools by default, full when set", async () => {
+    for (const [extra, mode] of [["", "tools"], ["[orchestrator]\naccess = \"tools\"", "tools"], ["[orchestrator]\naccess = \"full\"", "full"]] as const) {
+      const dir = workspace((d) => base(d, '["openai", "anthropic"]', extra));
+      const r = await cli("check", dir);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain(`orchestrator access: ${mode}`);
+    }
+  });
+
   test("ok, and prints what each chain resolves to per project", async () => {
     const dir = workspace((d) => base(d, '["openai", "anthropic", "openrouter", "opencode-go"]', '[open_weights]\nroute = "openrouter"'));
     const r = await cli("check", dir);

@@ -25,6 +25,14 @@ describe("config", () => {
     expect(c.models.chains.ui).toEqual(["astra", "sonnet"]);
   });
 
+  test("[orchestrator] access defaults to tools, accepts full and rejects anything else", () => {
+    expect(makeConfig({ providers: ["openai"] }).workspace.orchestrator).toEqual({ access: "tools" });
+    expect(makeConfig({ providers: ["openai"], orchestrator: {} }).workspace.orchestrator.access).toBe("tools");
+    expect(makeConfig({ providers: ["openai"], orchestrator: { access: "full" } }).workspace.orchestrator.access).toBe("full");
+    expect(problems(() => makeConfig({ providers: ["openai"], orchestrator: { access: "root" } })).join("\n")).toContain("orchestrator.access");
+    expect(problems(() => makeConfig({ providers: ["openai"], orchestrator: { acess: "full" } })).length).toBeGreaterThan(0);
+  });
+
   test("defaults have every chain and no Google models", () => {
     const c = makeConfig({ providers: ["openai"] });
     for (const chain of Object.values(c.models.chains)) expect(chain.length).toBeGreaterThan(0);
