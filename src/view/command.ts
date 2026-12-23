@@ -19,30 +19,50 @@ export function parseViewArgs(args: string[]): { agent: string; dir: string } | 
   return { agent: rest[0]!, dir: resolve(dir) };
 }
 
-/** `banner`: text to print first; default the logo. `kmalu start` prints the logo itself and passes null. */
 export async function viewMain(args: string[], err = console.error, o: { banner?: string | null } = {}): Promise<number> {
   const p = parseViewArgs(args);
   if (!p) {
     err(`usage: ${VIEW_USAGE}`);
     return 2;
   }
+  const env = stdoutLogoEnv();
   const tty = !!process.stdin.isTTY;
+  // start prints its own banner on the main screen. Keep a copy in alternate history.
+  const logo = logoText({ ...env, rows: Math.max(28, env.rows), noColor: false });
   const v = await startView({
     ...p,
-    banner: o.banner === undefined ? logoText(stdoutLogoEnv()) : o.banner,
-    out: { write: (s) => void process.stdout.write(s), get columns() { return process.stdout.columns ?? 80; }, color: !process.env.NO_COLOR && !!process.stdout.isTTY },
+    banner: o.banner ?? (env.noColor && logo ? Bun.stripANSI(logo) : logo),
+    out: {
+      write: s => void process.stdout.write(s),
+      get columns() { return process.stdout.columns ?? 80; },
+      get rows() { return process.stdout.rows ?? 24; },
+      color: !env.noColor && env.isTTY,
+    },
   });
   if ("error" in v) {
     err(v.error);
     return 1;
   }
-  if (tty) process.stdin.setRawMode(true);
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("data", (d) => v.key(String(d)));
-  process.stdin.on("end", () => v.close());
-  process.stdin.resume();
-  const code = await v.done;
-  if (tty) process.stdin.setRawMode(false);
-  process.stdin.pause();
-  return code;
+  const raw = !!process.stdin.isRaw;
+  const data = (d: string) => v.key(d);
+  const cleanup = () => {
+    v.close();
+    if (tty) process.stdin.setRawMode(raw);
+    process.stdin.off("data", data).off("end", v.close).pause();
+    process.stdout.off("resize", v.resize);
+    process.off("exit", cleanup);
+    for (const signal of signals) process.off(signal, v.close);
+  };
+  const signals = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
+  process.once("exit", cleanup);
+  for (const signal of signals) process.once(signal, v.close);
+  try {
+    if (tty) process.stdin.setRawMode(true);
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", data).once("end", v.close).resume();
+    process.stdout.on("resize", v.resize);
+    return await v.done;
+  } finally {
+    cleanup();
+  }
 }

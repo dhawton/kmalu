@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { LineEditor } from "./input";
 import { initialState, reduce } from "./model";
 import { headerLine, questionBox, wrap } from "./render";
-import { Screen } from "./screen";
 
 describe("model", () => {
   test("text joins into whole lines and flushes before a tool line", () => {
@@ -61,19 +60,6 @@ describe("input", () => {
     const e = new LineEditor();
     e.feed("ab\x1b[Dc\x7f");
     expect(e.text).toBe("ab");
-  });
-});
-
-describe("screen", () => {
-  test("print erases and redraws the footer", () => {
-    let buf = "";
-    const s = new Screen({ write: (x) => (buf += x), columns: 80, color: false });
-    s.update({ header: { agent: "a", role: "worker", model: "m", state: "idle" } });
-    buf = "";
-    s.print([{ text: "hi", style: "text" }]);
-    expect(buf).toContain("hi\n");
-    expect(buf).toContain("a | worker | m | idle");
-    expect(buf.startsWith("\r\x1b[1A\x1b[J")).toBe(true);
   });
 });
 

@@ -77,7 +77,9 @@ describe("kmalu view against a fake daemon", () => {
       ],
     });
     const { s } = await open(d, "w1");
-    await until(() => s.text().includes("-- live --"));
+    await until(() => s.text().includes("ok, working"));
+    expect(s.text()).not.toContain("-- history");
+    expect(s.text()).not.toContain("-- live --");
     expect(d.got.map((m) => m.type)).toEqual(["hello", "status", "subscribe"]);
     expect(s.text()).toContain("you: do it");
     expect(s.text()).toContain("ok, working");
@@ -95,10 +97,52 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text()).toContain("w1 | worker | Sol | failed");
   });
 
+  test("first answer repaints the header, separate assistant blocks, tools and prompt", async () => {
+    const d = fakeDaemon({ history: [
+      { ts: "t", type: "assistant", text: "First" },
+      { ts: "t", type: "assistant", text: "Second" },
+    ] });
+    const { s } = await open(d, "w1");
+    await until(() => s.text().includes("Second"));
+    const before = s.text().length;
+    const push = (text: string) => d.push({ type: "event", agent: "w1", event: { type: "text", text } });
+    push("Checking the work");
+    push("space.");
+    push("-");
+    push(" First item");
+    d.push({ type: "event", agent: "w1", event: { type: "tool_call", id: "1", name: "list", input: {} } });
+    d.push({ type: "event", agent: "w1", event: { type: "tool_result", id: "1", output: "ok" } });
+    push("Result");
+    await until(() => s.text().includes("Result"));
+    const streamed = s.text().length;
+    d.push({ type: "event", agent: "w1", event: { type: "turn_end", stopReason: "done" } });
+    await until(() => s.text().slice(streamed).includes("you> "));
+    const frame = s.text().slice(streamed);
+    expect(frame).toContain("w1 | worker");
+    for (const [i, line] of ["First", "Second", "Checking the workspace.", "• First item", "> list {}", "Result"].entries()) {
+      expect(frame).toContain(`\x1b[${i + 2};1H\x1b[2K${line}`);
+    }
+    expect(s.text().slice(before)).not.toContain("workspace.-");
+  });
+
+  test("typing restores live history after Page Up", async () => {
+    const d = fakeDaemon({ history: [{ ts: "t", type: "assistant", text: "row\n".repeat(50) }] });
+    const { v, s } = await open(d, "w1");
+    await until(() => s.text().includes("row"));
+    v.key("\x1b[5~");
+    await until(() => s.text().includes("Scrolled back"));
+    d.push({ type: "event", agent: "w1", event: { type: "text", text: "newest row\n" } });
+    await until(() => s.text().includes("1 new line"));
+    expect(s.text()).not.toContain("newest row");
+    v.key("x");
+    await until(() => s.text().includes("newest row"));
+    expect(s.text()).toContain("you> x");
+  });
+
   test("typing sends input; Ctrl-C sends interrupt; Ctrl-D leaves", async () => {
     const d = fakeDaemon();
     const { v, s } = await open(d, "w1");
-    await until(() => s.text().includes("-- live --"));
+    await until(() => s.text().includes("w1 | worker"));
     v.key("hello there\r");
     v.key("\x03");
     await until(() => d.got.some((m) => m.type === "interrupt"));
@@ -140,7 +184,7 @@ describe("kmalu view against a fake daemon", () => {
     const q: OpenQuestion = { id: "m1", from: "orch", at: "t", text: "Which way?", options: ["a"] };
     const d = fakeDaemon({ questions: [q] });
     const { s } = await open(d, "w1");
-    await until(() => s.text().includes("-- live --"));
+    await until(() => s.text().includes("w1 | worker"));
     expect(s.text()).not.toContain("Which way?");
   });
 

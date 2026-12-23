@@ -1,0 +1,71 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`screen at 80x24 1`] = `
+"orch | orchestrator | model-a | idle | 2 open
+kmalu dev
+Plan
+• Review the first change and run bun test before continuing with the next
+  change.
+> list xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…
+│ Ready
+
+
+
+
+
+
++------------------------------------------------------------------------------+
+| Continue?                                                                    |
+|                                                                              |
+| 1) Now                                                                       |
+| 2) Later                                                                     |
+|                                                                              |
+| Press 1-2, or type your own answer and Enter.                                |
+| (1 more question waiting)                                                    |
++------------------------------------------------------------------------------+
+answer> Check
+again"
+`;
+
+exports[`screen at 120x40 1`] = `
+"orch | orchestrator | model-a | idle | 2 open
+kmalu dev
+Plan
+• Review the first change and run bun test before continuing with the next change.
+> list xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…
+│ Ready
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
++----------------------------------------------------------------------------------------------------------------------+
+| Continue?                                                                                                            |
+|                                                                                                                      |
+| 1) Now                                                                                                               |
+| 2) Later                                                                                                             |
+|                                                                                                                      |
+| Press 1-2, or type your own answer and Enter.                                                                        |
+| (1 more question waiting)                                                                                            |
++----------------------------------------------------------------------------------------------------------------------+
+answer> Check
+again"
+`;
