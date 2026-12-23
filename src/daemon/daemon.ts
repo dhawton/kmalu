@@ -15,7 +15,7 @@ import { startRelay, type RelayHandle } from "../relay";
 import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { AgentRunner, type RunnerHost } from "./agent";
-import { DaemonHost, realExec, type Exec, type TaskRec } from "./host";
+import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
 import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
@@ -63,6 +63,8 @@ interface SavedState {
   agents: SavedAgent[];
   queues: Record<string, Message[]>;
   approvedPrs: string[];
+  /** Reviews open at shutdown (absent in older files). */
+  reviews?: SavedReview[];
 }
 
 export class DaemonLockedError extends Error {}
@@ -156,14 +158,17 @@ export class Daemon {
       saved.agents.unshift({ id: ORCH, role: "orchestrator", cwd: this.config.dir, assignment: { chain: "orchestrator" } });
     }
     for (const pr of saved.approvedPrs) this.approvedPrs.add(pr);
+    const reviewMembers = new Map((saved.reviews ?? []).flatMap((r) => Object.entries(r.reviewers)));
     for (const a of saved.agents) {
-      if (a.role === "reviewer") continue; // a review does not survive a restart; its caller is told below
+      if (a.role === "reviewer") {
+        const reviewer = reviewMembers.get(a.id);
+        if (!reviewer || reviewer.result || reviewer.error) continue;
+      }
       if (a.task) this.tasks.set(a.id, a.task);
       this.addAgent({ id: a.id, role: a.role, cwd: a.cwd, assignment: a.assignment, session: a.session, task: a.task, escalated: a.escalated });
     }
     this.bus.restore();
     for (const [id, msgs] of Object.entries(saved.queues)) if (this.bus.has(id)) this.bus.restoreQueue(id, msgs);
-    this.loaded = true;
 
     this.server = new SocketServer(this.socketPath, { message: (c, m) => this.onClient(c, m), closed: (c) => this.onClosed(c) });
     this.server.start();
@@ -171,15 +176,18 @@ export class Daemon {
     // Agents that died in the middle of a turn are told to carry on. One that waits on an ask gets the answer instead.
     const waiting = new Set(this.bus.openAsks().map((a) => a.from));
     for (const r of this.runners.values()) {
+      if (r.role === "reviewer") continue;
       const last = r.store.read().at(-1);
       if (last && last.type !== "turn_end" && last.type !== "model_switch" && !waiting.has(r.id)) {
         this.bus.notice(r.id, "kmalu restarted while your turn ran. Check where you stopped and carry on.");
       }
     }
-    for (const a of saved.agents.filter((x) => x.role === "reviewer")) {
+    this.host.restoreReviews(saved.reviews ?? []);
+    for (const a of saved.agents.filter((x) => x.role === "reviewer" && !reviewMembers.has(x.id))) {
       this.bus.notice(ORCH, `kmalu restarted during a review; reviewer ${a.id} was stopped. Run review_run again if you need it.`);
     }
     for (const r of this.runners.values()) if (this.bus.pendingCount(r.id)) r.kick();
+    this.loaded = true;
     this.save();
 
     if (this.opts.healthAtStart !== false) void this.checkHealth();
@@ -194,9 +202,10 @@ export class Daemon {
     this.stopping = true;
     clearInterval(this.healthTimer);
     clearInterval(this.retryTimer);
+    const reviewsStopped = this.host?.stopAll();
     this.save();
     await Promise.all([...this.runners.values()].map((r) => r.stop()));
-    this.host?.stopAll();
+    await reviewsStopped;
     await this.relay?.stop().catch(() => {});
     this.save();
     this.server?.stop();
@@ -445,7 +454,7 @@ export class Daemon {
   private loadState(): SavedState {
     try {
       const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as SavedState;
-      return { v: 1, agents: raw.agents ?? [], queues: raw.queues ?? {}, approvedPrs: raw.approvedPrs ?? [] };
+      return { v: 1, agents: raw.agents ?? [], queues: raw.queues ?? {}, approvedPrs: raw.approvedPrs ?? [], reviews: raw.reviews ?? [] };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`cannot read ${this.statePath}: ${(e as Error).message}`);
       return { v: 1, agents: [], queues: {}, approvedPrs: [] };
@@ -468,6 +477,7 @@ export class Daemon {
       })),
       queues: this.bus.queues(),
       approvedPrs: [...this.approvedPrs],
+      reviews: this.host.snapshot(),
     };
     const tmp = `${this.statePath}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });

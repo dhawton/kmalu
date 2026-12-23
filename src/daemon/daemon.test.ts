@@ -396,6 +396,51 @@ describe("daemon", () => {
     expect([...d.runners.keys()].some((k) => k.startsWith("rv-"))).toBe(false);
   });
 
+  test("a restart resumes an open review once, keeps finished reports, and reports through the usual summary", async () => {
+    const config = workspace();
+    let hold = true;
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        if (t.input.includes("[kmalu task")) {
+          await t.call("review_run", { notes: "check the change" });
+          await t.call("report", { kind: "progress", text: "waiting" });
+        } else if (t.input.includes("[review ")) {
+          await t.call("report", { kind: "done", text: "restored review received" });
+        }
+      },
+      "*reviewer": async (t) => {
+        if (hold && t.spec.key !== "opus") return;
+        await t.call("report", { kind: "done", text: JSON.stringify({ verdict: "approve", summary: `${t.spec.key} ok`, findings: [] }) });
+      },
+    });
+    const first = await start(config, fakes);
+    await first.d.host.taskStart({ project: "app", brief: "Fix it.", id: "app-9" });
+    await until(() => first.d.host.snapshot().some((r) => Object.values(r.reviewers).some((x) => x.result)), "one reviewer reported");
+    const open = first.d.host.snapshot()[0]!;
+    const unfinished = Object.entries(open.reviewers).filter(([, reviewer]) => !reviewer.result).map(([id]) => id);
+    expect(unfinished).toHaveLength(3);
+    await until(() => unfinished.every((id) => fakes.inputs(id).length > 0), "unfinished reviewers started");
+    await first.d.stop();
+    running.splice(running.indexOf(first.d), 1);
+
+    hold = false;
+    const second = await start(config, fakes);
+    second.d.host.restoreReviews([open]);
+    expect(second.d.host.snapshot().map((r) => r.id)).toEqual([open.id]);
+    await until(() => second.d.bus.log.read().some((e) => e.kind === "report" && e.text === "restored review received"), "worker received the restored review", 8000);
+    expect(fakes.inputs("app-9").find((i) => i.includes(`[review ${open.id}`))).toContain("4/4 approved");
+    expect(second.d.host.snapshot()).toHaveLength(0);
+    expect([...second.d.runners.keys()].some((k) => k.startsWith("rv-"))).toBe(false);
+    expect(fakes.records.filter((r) => r.agent.endsWith("-opus")).flatMap((r) => r.inputs)).toHaveLength(1);
+    for (const id of unfinished) expect(fakes.last(id)?.starts[0]?.resumeId).toBeDefined();
+    await second.d.stop();
+
+    const third = await start(config, fakes);
+    expect(third.d.host.snapshot()).toHaveLength(0);
+    expect([...third.d.runners.keys()].some((k) => k.startsWith("rv-"))).toBe(false);
+    expect(third.d.bus.log.read().filter((e) => e.to === "app-9" && e.text.includes("4/4 approved"))).toHaveLength(1);
+  });
+
   test("task_close removes only what kmalu made", async () => {
     const config = workspace();
     const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "hi" })) });
