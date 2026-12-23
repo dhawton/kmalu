@@ -16,7 +16,7 @@ const USAGE = `usage:
   kmalu start [dir]                          start the daemon in the background and open the orchestrator view
   kmalu stop [dir]                           stop the daemon and all its agents
   kmalu daemon [dir]                         run the daemon in the foreground (one per workspace)
-  kmalu tools                                MCP tool relay that backends start (needs KMALU_SOCKET, KMALU_TOKEN)`;
+  kmalu tools                                MCP tool relay that backends start (needs KMALU_SOCKET, KMALU_TOKEN_FILE)`;
 
 /** Run the CLI. Returns the exit code. Output goes through `out` / `err` so tests can capture it. */
 export async function main(argv: string[], out = console.log, err = console.error): Promise<number> {

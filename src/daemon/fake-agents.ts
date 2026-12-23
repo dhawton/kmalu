@@ -3,7 +3,7 @@
 import type { WorkerAccess } from "../backend/process";
 import type { Backend, BackendEvent, FailReason, Health, ModelSpec, Role, SessionOptions } from "../backend/types";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
-import { SOCKET_ENV, TOKEN_ENV } from "./relay";
+import { readToken, SOCKET_ENV } from "./relay";
 import { connect, type Client } from "./server";
 
 export interface Turn {
@@ -75,7 +75,7 @@ export class ScriptBackend implements Backend {
   async start(opts: SessionOptions) {
     const env = opts.mcpServers[0]?.env ?? {};
     const client = await connect(env[SOCKET_ENV]!);
-    client.send({ type: "hello", v: PROTOCOL_VERSION, client: "tools", token: env[TOKEN_ENV] });
+    client.send({ type: "hello", v: PROTOCOL_VERSION, client: "tools", token: readToken(env) });
     const w = await client.wait((m) => m.type === "welcome" || m.type === "error");
     if (w.type !== "welcome" || !w.agent) throw new Error("tool relay refused");
     this.agent = w.agent;

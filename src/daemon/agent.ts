@@ -14,6 +14,7 @@ export interface RunnerHost {
   backend(spec: ModelSpec, role: Role, access: WorkerAccess): Backend;
   /** The MCP server spec (kmalu's tool relay) for this agent. */
   mcp(agentId: string): McpServerSpec;
+  clearMcp(agentId: string): void;
   emit(agentId: string, e: AgentEvent): void;
   /** One-line notice for the user and the log. */
   notice(text: string): void;
@@ -230,7 +231,7 @@ export class AgentRunner {
     let badCalls = false;
     const restart = async () => {
       await backend.stop().catch(() => {});
-      const r = await backend.start(this.sessionOptions(this.session?.target === targetOf(c.spec) ? this.session.id : undefined));
+      const r = await this.startBackend(backend, this.session?.target === targetOf(c.spec) ? this.session.id : undefined);
       this.session = { id: r.sessionId, target: targetOf(c.spec) };
       this.host.save();
     };
@@ -283,6 +284,16 @@ export class AgentRunner {
     return { role: this.role, cwd: this.cwd, systemPrompt: this.systemPrompt, mcpServers: [this.host.mcp(this.id)], ...(resumeId ? { resumeId } : {}) };
   }
 
+  private async startBackend(backend: Backend, resumeId?: string) {
+    try {
+      return await backend.start(this.sessionOptions(resumeId));
+    } catch (e) {
+      await backend.stop().catch(() => {});
+      this.host.clearMcp(this.id);
+      throw e;
+    }
+  }
+
   /**
    * Make sure a backend runs for this candidate. Returns the hand-over text to put before the next input when a new
    * session starts on a transcript that already has turns ("" when the session goes on or is resumed).
@@ -297,7 +308,7 @@ export class AgentRunner {
     let resumed = false;
     if (this.session?.target === target) {
       try {
-        const r = await backend.start(this.sessionOptions(this.session.id));
+        const r = await this.startBackend(backend, this.session.id);
         this.session = { id: r.sessionId, target };
         resumed = true;
       } catch {
@@ -305,7 +316,7 @@ export class AgentRunner {
       }
     }
     if (!resumed) {
-      const r = await backend.start(this.sessionOptions());
+      const r = await this.startBackend(backend);
       this.session = { id: r.sessionId, target };
     }
     this.backend = backend;
