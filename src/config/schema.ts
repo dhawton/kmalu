@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RelayConfigSchema } from "../relay/config";
 
 export const PROVIDERS = ["openai", "anthropic", "openrouter", "opencode-go"] as const;
 export const ROUTES = ["openrouter", "opencode-go"] as const;
@@ -84,6 +85,8 @@ export const WorkspaceSchema = z.strictObject({
     .optional(),
   guards: z.strictObject({ outward_actions: z.enum(["allow", "ask"]).default("allow") }).default({ outward_actions: "allow" }),
   tools: z.array(ToolSchema).default([]),
+  /** The phone path (relay client). Off unless `enabled = true`. */
+  relay: RelayConfigSchema.optional(),
 });
 
 export type Workspace = z.infer<typeof WorkspaceSchema>;

@@ -37,3 +37,11 @@ name    = "morning_report"
 role    = "orchestrator"
 command = ["bun", "tools/morning-report.ts"]
 input   = "tools/morning-report.schema.json"
+
+# The phone path. Off unless enabled. The URL is yours; the token never goes in this file.
+[relay]
+enabled        = false
+url            = "https://relay.example.com"
+token_env      = "KMALU_RELAY_TOKEN"                  # or: token_command = ["security", "find-generic-password", "-s", "kmalu-relay", "-w"]
+remote         = "full"                               # "names-only": kinds and task ids only. "off": nothing leaves
+# notify_model_switch = true
