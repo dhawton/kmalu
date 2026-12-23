@@ -33,11 +33,11 @@ export class ClaudeBackend extends CliBackend {
     this.wire = new Wire([
       "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
       "--verbose", "--include-partial-messages", "--model", this.spec.model,
-      "--restricted", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers(opts) }),
+      "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers(opts) }),
       opts.resumeId ? "--resume" : "--session-id", sessionId,
       ...(opts.systemPrompt ? ["--append-system-prompt", opts.systemPrompt] : []),
       ...(this.spec.effort ? ["--effort", this.spec.effort] : []),
-      ...(worker ? workerFlags : ["--tools", tools.join(","), "--permission-mode", "dontAsk"]),
+      ...(worker ? workerFlags : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk"]),
       ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
     ], opts.cwd, childEnv(this.spec, opts.env));
     this.wire.onFrame = frame => {

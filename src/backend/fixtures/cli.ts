@@ -29,6 +29,7 @@ for await (const line of console) {
   if (type === "user") {
     if (process.env.TEST_ROLE === "worker") {
       assert(!args.includes("--tools"));
+      assert(!args.includes("--restricted"), "workers need Bash: --restricted removes it");
       if (process.env.TEST_SANDBOX === "off") {
         assert.equal(flag("--permission-mode"), "bypassPermissions");
         assert(!args.includes("--settings"));
@@ -43,9 +44,11 @@ for await (const line of console) {
           assert(sandbox.network.allowedDomains.includes(host), host);
       }
     } else if (process.env.TEST_ROLE === "reviewer") {
+      assert(args.includes("--restricted"));
       assert.equal(flag("--tools"), "Read,Glob,Grep");
     } else {
       assert.equal(flag("--tools"), "");
+      assert(args.includes("--restricted"));
       assert.equal(flag("--allowedTools"), "mcp__test");
     }
     const sid = flag(args.includes("--resume") ? "--resume" : "--session-id");
