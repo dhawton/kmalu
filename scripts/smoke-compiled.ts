@@ -3,10 +3,10 @@
 // Usage: bun scripts/smoke-compiled.ts [path-to-binary]   (builds one into a temp folder when no path is given)
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "kmalu-smoke-"));
-let bin = Bun.argv[2];
+let bin = Bun.argv[2] ? resolve(Bun.argv[2]) : undefined;
 if (!bin) {
   bin = join(root, "kmalu");
   if (!Bun.spawnSync(["bun", "scripts/generate-version.ts"], { stdout: "inherit", stderr: "inherit" }).success) throw new Error("generate-version failed");
