@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { ClaudeBackend } from "./claude";
@@ -160,3 +160,43 @@ test("stop kills a CLI that ignores stdin EOF", async () => {
     expect((await stream.next()).done).toBe(true);
   } finally { await b.stop(); }
 }, 6500);
+
+test("read-only workers get the read-only policy in Claude and Codex, even with sandbox off", async () => {
+  const { defaultBackend } = await import("../daemon/daemon");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ro-work-")));
+  const env = { ...opts.env, TEST_ROLE: "worker", TEST_READ_ONLY: "1", TEST_DENY_WRITE: JSON.stringify([dir]) };
+  try {
+    for (const access of <WorkerAccess[]>[
+      { readOnly: true, writable: [dir + "/.git"] },
+      { readOnly: true, sandbox: "off", hosts: ["registry.example.com"] },
+    ]) {
+      // Claude: no edit tools, sandbox required, no folder granted (the git dir is not granted either).
+      const b = new ClaudeBackend(claude, access);
+      try {
+        await b.start({ ...opts, cwd: dir, role: "worker", env: { ...env, TEST_HOSTS: JSON.stringify(access.hosts ?? []) } });
+        expect((await collect(b, "ok"))[0]?.type).toBe("warning");
+      } finally { await b.stop(); }
+      // Codex: the read-only sandbox, although the daemon's factory asks for full access.
+      const c = defaultBackend(spec, "worker", access);
+      try {
+        await c.start({ ...opts, cwd: dir, role: "worker", env });
+      } finally { await c.stop(); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform !== "darwin")("OpenCode read-only worker: no edit tools, and a sandbox that grants no project folder", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "ro-work-")));
+  try {
+    // The fake CLI tries a real write into its working folder under the generated sandbox.
+    for (const [access, extra] of <[WorkerAccess, Record<string, string>][]>[
+      [{ readOnly: true, writable: [dir] }, { TEST_READ_ONLY: "1" }],
+      [{ writable: [dir] }, {}],
+    ]) {
+      const b = new OpencodeBackend(go, access);
+      try {
+        await b.start({ ...opts, cwd: dir, role: "worker", env: { ...opts.env, TEST_ROLE: "worker", ...extra } });
+      } finally { await b.stop(); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

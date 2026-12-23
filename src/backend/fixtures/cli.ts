@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // Replay the JSON lines in docs/spike. Only synthetic credentials reach this fixture.
 import { strict as assert } from "node:assert";
+import { writeFileSync } from "node:fs";
 const args = Bun.argv.slice(2);
 if (process.env.TEST_ARGV_FILE) await Bun.write(process.env.TEST_ARGV_FILE, JSON.stringify(args));
 const flag = (name: string) => args[args.indexOf(name) + 1]!;
@@ -31,7 +32,19 @@ for await (const line of console) {
     if (process.env.TEST_ROLE === "worker") {
       assert(!args.includes("--tools"));
       assert(!args.includes("--restricted"), "workers need Bash: --restricted removes it");
-      if (process.env.TEST_SANDBOX === "off") {
+      if (process.env.TEST_READ_ONLY) {
+        // A read-only worker: no edit tools, always sandboxed (even with TEST_SANDBOX=off), no folder granted.
+        assert.equal(flag("--permission-mode"), "acceptEdits");
+        assert.equal(flag("--disallowedTools"), "Edit,Write,NotebookEdit");
+        const sandbox = JSON.parse(flag("--settings")).sandbox;
+        assert.deepEqual({ ...sandbox, network: undefined }, {
+          enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+          filesystem: { allowWrite: [], denyWrite: JSON.parse(process.env.TEST_DENY_WRITE!) }, network: undefined,
+        });
+        for (const host of ["github.com", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
+          assert(sandbox.network.allowedDomains.includes(host), host);
+      } else if (process.env.TEST_SANDBOX === "off") {
+        assert(!args.includes("--disallowedTools"));
         assert.equal(flag("--permission-mode"), "bypassPermissions");
         assert(!args.includes("--settings"));
       } else {
@@ -83,6 +96,14 @@ for await (const line of console) {
     case "thread/resume":
     case "thread/start":
       assert.equal(p.threadId, method === "thread/resume" ? sessionId : undefined);
+      if (process.env.TEST_ROLE === "worker" && process.env.TEST_READ_ONLY) {
+        assert.equal(p.sandbox, "read-only");
+        assert.equal(p.approvalPolicy, "never");
+        assert(!args.includes("shell_tool"));
+        assert.equal(p.config.sandbox_workspace_write, undefined);
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "readOnly" } });
+        break;
+      }
       if (process.env.TEST_ROLE === "worker" && p.sandbox === "danger-full-access") {
         assert(!args.includes("shell_tool"));
         assert.equal(p.config.sandbox_workspace_write, undefined);
@@ -134,6 +155,21 @@ for await (const line of console) {
       break;
     case "session/set_config_option": {
       const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT!);
+      if (process.env.TEST_ROLE === "worker") {
+        // A worker runs under sandbox-exec: try a real write into the working folder.
+        const write = () => { try { writeFileSync("probe", "x"); return true; } catch { return false; } };
+        if (process.env.TEST_READ_ONLY) {
+          assert.deepEqual(cfg.agent.build.tools, { edit: false, write: false, patch: false });
+          assert.deepEqual(cfg.agent.build.permission, { edit: "deny" });
+          assert.equal(write(), false);
+        } else {
+          assert.equal(cfg.agent.build.tools, undefined);
+          assert.equal(cfg.agent.build.permission, undefined);
+          assert.equal(write(), true);
+        }
+        reply({});
+        break;
+      }
       assert.deepEqual(cfg.agent.build.tools, { "*": false, "test_*": true });
       if (p.value === "openrouter/test/model")
         assert.deepEqual(cfg.provider.openrouter.models["test/model"].options.provider,

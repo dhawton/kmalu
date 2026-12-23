@@ -59,8 +59,9 @@ export class CodexBackend extends CliBackend {
     wire.onFrame = frame => this.handle(frame);
     await this.initialize(wire);
     const worker = opts.role === "worker";
-    const sandbox = worker ? this.workerSandbox : "read-only";
-    const writable = worker ? this.access.writable ?? [] : [];
+    // A read-only task gets the read-only sandbox in place of the worker's usual one.
+    const sandbox = worker && !this.access.readOnly ? this.workerSandbox : "read-only";
+    const writable = worker && !this.access.readOnly ? this.access.writable ?? [] : [];
     const mcp_servers = Object.fromEntries(Object.entries(servers(opts)).map(([name, server]) =>
       [name, { ...server, required: true, default_tools_approval_mode: "approve" }]));
     const result = await wire.call(opts.resumeId ? "thread/resume" : "thread/start", {

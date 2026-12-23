@@ -28,6 +28,51 @@ test.skipIf(process.platform !== "darwin")("OpenCode worker in a git worktree ca
   }
 });
 
+test.skipIf(process.platform !== "darwin")("OpenCode read-only worker writes temp only: not the folder, not the extra folders", () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-ro-")));
+  const cwd = join(parent, "umbrella");
+  const repo = join(cwd, "repo");
+  const temp = join(parent, "temp");
+  try {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(temp);
+    const write = (path: string) => Bun.spawnSync(
+      sandboxCommand(cwd, temp, { HOME: parent }, ["/bin/sh", "-c", `echo x > ${JSON.stringify(path)}`], [repo], true),
+      { cwd, env: { HOME: parent, TMPDIR: temp } },
+    ).exitCode;
+    expect(write(join(cwd, "a"))).not.toBe(0);
+    expect(write(join(repo, "a"))).not.toBe(0);
+    expect(write(join(temp, "a"))).toBe(0);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== "darwin")("OpenCode read-only folder stays protected when runtime paths lie inside it or above it", () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-ro2-")));
+  // The folder sits under <parent>/opencode, which is the runtime data dir when XDG_DATA_HOME is <parent> (an ancestor).
+  const cwd = join(parent, "opencode", "umbrella");
+  const outside = join(parent, "outside");
+  try {
+    mkdirSync(join(cwd, "state"), { recursive: true });
+    mkdirSync(outside);
+    const probe = (readOnly: boolean, env: Record<string, string>, temp: string, path: string) => Bun.spawnSync(
+      sandboxCommand(cwd, temp, env, ["/bin/sh", "-c", `echo x > ${JSON.stringify(path)}`], [], readOnly),
+      { cwd, env: { ...env, TMPDIR: temp } },
+    ).exitCode;
+    // Temp and XDG state inside the folder: no write there. Parent as XDG home (an ancestor): no write into the folder.
+    for (const env of [{ HOME: parent, XDG_DATA_HOME: join(cwd, "state") }, { HOME: parent, XDG_DATA_HOME: parent }]) {
+      expect(probe(true, env, join(cwd, "state"), join(cwd, "state", "a"))).not.toBe(0);
+      expect(probe(true, env, outside, join(cwd, "b"))).not.toBe(0);
+    }
+    // Runtime state outside the folder still works; so does the same layout for a writable task.
+    expect(probe(true, { HOME: parent }, outside, join(outside, "c"))).toBe(0);
+    expect(probe(false, { HOME: parent, XDG_DATA_HOME: join(cwd, "state") }, outside, join(cwd, "state", "d"))).toBe(0);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform !== "darwin")("OpenCode worker can write inside worktree and temp only", () => {
   const parent = mkdtempSync(join(tmpdir(), "sandbox-test-"));
   const cwd = join(parent, "work");

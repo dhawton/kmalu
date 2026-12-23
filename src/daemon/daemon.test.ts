@@ -779,6 +779,10 @@ describe("umbrella projects", () => {
     const t = first.d.tasks.get("u-ro")!;
     expect([t.worktree, t.branch, t.created]).toEqual([root, "", { worktree: false, branch: false }]);
     expect(existsSync(join(config.dir, "wt"))).toBe(false);
+    // The umbrella root is the cwd, and the worker's backend gets the read-only policy, not just prompt text.
+    await until(() => !!fakes.last("u-ro"), "backend");
+    expect(fakes.last("u-ro")!.access).toMatchObject({ readOnly: true, sandbox: "fenced" });
+    expect(fakes.last("u-ro")!.starts[0]!.cwd).toBe(root);
     expect(await first.d.host.taskStatus({ id: "u-ro" })).toContain("no worktree");
     expect(await first.d.host.gitFetch({ caller: "u-ro" })).toContain("no worktree");
     expect(await first.d.host.ship({ caller: "u-ro", title: "t", body: "b" })).toContain("no worktree");
@@ -787,10 +791,24 @@ describe("umbrella projects", () => {
 
     const second = await start(config, fakes);
     expect(second.d.tasks.get("u-ro")?.worktree).toBe(root);
+    // After a restart (resume) the worker is read-only again.
+    expect(second.d.runners.get("u-ro")!.access.readOnly).toBe(true);
     expect(await second.d.host.taskClose({ id: "u-ro" })).toBe("closed u-ro");
     expect(existsSync(join(root, "alpha", ".git"))).toBe(true);
     expect(git(join(root, "alpha"), "branch", "--list")).not.toContain("kmalu/");
     expect(second.d.tasks.has("u-ro")).toBe(false);
+  });
+
+  test("read-only comes from the task override or the project, and only then; sandbox off does not lift it", async () => {
+    const { config } = umbrellaWorkspace();
+    config.workspace.workers.sandbox = "off";
+    const fakes = new FakeAgents({ "*worker": async () => {} });
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ project: "mono", brief: "x", id: "u-o", readOnly: true });
+    await d.host.taskStart({ project: "mono", brief: "x", id: "u-w", repo: "alpha" });
+    await until(() => !!fakes.last("u-o") && !!fakes.last("u-w"), "backends");
+    expect(fakes.last("u-o")!.access).toMatchObject({ readOnly: true, sandbox: "off" });
+    expect(fakes.last("u-w")!.access).not.toHaveProperty("readOnly");
   });
 
   test("a task override makes a repo-less task read-only; a writable one still needs repo", async () => {
