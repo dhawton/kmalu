@@ -53,8 +53,14 @@ interface ReviewRec {
   reviewers: Map<string, { name: string; result?: string; error?: string }>;
   panes: string[];
   skipped: string[];
+  /** The request every reviewer got; kept so a restart can hand it to a reviewer that never started. */
+  request: string;
   timer?: ReturnType<typeof setTimeout>;
+  finishing?: Promise<void>;
 }
+
+/** An open review as written to the daemon state. */
+export type SavedReview = Omit<ReviewRec, "reviewers" | "timer" | "finishing"> & { reviewers: Record<string, { name: string; result?: string; error?: string }> };
 
 const MAX_OUT = 100_000;
 const TASK_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
@@ -62,6 +68,7 @@ const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n[outp
 
 export class DaemonHost implements Host {
   private reviews = new Map<string, ReviewRec>();
+  private stopping = false;
 
   constructor(private d: Daemon, private exec: Exec, private herd: Herd | null) {}
 
@@ -306,8 +313,6 @@ export class DaemonHost implements Host {
 
     const label = task?.id ?? `pr-${i.pr}`;
     const id = `rv-${label}-${crypto.randomUUID().slice(0, 4)}`.slice(0, 48);
-    const rec: ReviewRec = { id, caller: i.caller, label, reviewers: new Map(), panes: [], skipped };
-    this.reviews.set(id, rec);
     const cwd = task?.worktree ?? this.d.config.dir;
     const request = [
       `[kmalu review ${id}]`,
@@ -326,23 +331,71 @@ export class DaemonHost implements Host {
       i.pr !== undefined && task ? `Pull request: #${i.pr}` : "",
       i.notes ? `## Notes from ${i.caller}\n${i.notes}` : "",
     ].filter(Boolean).join("\n");
+    const rec: ReviewRec = { id, caller: i.caller, label, reviewers: new Map(), panes: [], skipped, request };
+    this.reviews.set(id, rec);
 
-    for (const c of usable) {
+    const runners = usable.map((c) => {
       const agent = `${id}-${c.spec.key}`.replace(/[^A-Za-z0-9._-]/g, "-");
       rec.reviewers.set(agent, { name: c.name });
-      const pane = await this.openPane(this.tab("reviewer_tab", project ?? this.d.config.workspace.name), cwd, agent);
-      if (pane) rec.panes.push(pane);
       const model = c.spec.effort ? `${c.spec.key}:${c.spec.effort}` : c.spec.key;
-      const runner = this.d.addAgent({ id: agent, role: "reviewer", cwd, assignment: { chain: "review", project, model } });
-      runner.input(request, "kmalu");
+      return this.d.addAgent({ id: agent, role: "reviewer", cwd, assignment: { chain: "review", project, model } });
+    });
+    for (const runner of runners) {
+      if (this.stopping) break;
+      const pane = await this.openPane(this.tab("reviewer_tab", project ?? this.d.config.workspace.name), cwd, runner.id);
+      if (pane && this.stopping) await this.herd?.closePane(pane);
+      else if (pane) rec.panes.push(pane);
     }
+    if (!this.stopping) {
+      this.armTimer(rec);
+      this.d.save();
+      for (const runner of runners) runner.input(request, "kmalu");
+    }
+    const names = [...rec.reviewers.values()].map((r) => r.name).join(", ");
+    return `review ${id} started with ${names}${skipped.length ? `; without ${skipped.join(", ")}` : ""}. The result comes as a message.`;
+  }
+
+  private armTimer(rec: ReviewRec) {
     const ms = this.d.opts.reviewTimeoutMs ?? 30 * 60_000;
     rec.timer = setTimeout(() => {
       for (const r of rec.reviewers.values()) if (!r.result && !r.error) r.error = `no report after ${Math.round(ms / 60_000)} min`;
-      void this.finishReview(rec);
+      this.d.save();
+      this.finishReview(rec);
     }, ms);
-    const names = [...rec.reviewers.values()].map((r) => r.name).join(", ");
-    return `review ${id} started with ${names}${skipped.length ? `; without ${skipped.join(", ")}` : ""}. The result comes as a message.`;
+  }
+
+  /** Open reviews for the daemon state. */
+  snapshot(): SavedReview[] {
+    return [...this.reviews.values()].map(({ timer: _timer, finishing: _finishing, reviewers, ...rest }) => ({ ...rest, reviewers: Object.fromEntries(reviewers) }));
+  }
+
+  /**
+   * After a restart: pick up the reviews that were open. Their reviewer agents are already back (the daemon restores
+   * them first). Reviews already known, or without any live reviewer, are not started again; the timeout starts over.
+   */
+  restoreReviews(saved: SavedReview[]) {
+    for (const s of saved) {
+      if (this.reviews.has(s.id)) continue;
+      const rec: ReviewRec = { ...s, panes: [...s.panes], skipped: [...s.skipped], reviewers: new Map(Object.entries(s.reviewers).map(([k, v]) => [k, { ...v }])) };
+      for (const [agent, r] of rec.reviewers) if (!r.result && !r.error && !this.d.runners.has(agent)) r.error = "lost in the restart";
+      this.reviews.set(rec.id, rec);
+      for (const [agent, r] of rec.reviewers) {
+        if (r.result || r.error) continue;
+        const runner = this.d.runners.get(agent)!;
+        if (runner.store.read().some((e) => e.type === "user")) {
+          this.d.bus.notice(agent, "kmalu restarted during the review. Finish it and send your `report`.");
+        } else {
+          runner.input(rec.request, "kmalu");
+        }
+      }
+      const pending = [...rec.reviewers.values()].filter((r) => !r.result && !r.error).length;
+      if (pending) {
+        this.d.bus.notice(ORCH, `kmalu restarted; review ${rec.id} of ${rec.label} resumed (${pending} reviewer(s) still working).`);
+        this.armTimer(rec);
+      } else {
+        this.finishReview(rec);
+      }
+    }
   }
 
   /** A reviewer reported (bus `report` event). */
@@ -350,9 +403,10 @@ export class DaemonHost implements Host {
     if (m.kind !== "done") return;
     for (const rec of this.reviews.values()) {
       const r = rec.reviewers.get(m.from);
-      if (!r) continue;
+      if (!r || r.result || r.error) continue;
       r.result = m.text;
-      if ([...rec.reviewers.values()].every((x) => x.result || x.error)) void this.finishReview(rec);
+      this.d.save();
+      if ([...rec.reviewers.values()].every((x) => x.result || x.error)) this.finishReview(rec);
     }
   }
 
@@ -360,29 +414,38 @@ export class DaemonHost implements Host {
   agentFailed(id: string) {
     for (const rec of this.reviews.values()) {
       const r = rec.reviewers.get(id);
-      if (!r || r.result) continue;
+      if (!r || r.result || r.error) continue;
       r.error = "the model failed";
-      void this.d.removeAgent(id);
-      if ([...rec.reviewers.values()].every((x) => x.result || x.error)) void this.finishReview(rec);
+      this.d.save();
+      if ([...rec.reviewers.values()].every((x) => x.result || x.error)) this.finishReview(rec);
+      else if (!this.stopping) void this.d.removeAgent(id);
     }
   }
 
-  private async finishReview(rec: ReviewRec) {
-    if (!this.reviews.delete(rec.id)) return;
+  private finishReview(rec: ReviewRec) {
+    if (this.stopping || rec.finishing) return;
     clearTimeout(rec.timer);
+    rec.finishing = this.completeReview(rec);
+  }
+
+  private async completeReview(rec: ReviewRec) {
     for (const agent of rec.reviewers.keys()) await this.d.removeAgent(agent);
     if (this.herd) for (const p of rec.panes) await this.herd.closePane(p);
     const text = summarizeReview(rec);
+    this.reviews.delete(rec.id);
     if (this.d.bus.has(rec.caller)) this.d.bus.notice(rec.caller, text);
     if (rec.caller !== ORCH && this.d.bus.has(ORCH)) {
       const head = text.split("\n").slice(0, 2).join("\n");
       this.d.bus.notice(ORCH, `${head}\n(full result sent to ${rec.caller})`);
     }
+    this.d.save();
   }
 
-  /** Daemon stop: cancel review timers. Reviewer agents stop with the others. */
-  stopAll() {
+  /** Cancel timers and let any in-flight completion finish before releasing the daemon lock. */
+  async stopAll() {
+    this.stopping = true;
     for (const r of this.reviews.values()) clearTimeout(r.timer);
+    await Promise.all([...this.reviews.values()].map((r) => r.finishing));
   }
 }
 
