@@ -1,5 +1,6 @@
 // The `kmalu view` command: arguments, logo, raw keyboard, exit code.
 import { resolve } from "node:path";
+import { viewerCheck } from "../upgrade-check";
 import { logoText, stdoutLogoEnv } from "./logo";
 import { startView } from "./view";
 
@@ -37,6 +38,7 @@ export async function viewMain(args: string[], err = console.error, o: { banner?
   const logo = logoText({ ...env, rows: Math.max(28, env.rows), noColor: false });
   const v = await startView({
     ...p,
+    checkUpdate: viewerCheck(tty && env.isTTY && !env.noColor && process.env.TERM !== "dumb"),
     banner: o.banner ?? (env.noColor && logo ? Bun.stripANSI(logo) : logo),
     out: {
       write: s => void process.stdout.write(s),

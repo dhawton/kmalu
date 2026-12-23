@@ -1,6 +1,7 @@
 // `kmalu view <agent>`: connect to the daemon socket, follow one agent, let the user type. No I/O of its own besides
 // the socket and the `ScreenOut` / key feed it is given, so tests can drive it with a fake daemon.
 import { join } from "node:path";
+import { watchUpdates, type UpdateCheck } from "../upgrade-check";
 import { encode, LineDecoder, PROTOCOL_VERSION, SOCKET_NAME, type ClientMessage, type DaemonMessage } from "../daemon/protocol";
 import { agentEvents, entryEvents, findAgent, headerEvent, isOrchestrator, questionEvent } from "./adapter";
 import { LineEditor } from "./input";
@@ -11,6 +12,7 @@ export interface ViewOptions {
   dir: string;
   agent: string;
   out: ScreenOut;
+  checkUpdate?: UpdateCheck;
   /** Lines of text printed before anything else (e.g. the logo). */
   banner?: string | null;
   tail?: number;
@@ -45,6 +47,8 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   let exit!: (code: number) => void;
   const done = new Promise<number>((r) => (exit = r));
   let finished = false;
+  let updateAvailable = false;
+  let stopUpdates: (() => void) | undefined;
   let sock: Awaited<ReturnType<typeof Bun.connect>> | null = null;
   /** Counts connections, so a late event of a dead socket is ignored. */
   let generation = 0;
@@ -61,6 +65,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   const finish = (code: number, line?: string) => {
     if (finished) return;
     finished = true;
+    stopUpdates?.();
     clearTimeout(retryTimer);
     attempt?.(false);
     screen.close();
@@ -80,6 +85,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       question: q ? { q, more: state.questions.length - 1 } : null,
       input: editor.text,
       partial: state.partial,
+      updateAvailable,
       reconnecting,
     });
   };
@@ -229,6 +235,12 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
 
   if (!(await attach())) return { error: notRunningMessage(o.dir) };
   refresh();
+  if (o.checkUpdate) {
+    stopUpdates = watchUpdates(o.checkUpdate, available => {
+      updateAvailable = available;
+      refresh();
+    });
+  }
 
   const submit = (text: string) => {
     if (reconnecting) {

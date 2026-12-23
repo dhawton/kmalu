@@ -79,6 +79,33 @@ const panel = {
   question: null, input: "", partial: "",
 };
 
+test("the update notice aligns to the last column and yields to priority status", () => {
+  const out = { columns: 80, rows: 24, color: true, write() {} };
+  const screen = new Screen(out);
+  const pending = {
+    ...panel, reconnecting: true,
+    header: { ...panel.header, model: "界".repeat(30) },
+    question: { q: { id: "q", text: "Which?", options: [], approval: false }, more: 11 },
+  };
+  try {
+    for (let columns = 1; columns <= 110; columns++) {
+      out.columns = columns;
+      screen.update(pending);
+      const original = screen.frame().at(-3)!;
+      screen.update({ ...pending, updateAvailable: true });
+      const title = Bun.stripANSI(screen.frame().at(-3)!);
+      if (columns >= Bun.stringWidth("kmalu | ready | 12 open | reconnecting  Update available")) {
+        expect(title).toMatch(/ \| ready \| 12 open \| reconnecting {2,}Update available$/);
+        expect(Bun.stringWidth(title)).toBe(columns);
+      } else {
+        expect(screen.frame().at(-3)).toBe(original);
+      }
+    }
+  } finally {
+    screen.close();
+  }
+});
+
 test("idle pulses at a fixed width, repaints only the header, pauses on reconnect and stops on close", () => {
   jest.useFakeTimers();
   const writes: string[] = [];

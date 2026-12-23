@@ -71,6 +71,28 @@ async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s = screen(
 }
 
 describe("kmalu view against a fake daemon", () => {
+  test("a pending release lookup does not block input and its notice survives normal refreshes", async () => {
+    const d = fakeDaemon();
+    const result = Promise.withResolvers<boolean>();
+    let active!: AbortSignal;
+    const { v, s } = await open(d, "w1", screen(), {
+      checkUpdate(signal) {
+        active = signal;
+        return result.promise;
+      },
+    });
+    await until(() => s.text().includes("working"));
+    v.key("hello\r");
+    await until(() => d.got.some(m => m.type === "input" && m.text === "hello"));
+    expect(s.text()).not.toContain("Update available");
+    result.resolve(true);
+    await until(() => s.text().includes("Update available"));
+    d.push({ type: "event", agent: "w1", event: { type: "state", state: "idle" } });
+    await until(() => /ready +Update available/.test(s.text()));
+    v.close();
+    expect(active.aborted).toBe(true);
+  });
+
   test("says how to start the daemon when there is no socket", async () => {
     const dir = mkdtempSync(join(tmpdir(), "kmalu-view-"));
     dirs.push(dir);

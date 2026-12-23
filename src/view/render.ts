@@ -4,7 +4,7 @@ export { wrap } from "./markdown";
 
 export const idleFrames = ["✧", "✦", "✷", "✦"];
 
-export function headerLine(h: Header, width: number, open = 0, reconnecting = false, idleFrame?: number): string {
+export function headerLine(h: Header, width: number, open = 0, reconnecting = false, idleFrame?: number, updateAvailable = false): string {
   const orchestrator = h.role === "orchestrator";
   const agent = orchestrator ? "kmalu" : clean(h.agent).replaceAll("\n", " ");
   const identity = clean(`${agent} | ${h.role} | ${h.model ?? "no model"}`).replaceAll("\n", " ");
@@ -13,10 +13,16 @@ export function headerLine(h: Header, width: number, open = 0, reconnecting = fa
   if (orchestrator) status.push(`${open} open`);
   if (reconnecting) status.push("reconnecting");
   const suffix = status.join(" | ");
-  const room = width - Bun.stringWidth(suffix) - 3;
+  const notice = "Update available";
+  const noticeWidth = Bun.stringWidth(notice);
+  let room = width - Bun.stringWidth(suffix) - 3;
+  // Only shorten the role/model for the notice. Preserve the agent and full status.
+  const showNotice = updateAvailable && room >= Bun.stringWidth(agent) + noticeWidth + 2;
+  if (showNotice) room -= noticeWidth + 2;
   if (room >= Bun.stringWidth(agent)) {
     const prefix = room >= Bun.stringWidth(agent) + 5 ? clip(identity, room) : agent;
-    return `${prefix} | ${suffix}`;
+    const left = `${prefix} | ${suffix}`;
+    return showNotice ? left + " ".repeat(width - Bun.stringWidth(left) - noticeWidth) + notice : left;
   }
   // Compact separators first, then prioritize reconnect and pending questions over the state.
   if (orchestrator && !open) status.splice(1, 1);
