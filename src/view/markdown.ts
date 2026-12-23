@@ -28,7 +28,7 @@ function inline(raw: string, base: string): Span[] {
   for (const m of raw.matchAll(/`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*(.+?)\*\*|__(.+?)__|\*([^*]+)\*|\b_([^_]+)_\b/g)) {
     spans.push({ text: raw.slice(start, m.index), style: base });
     const [, code, label, url, bold, strong, italic, em] = m;
-    if (code) spans.push({ text: code, style: "7", atomic: true });
+    if (code) spans.push({ text: code, style: "33", atomic: true });
     else if (label) spans.push({ text: label, style: "4" }, { text: " " + url, style: "2" });
     else spans.push({ text: (bold ?? strong ?? italic ?? em)!, style: bold || strong ? "1" : "3" });
     start = m.index + m[0].length;
