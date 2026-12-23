@@ -50,9 +50,10 @@ export interface DaemonOptions {
   socketPath?: string;
   /** Starts the replacement daemon on restart. Default: the installed kmalu, detached. Tests pass a fake. */
   launch?: Launcher;
-  /** Environment and platform used to spot a service manager. Default: this process. */
+  /** Environment, platform and cgroup text used to spot `kmalu service`. Default: this process. */
   env?: Record<string, string | undefined>;
   platform?: string;
+  cgroup?: string;
 }
 
 interface SavedAgent {
@@ -243,7 +244,7 @@ export class Daemon {
    */
   restart(): void {
     if (this.stopping || this.restarting) throw new Error("the daemon is already stopping or restarting");
-    const managed = serviceRestartCommand(this.config.workspace.name, this.opts.env, this.opts.platform);
+    const managed = serviceRestartCommand(this.config.workspace.name, { env: this.opts.env, platform: this.opts.platform, cgroup: this.opts.cgroup });
     if (managed) throw new Error(`this daemon runs under kmalu service, which would not keep a replacement. Run: ${managed}`);
     const cmd = daemonCommand(this.config.dir, true);
     (this.opts.launch ?? launchDetached)(cmd, this.config.dir);

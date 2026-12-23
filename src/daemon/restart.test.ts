@@ -44,14 +44,22 @@ describe("the installed executable path", () => {
 
 describe("a daemon run by kmalu service", () => {
   test("is told to restart through its service manager", () => {
-    expect(serviceRestartCommand("ws", { INVOCATION_ID: "x" }, "linux")).toBe("systemctl --user restart kmalu.ws");
-    expect(serviceRestartCommand("ws", { XPC_SERVICE_NAME: "kmalu.ws" }, "darwin", 501)).toBe("launchctl kickstart -k gui/501/kmalu.ws");
+    const cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/kmalu.ws.service\n";
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup })).toBe("systemctl --user restart kmalu.ws");
+    expect(serviceRestartCommand("ws", { platform: "darwin", env: { XPC_SERVICE_NAME: "kmalu.ws" }, uid: 501 })).toBe("launchctl kickstart -k gui/501/kmalu.ws");
   });
 
-  test("a daemon started by hand is not managed", () => {
-    expect(serviceRestartCommand("ws", {}, "linux")).toBeNull();
-    expect(serviceRestartCommand("ws", { XPC_SERVICE_NAME: "0" }, "darwin")).toBeNull();
-    expect(serviceRestartCommand("ws", { XPC_SERVICE_NAME: "kmalu.other" }, "darwin")).toBeNull();
+  test("an inherited INVOCATION_ID is no evidence: unrelated units and CI jobs have one", () => {
+    const env = { INVOCATION_ID: "abc", XPC_SERVICE_NAME: "0" };
+    expect(serviceRestartCommand("ws", { platform: "linux", env, cgroup: "0::/system.slice/runner.service\n" })).toBeNull();
+    expect(serviceRestartCommand("ws", { platform: "linux", env, cgroup: "" })).toBeNull();
+    expect(serviceRestartCommand("ws", { platform: "darwin", env })).toBeNull();
+  });
+
+  test("another workspace's unit or a similar name is not this daemon's service", () => {
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/app.slice/kmalu.other.service\n" })).toBeNull();
+    expect(serviceRestartCommand("ws", { platform: "linux", cgroup: "0::/app.slice/kmalu.ws2.service\n" })).toBeNull();
+    expect(serviceRestartCommand("ws", { platform: "darwin", env: { XPC_SERVICE_NAME: "kmalu.other" } })).toBeNull();
   });
 });
 

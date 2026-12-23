@@ -1,5 +1,5 @@
 // Starting a daemon process in the background. Used by `kmalu start` and by the daemon's own restart.
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { selfCommand } from "../self";
 
@@ -11,14 +11,35 @@ export function daemonCommand(dir: string, wait = false): string[] {
   return selfCommand("daemon", dir, ...(wait ? ["--wait-for-lock"] : []));
 }
 
+/** The control groups of this process on Linux ("" elsewhere or when unreadable). */
+function ownCgroup(platform: string): string {
+  if (platform !== "linux") return "";
+  try {
+    return readFileSync("/proc/self/cgroup", "utf8");
+  } catch {
+    return "";
+  }
+}
+
 /**
- * The command that restarts a daemon run by `kmalu service`, or null when this daemon is not run by a service manager.
+ * The command that restarts a daemon run by `kmalu service`, or null when this daemon is not run by that service.
  * A replacement started by the old daemon would die with its unit (systemd) or run outside its job (launchd).
+ * Only this workspace's own unit or job counts: on Linux the process sits in the cgroup of `kmalu.<name>.service`
+ * (this also finds services installed before this check existed), on macOS launchd names the job in
+ * XPC_SERVICE_NAME. A systemd INVOCATION_ID alone proves nothing: any systemd service or CI job passes it on.
  */
-export function serviceRestartCommand(name: string, env: Record<string, string | undefined> = process.env, platform: string = process.platform, uid = process.getuid?.() ?? 0): string | null {
+export function serviceRestartCommand(
+  name: string,
+  o: { env?: Record<string, string | undefined>; platform?: string; uid?: number; cgroup?: string } = {},
+): string | null {
+  const env = o.env ?? process.env;
+  const platform = o.platform ?? process.platform;
   const label = `kmalu.${name}`;
-  if (platform === "linux" && env.INVOCATION_ID) return `systemctl --user restart ${label}`;
-  if (platform === "darwin" && env.XPC_SERVICE_NAME === label) return `launchctl kickstart -k gui/${uid}/${label}`;
+  if (platform === "linux") {
+    const inUnit = (o.cgroup ?? ownCgroup(platform)).split(/[\n/]/).includes(`${label}.service`);
+    return inUnit ? `systemctl --user restart ${label}` : null;
+  }
+  if (platform === "darwin" && env.XPC_SERVICE_NAME === label) return `launchctl kickstart -k gui/${o.uid ?? process.getuid?.() ?? 0}/${label}`;
   return null;
 }
 
