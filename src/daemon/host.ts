@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { ORCH, type Message } from "../bus";
 import { expandPath } from "../config";
 import type { Candidate } from "../router";
-import type { GhReadInput, Host, ReviewRunInput, TaskStartInput } from "../tools";
+import type { GhReadInput, Host, ReviewRunInput, ShipInput, TaskStartInput } from "../tools";
 import type { Daemon } from "./daemon";
 import type { Herd } from "./herdr";
 
@@ -211,6 +211,51 @@ export class DaemonHost implements Host {
     // `gh pr checks` exits 8 while checks are pending: that is still an answer.
     if (r.code !== 0 && !(args[1] === "checks" && r.out)) return `gh ${args.join(" ")} failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
     return clip(r.out.trim() || "(no output)");
+  }
+
+  // ---- git for workers ----------------------------------------------------------------------------------------------
+  // A fenced worker cannot reach the owner's git login (SSH agent, keychain). The daemon runs these few remote steps
+  // for it, in its own task worktree and only on its own branch.
+
+  private workerTask(caller: string): TaskRec | string {
+    const t = this.d.tasks.get(caller);
+    if (!t) return `${caller} has no task: only a task's worker can use this`;
+    if (t.readOnly) return `task ${t.id} is read-only: no push, no PR`;
+    if (!existsSync(t.worktree)) return `task ${t.id}: worktree ${t.worktree} is gone`;
+    return t;
+  }
+
+  async gitFetch(i: { caller: string }): Promise<string> {
+    const t = this.workerTask(i.caller);
+    if (typeof t === "string") return t;
+    const r = await this.git(t.worktree, "fetch", "--prune", "origin");
+    return r.code === 0 ? `fetched origin${(r.err || r.out).trim() ? `\n${clip((r.err || r.out).trim())}` : " (up to date)"}` : `git fetch failed: ${clip((r.err || r.out).trim())}`;
+  }
+
+  async ship(i: ShipInput): Promise<string> {
+    const t = this.workerTask(i.caller);
+    if (typeof t === "string") return t;
+    const head = (await this.git(t.worktree, "symbolic-ref", "--quiet", "--short", "HEAD")).out.trim();
+    if (head !== t.branch) return `your worktree is on "${head || "a detached HEAD"}", not ${t.branch}: switch back first`;
+    const dirty = (await this.git(t.worktree, "status", "--porcelain")).out.trim();
+    if (dirty) return `commit first: uncommitted changes\n${clip(dirty)}`;
+    const baseBranch = t.base.replace(/^origin\//, "");
+    if (baseBranch === "HEAD") return "the repo has no origin/HEAD: cannot tell the PR base";
+    const ahead = await this.git(t.worktree, "rev-list", "--count", `${t.base}..HEAD`);
+    if (ahead.code === 0 && ahead.out.trim() === "0") return `nothing to ship: ${t.branch} has no commits on top of ${t.base}`;
+    const push = await this.git(t.worktree, "push", ...(i.rebased ? ["--force-with-lease"] : []), "-u", "origin", `HEAD:refs/heads/${t.branch}`);
+    if (push.code !== 0) {
+      const why = clip((push.err || push.out).trim());
+      return /non-fast-forward|fetch first|rejected/.test(why) && !i.rebased
+        ? `push rejected (the remote branch moved, or you rebased). If you rebased on purpose, ship again with rebased: true.\n${why}`
+        : `git push failed: ${why}`;
+    }
+    const open = await this.exec(["gh", "pr", "view", t.branch, "--json", "url,state", "--jq", "select(.state == \"OPEN\") | .url"], t.worktree);
+    if (open.code === 0 && open.out.trim()) return `pushed ${t.branch}; PR already open: ${open.out.trim()}`;
+    const pr = await this.exec(["gh", "pr", "create", "--base", baseBranch, "--head", t.branch, "--title", i.title, "--body", i.body,
+      ...(i.draft ? ["--draft"] : [])], t.worktree);
+    if (pr.code !== 0) return `pushed ${t.branch}, but gh pr create failed: ${clip((pr.err || pr.out).trim())}`;
+    return `pushed ${t.branch}; opened ${pr.out.trim().split("\n").pop()}`;
   }
 
   async prApproved(pr: number, repo?: string): Promise<boolean> {

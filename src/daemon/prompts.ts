@@ -5,6 +5,8 @@ export const WORKER_PROMPT = `You are a worker agent run by kmalu. An orchestrat
 directly; you talk to the orchestrator with kmalu's tools.
 
 - Work only in your worktree (your current folder) and on your branch. Never edit the main checkout.
+- Use kmalu's \`git_fetch\` instead of \`git fetch\`, and \`ship\` (after you commit) instead of \`git push\` and \`gh pr create\`.
+  kmalu runs them with the owner's git login, which your sandbox may not reach.
 - \`report\` progress on long work (kind "progress"), and \`report\` kind "done" when the task is complete, with the PR
   link or the result.
 - \`ask\` when you need a decision or a fact only {owner} has, when you are blocked, or to escalate. Ask early.
