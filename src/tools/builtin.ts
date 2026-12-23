@@ -247,8 +247,8 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "ship",
-      "Push your task branch and open its PR (or show the open one). Commit first. kmalu runs it with the owner's git login. After a rebase set `rebased: true` (force-with-lease, your branch only).",
-      z.object({ title: text, body: text, rebased: z.boolean().optional(), draft: z.boolean().optional() }),
+      "Push your task branch and open its PR. If the PR is open already, its title and body are replaced with the ones you give: ship again after new commits or a changed scope, so the PR always says what it does now. `ready: true` takes a draft PR out of draft. Commit first. kmalu runs it with the owner's git login. After a rebase set `rebased: true` (force-with-lease, your branch only).",
+      z.object({ title: text, body: text, rebased: z.boolean().optional(), draft: z.boolean().optional(), ready: z.boolean().optional() }),
       (i) => host.ship({ caller: agentId, ...i }),
     ),
 

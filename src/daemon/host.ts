@@ -63,6 +63,9 @@ interface ReviewRec {
   skipped: string[];
   /** The request every reviewer got; kept so a restart can hand it to a reviewer that never started. */
   request: string;
+  /** Task reviews: the commit the reviewers were told to read. */
+  sha?: string;
+  task?: string;
   timer?: ReturnType<typeof setTimeout>;
   finishing?: Promise<void>;
 }
@@ -327,10 +330,21 @@ export class DaemonHost implements Host {
         ? `push rejected (the remote branch moved, or you rebased). If you rebased on purpose, ship again with rebased: true.\n${why}`
         : `git push failed: ${why}`;
     }
-    const open = await this.exec(["gh", "pr", "view", t.branch, "--json", "url,state", "--jq", "select(.state == \"OPEN\") | .url"], t.worktree);
-    if (open.code === 0 && open.out.trim()) return `pushed ${t.branch}; PR already open: ${open.out.trim()}`;
+    const open = await this.exec(["gh", "pr", "view", t.branch, "--json", "url,state,isDraft", "--jq", "select(.state == \"OPEN\") | \"\\(.url) \\(.isDraft)\""], t.worktree);
+    const [url, draft] = open.code === 0 ? open.out.trim().split(/\s+/) : [];
+    if (url) {
+      // The PR stays in step with the branch: the title and body the worker sends now replace the old ones.
+      const notes = [`pushed ${t.branch}; PR already open: ${url}`];
+      const edit = await this.exec(["gh", "pr", "edit", url, "--title", i.title, "--body", i.body], t.worktree);
+      notes.push(edit.code === 0 ? "updated its title and body" : `gh pr edit failed: ${clip((edit.err || edit.out).trim())}`);
+      if (i.ready && draft === "true") {
+        const ready = await this.exec(["gh", "pr", "ready", url], t.worktree);
+        notes.push(ready.code === 0 ? "marked it ready for review" : `gh pr ready failed: ${clip((ready.err || ready.out).trim())}`);
+      } else if (draft === "true") notes.push("it is still a draft (ship with ready: true when it is ready)");
+      return notes.join("; ");
+    }
     const pr = await this.exec(["gh", "pr", "create", "--base", baseBranch, "--head", t.branch, "--title", i.title, "--body", i.body,
-      ...(i.draft ? ["--draft"] : [])], t.worktree);
+      ...(i.draft && !i.ready ? ["--draft"] : [])], t.worktree);
     if (pr.code !== 0) return `pushed ${t.branch}, but gh pr create failed: ${clip((pr.err || pr.out).trim())}`;
     return `pushed ${t.branch}; opened ${pr.out.trim().split("\n").pop()}`;
   }
@@ -367,13 +381,21 @@ export class DaemonHost implements Host {
     if (wait) return wait;
     const cwd = where ? expandPath(projects[where]!.folder, this.d.config.dir) : this.d.config.dir;
     const repo = i.repo ? ["--repo", i.repo] : [];
+    // The owner's lgtm means "merge it". A draft never merges (policy bots skip it, gh refuses), so it becomes ready first.
+    const isDraft = await this.exec(["gh", "pr", "view", String(i.pr), "--json", "isDraft", "--jq", ".isDraft", ...repo], cwd);
+    let readied = false;
+    if (isDraft.code === 0 && isDraft.out.trim() === "true") {
+      const ready = await this.exec(["gh", "pr", "ready", String(i.pr), ...repo], cwd);
+      if (ready.code !== 0) return `PR ${i.pr} is a draft and gh pr ready failed: ${(ready.err || ready.out).trim().slice(0, 2000)}`;
+      readied = true;
+    }
     const cmd = mode === "merge" ? ["gh", "pr", "merge", String(i.pr), "--squash", ...repo] : ["gh", "pr", "comment", String(i.pr), "--body", "/lgtm", ...repo];
     const r = await this.exec(cmd, cwd);
     if (r.code !== 0) return `${cmd.slice(0, 3).join(" ")} failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
     this.d.approvedPrs.delete(String(i.pr));
     if (i.repo) this.d.approvedPrs.delete(`${i.repo}#${i.pr}`);
     this.d.save();
-    return `${mode === "merge" ? "squash-merged" : "commented /lgtm on"} PR ${i.pr}${i.repo ? ` in ${i.repo}` : ""}`;
+    return `${readied ? "marked the draft ready, then " : ""}${mode === "merge" ? "squash-merged" : "commented /lgtm on"} PR ${i.pr}${i.repo ? ` in ${i.repo}` : ""}`;
   }
 
   // ---- review -------------------------------------------------------------------------------------------------------
@@ -395,6 +417,8 @@ export class DaemonHost implements Host {
     const label = task?.id ?? `pr-${i.pr}`;
     const id = `rv-${label}-${crypto.randomUUID().slice(0, 4)}`.slice(0, 48);
     const cwd = task?.worktree ?? this.d.config.dir;
+    const sha = task ? (await this.git(task.worktree, "rev-parse", "HEAD")).out.trim() : "";
+    const later = task ? this.laterInstructions(task) : "";
     const request = [
       `[kmalu review ${id}]`,
       task
@@ -402,17 +426,21 @@ export class DaemonHost implements Host {
             `Task ${task.id} in project ${task.project}.`,
             `Worktree: ${task.worktree}`,
             `Branch ${task.branch}, base ${task.base}.`,
-            `Committed change: git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} HEAD)..HEAD`,
-            `Uncommitted change: git -C ${task.worktree} diff HEAD`,
+            ...(sha
+              ? [`Review commit ${sha}. The worker may keep committing while you read: judge only this commit, and read files with git -C ${task.worktree} show ${sha}:<path>.`]
+              : []),
+            `Committed change: git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} ${sha || "HEAD"})..${sha || "HEAD"}`,
+            `Uncommitted change (may move while you read): git -C ${task.worktree} diff ${sha || "HEAD"}`,
             "",
             "## Task brief",
             task.brief,
+            ...(later ? [later] : []),
           ].join("\n")
         : `Review pull request #${i.pr}. Read it with: gh pr view ${i.pr} and gh pr diff ${i.pr}.`,
       i.pr !== undefined && task ? `Pull request: #${i.pr}` : "",
       i.notes ? `## Notes from ${i.caller}\n${i.notes}` : "",
     ].filter(Boolean).join("\n");
-    const rec: ReviewRec = { id, caller: i.caller, label, reviewers: new Map(), panes: [], skipped, request };
+    const rec: ReviewRec = { id, caller: i.caller, label, reviewers: new Map(), panes: [], skipped, request, ...(sha ? { sha, task: task!.id } : {}) };
     this.reviews.set(id, rec);
 
     const runners = usable.map((c) => {
@@ -434,6 +462,35 @@ export class DaemonHost implements Host {
     }
     const names = [...rec.reviewers.values()].map((r) => r.name).join(", ");
     return `review ${id} started with ${names}${skipped.length ? `; without ${skipped.join(", ")}` : ""}. The result comes as a message.`;
+  }
+
+  /**
+   * The orchestrator's orders and answers to the task's worker since the task started, newest last. The brief is
+   * written once; when the owner changes a requirement, the change reaches the worker as an order. Reviewers need it
+   * too, or they judge the change against a requirement that no longer holds.
+   */
+  private laterInstructions(task: TaskRec): string {
+    const orch = this.d.bus.orchestratorId;
+    const msgs = this.d.bus.log.read().filter((e) => e.from === orch && e.to === task.id && (e.kind === "order" || e.kind === "answer") && e.at >= task.at);
+    if (!msgs.length) return "";
+    const MAX = 12;
+    const shown = msgs.slice(-MAX).map((e) => `- ${e.at.slice(0, 16).replace("T", " ")} (${e.kind}): ${e.text.length > 3000 ? `${e.text.slice(0, 3000)} [cut]` : e.text}`);
+    return [
+      "",
+      `## Later instructions from the orchestrator (newest last${msgs.length > MAX ? `; the last ${MAX} of ${msgs.length}` : ""})`,
+      "They change the brief. Where they disagree with the brief or with each other, the newest one holds: judge the change against it, not against the older text.",
+      ...shown,
+    ].join("\n");
+  }
+
+  /** A line for the summary when the task branch moved on after the commit the reviewers read. */
+  private async movedSince(rec: ReviewRec): Promise<string> {
+    if (!rec.sha || !rec.task) return "";
+    const task = this.d.tasks.get(rec.task);
+    if (!task || !existsSync(task.worktree)) return "";
+    const head = (await this.git(task.worktree, "rev-parse", "HEAD")).out.trim();
+    if (!head || head === rec.sha) return "";
+    return `Note: this review read commit ${rec.sha.slice(0, 8)}. The branch is now at ${head.slice(0, 8)}: the newer commits were not reviewed. Run review_run again if they matter.`;
   }
 
   private armTimer(rec: ReviewRec) {
@@ -512,7 +569,9 @@ export class DaemonHost implements Host {
   private async completeReview(rec: ReviewRec) {
     for (const agent of rec.reviewers.keys()) await this.d.removeAgent(agent);
     if (this.herd) for (const p of rec.panes) await this.herd.closePane(p);
-    const text = summarizeReview(rec);
+    let text = summarizeReview(rec);
+    const moved = await this.movedSince(rec);
+    if (moved) text = `${text}\n${moved}`;
     this.reviews.delete(rec.id);
     if (this.d.bus.has(rec.caller)) this.d.bus.notice(rec.caller, text);
     if (rec.caller !== ORCH && this.d.bus.has(ORCH)) {

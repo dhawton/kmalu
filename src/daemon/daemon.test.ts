@@ -571,13 +571,27 @@ describe("daemon", () => {
     expect(git(origin, "rev-parse", "refs/heads/kmalu/app-20")).toBe(git(wt, "rev-parse", "HEAD"));
     expect(calls.at(-1)).toEqual(["gh", "pr", "create", "--base", "main", "--head", "kmalu/app-20", "--title", "Add a", "--body", "Why."]);
 
-    // A rewritten branch needs rebased: true (force-with-lease), and the open PR is reported, not made again.
+    // A rewritten branch needs rebased: true (force-with-lease). The open PR is not made again: its title and body
+    // are replaced, so the PR says what the branch does now.
     git(wt, "commit", "-q", "--amend", "-m", "Add a (amended)");
-    openPr = "https://github.example/acme/app/pull/5";
+    const url = "https://github.example/acme/app/pull/5";
+    openPr = `${url} true`;
     expect(await d.host.ship({ caller: "app-20", title: "t", body: "b" })).toContain("rebased: true");
-    expect(await d.host.ship({ caller: "app-20", title: "t", body: "b", rebased: true })).toBe("pushed kmalu/app-20; PR already open: https://github.example/acme/app/pull/5");
+    expect(await d.host.ship({ caller: "app-20", title: "All of a", body: "New scope.", rebased: true })).toBe(
+      `pushed kmalu/app-20; PR already open: ${url}; updated its title and body; it is still a draft (ship with ready: true when it is ready)`,
+    );
+    expect(calls.at(-1)).toEqual(["gh", "pr", "edit", url, "--title", "All of a", "--body", "New scope."]);
     expect(git(origin, "rev-parse", "refs/heads/kmalu/app-20")).toBe(git(wt, "rev-parse", "HEAD"));
     expect(calls.filter((c) => c[2] === "create")).toHaveLength(1);
+
+    // ready: true takes the draft out of draft; a PR that is not a draft is left alone.
+    expect(await d.host.ship({ caller: "app-20", title: "All of a", body: "New scope.", ready: true })).toBe(
+      `pushed kmalu/app-20; PR already open: ${url}; updated its title and body; marked it ready for review`,
+    );
+    expect(calls.at(-1)).toEqual(["gh", "pr", "ready", url]);
+    openPr = `${url} false`;
+    expect(await d.host.ship({ caller: "app-20", title: "t", body: "b", ready: true })).toBe(`pushed kmalu/app-20; PR already open: ${url}; updated its title and body`);
+    expect(calls.filter((c) => c[2] === "ready")).toHaveLength(1);
 
     expect(await d.host.gitFetch({ caller: "app-20" })).toContain("fetched origin");
     expect(await d.host.gitFetch({ caller: "nobody" })).toContain("has no task");
@@ -599,7 +613,73 @@ describe("daemon", () => {
     expect(await d.host.lgtm({ pr: 2, project: "lib", repo: "acme/lib" })).toContain("squash-merged PR 2");
     expect(await d.host.lgtm({ pr: 3, project: "docs" })).toContain("lgtm is off for project docs");
     expect(await d.host.lgtm({ pr: 4 })).toContain("give project");
-    expect(ghCalls.map((c) => c.join(" "))).toEqual(["gh pr comment 1 --body /lgtm", "gh pr merge 2 --squash --repo acme/lib"]);
+    expect(ghCalls.map((c) => c.join(" "))).toEqual([
+      "gh pr view 1 --json isDraft --jq .isDraft",
+      "gh pr comment 1 --body /lgtm",
+      "gh pr view 2 --json isDraft --jq .isDraft --repo acme/lib",
+      "gh pr merge 2 --squash --repo acme/lib",
+    ]);
+  });
+
+  test("lgtm on a draft PR marks it ready first: a draft never merges", async () => {
+    const calls: string[] = [];
+    let readyFails = false;
+    const draftExec: Exec = async (cmd, cwd) => {
+      if (cmd[0] !== "gh") return realExec(cmd, cwd);
+      calls.push(cmd.join(" "));
+      if (cmd[2] === "view") return { code: 0, out: "true\n", err: "" };
+      if (cmd[2] === "ready" && readyFails) return { code: 1, out: "", err: "no permission" };
+      return { code: 0, out: "", err: "" };
+    };
+    const { d } = await start(workspace(), new FakeAgents({}), new FakeHerd(), { exec: draftExec });
+    expect(await d.host.lgtm({ pr: 8, project: "app" })).toBe("marked the draft ready, then commented /lgtm on PR 8");
+    expect(calls).toEqual(["gh pr view 8 --json isDraft --jq .isDraft", "gh pr ready 8", "gh pr comment 8 --body /lgtm"]);
+    readyFails = true;
+    calls.length = 0;
+    expect(await d.host.lgtm({ pr: 9, project: "app" })).toContain("is a draft and gh pr ready failed: no permission");
+    expect(calls.some((c) => c.includes("/lgtm"))).toBe(false);
+  });
+
+  test("review_run pins the commit, hands reviewers the orchestrator's later orders, and flags commits made during the review", async () => {
+    const config = workspace();
+    let wt = "";
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        if (t.input.includes("[review ")) await t.call("report", { kind: "done", text: "review back" });
+      },
+      "*reviewer": async (t) => {
+        // The worker keeps going while the review runs: one new commit lands before the last report.
+        if (t.spec.key === "opus") {
+          writeFileSync(join(wt, "later.txt"), "later\n");
+          git(wt, "add", ".");
+          git(wt, "commit", "-q", "-m", "Later work");
+        }
+        await t.call("report", { kind: "done", text: JSON.stringify({ verdict: "approve", summary: `${t.spec.key} ok`, findings: [] }) });
+      },
+    });
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "Add two exact routes.", id: "app-30" });
+    wt = d.tasks.get("app-30")!.worktree;
+    writeFileSync(join(wt, "routes.txt"), "all\n");
+    git(wt, "add", ".");
+    git(wt, "commit", "-q", "-m", "Route all paths");
+    const sha = git(wt, "rev-parse", "HEAD");
+    const at = new Date().toISOString();
+    d.bus.log.append({ at, kind: "order", from: ORCH, to: "app-30", text: "Owner changed it: send every path to the app, no allowlist." });
+    d.bus.log.append({ at, kind: "order", from: ORCH, to: "app-other", text: "not for this task" });
+
+    await d.host.reviewRun({ caller: "app-30", role: "worker" });
+    await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "review back"), "worker got the review", 8000);
+    const request = fakes.records.find((r) => r.agent.startsWith("rv-app-30"))!.inputs[0]!;
+    expect(request).toContain(`Review commit ${sha}.`);
+    expect(request).toContain(`..${sha}`);
+    expect(request).toContain("## Later instructions from the orchestrator");
+    expect(request).toContain("send every path to the app, no allowlist.");
+    expect(request).not.toContain("not for this task");
+    expect(request.indexOf("Add two exact routes.")).toBeLessThan(request.indexOf("send every path"));
+    const summary = fakes.inputs("app-30").find((i) => i.includes("[review "))!;
+    expect(summary).toContain(`this review read commit ${sha.slice(0, 8)}`);
+    expect(summary).toContain("the newer commits were not reviewed");
   });
 
   test("review_run: the review models run as reviewers in the reviewer tab; one summary goes back to the worker", async () => {
