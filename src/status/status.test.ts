@@ -53,6 +53,14 @@ test("reports the workspace and saved router state without a daemon", async () =
   expect(await status()).toContain("Daemon is not running");
 });
 
+test("shows the effective orchestrator access, tools by default", async () => {
+  expect(JSON.parse(await status("--json")).orchestratorAccess).toBe("tools");
+  expect(await status()).toContain("Orchestrator access tools");
+  await Bun.write(join(dir, "kmalu.toml"), (await Bun.file(join(dir, "kmalu.toml")).text()) + '\n[orchestrator]\naccess = "full"\n');
+  expect(JSON.parse(await status("--json")).orchestratorAccess).toBe("full");
+  expect(await status()).toContain("Orchestrator access full");
+});
+
 test("handshakes over the daemon socket and reports agents, backends, cooldowns and asks", async () => {
   const seen: ClientMessage[] = [];
   const time = "2030-01-02T03:04:05.000Z";
@@ -76,7 +84,7 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
           }
           if (msg.type === "status") {
             peer.write(JSON.stringify({
-              type: "status", agents: [agent], questions: [question], backends: [backend], cooldowns: [cooldown],
+              type: "status", agents: [agent], questions: [question], backends: [backend], cooldowns: [cooldown], orchestratorAccess: "full",
             }) + "\n");
           }
         });
@@ -89,6 +97,8 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
     expect(seen).toEqual([{ type: "hello", v: PROTOCOL_VERSION, client: "cli" }, { type: "status" }]);
     expect(json).toMatchObject({ daemonRunning: true, agents: [agent], cooldowns: [cooldown], questions: [question] });
     expect(json.backends).toContainEqual(backend);
+    // The running daemon's mode wins over the file (the file says tools).
+    expect(json.orchestratorAccess).toBe("full");
     const human = await status();
     for (const text of ["Review changes", "client-a", "Sol / sol / high", "working", "quota remaining 0",
       `resets ${time}`, `until ${time}`, `last activity ${time}`, "Continue?", "1. Yes"]) {

@@ -66,8 +66,8 @@ Files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 1
 
 ## Worker sandboxes
 
-`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers and the orchestrator are always
-read-only.
+`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only. The orchestrator
+is read-only too, unless `[orchestrator] access = "full"` (see below).
 
 | Backend | fenced | off |
 |---|---|---|
@@ -82,6 +82,21 @@ read-only.
 - Claude in `claude -p` cannot ask anybody: a step that would prompt is denied. So fenced workers use `acceptEdits`
   (edit tools work in the worktree; sandboxed Bash runs without prompts) and `off` uses `bypassPermissions`. The
   sandbox has no documented "any host" setting, so a fenced worker reaches only the listed hosts.
+
+## Orchestrator access
+
+`[orchestrator] access` in kmalu.toml: `"tools"` (default) or `"full"`. Workers and reviewers are not affected.
+`kmalu check` and `kmalu status` show the mode.
+
+| Backend | tools (default) | full |
+|---|---|---|
+| Codex | read-only sandbox, shell and patch tools off | `danger-full-access`, approval policy `never`, shell and patch tools on |
+| Claude | `--restricted`, `--tools ""`, `--permission-mode dontAsk` | no `--restricted`, no `--tools`, `--permission-mode bypassPermissions` |
+| OpenCode | all tools off except kmalu's | no sandbox, all normal tools, permission requests allowed |
+
+- In both modes the orchestrator runs in the workspace folder and keeps kmalu's MCP tools.
+- Full mode adds one line to the orchestrator prompt: it may run commands and read files itself, and project code
+  changes still go to workers.
 
 ## Restart
 

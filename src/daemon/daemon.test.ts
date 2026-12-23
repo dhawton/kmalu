@@ -847,6 +847,31 @@ describe("kmalu tools (the MCP relay process)", () => {
     expect(existsSync(orchFile)).toBe(false);
   });
 
+  test("[orchestrator] access reaches only the orchestrator's backend and prompt; the default changes nothing", async () => {
+    const line = "You may run commands and read files yourself. Project code changes still go to workers.";
+    for (const [extra, full] of <[Record<string, unknown>, boolean][]>[
+      [{}, false], [{ orchestrator: { access: "tools" } }, false], [{ orchestrator: { access: "full" } }, true],
+    ]) {
+      const fakes = new FakeAgents({ [ORCH]: async () => {}, "*worker": async () => {} });
+      const { d } = await start(workspace(extra), fakes);
+      d.runners.get(ORCH)!.input("go");
+      await d.runners.get(ORCH)!.whenIdle();
+      const orch = fakes.last(ORCH)!;
+      expect(orch.access).toEqual(full ? { fullAccess: true } : {});
+      expect(orch.starts[0]!.systemPrompt.includes(line)).toBe(full);
+      expect(orch.starts[0]!.systemPrompt).toContain("orchestrator for Alex");
+      expect(orch.starts[0]!.cwd).toBe(d.config.dir);
+      expect(orch.starts[0]!.mcpServers).toHaveLength(1);
+      // Workers and reviewers keep their own access and prompts.
+      await d.host.taskStart({ project: "app", brief: "x", id: "app-1" });
+      await d.runners.get("app-1")!.whenIdle();
+      expect(fakes.last("app-1")!.access.fullAccess).toBeUndefined();
+      expect(d.systemPrompt("worker")).toBe(fill(WORKER_PROMPT, d.owner));
+      expect(d.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, d.owner));
+      expect(d.systemPrompt("orchestrator")).toBe(full ? `You are the orchestrator for Alex.\n\n${line}` : "You are the orchestrator for Alex.\n");
+    }
+  });
+
   test("a failed backend start clears the handoff file", async () => {
     const fakes = new FakeAgents({});
     const files: string[] = [];

@@ -154,7 +154,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[] }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full" }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */

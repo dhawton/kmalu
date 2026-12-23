@@ -37,11 +37,16 @@ export class CodexBackend extends CliBackend {
     super(spec);
   }
 
+  /** The orchestrator with full access keeps Codex's shell and patch tools and runs unsandboxed. */
+  private full(opts?: SessionOptions) {
+    return opts?.role === "orchestrator" && !!this.access.fullAccess;
+  }
+
   private launch(opts?: SessionOptions) {
     return new Wire([
       "codex", "app-server", "--stdio", "-c", "mcp_servers={}", "--disable", "apps",
       "--disable", "multi_agent",
-      ...(opts?.role === "worker" ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
+      ...(opts?.role === "worker" || this.full(opts) ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
       ...(this.spec.auth.kind === "api_key" ? [
         "-c", 'model_provider="kmalu"',
         "-c", 'model_providers.kmalu={name="OpenAI",base_url="https://api.openai.com/v1",env_key="OPENAI_API_KEY",wire_api="responses"}',
@@ -60,13 +65,14 @@ export class CodexBackend extends CliBackend {
     await this.initialize(wire);
     const worker = opts.role === "worker";
     // A read-only task gets the read-only sandbox in place of the worker's usual one.
-    const sandbox = worker && !this.access.readOnly ? this.workerSandbox : "read-only";
+    const full = this.full(opts);
+    const sandbox = full ? "danger-full-access" : worker && !this.access.readOnly ? this.workerSandbox : "read-only";
     const writable = worker && !this.access.readOnly ? this.access.writable ?? [] : [];
     const mcp_servers = Object.fromEntries(Object.entries(servers(opts)).map(([name, server]) =>
       [name, { ...server, required: true, default_tools_approval_mode: "approve" }]));
     const result = await wire.call(opts.resumeId ? "thread/resume" : "thread/start", {
       threadId: opts.resumeId, cwd: opts.cwd, model: this.spec.model, sandbox,
-      approvalPolicy: worker ? "never" : "on-request",
+      approvalPolicy: worker || full ? "never" : "on-request",
       developerInstructions: opts.systemPrompt,
       config: {
         mcp_servers, web_search: "disabled", model_reasoning_effort: this.spec.effort,

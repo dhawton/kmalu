@@ -66,6 +66,8 @@ export class OpencodeBackend extends CliBackend {
     const mcpServers = Object.entries(servers(opts)).map(([name, server]) => ({
       name, ...server, env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
     }));
+    // Full access: no tool allowlist (OpenCode's normal tools), no sandbox. kmalu's MCP tools stay attached.
+    const full = opts.role === "orchestrator" && !!this.access.fullAccess;
     const tools: Record<string, boolean> = { "*": false };
     if (opts.role === "reviewer") Object.assign(tools, { read: true, glob: true, grep: true });
     for (const { name } of mcpServers) tools[name + "_*"] = true;
@@ -78,7 +80,7 @@ export class OpencodeBackend extends CliBackend {
     };
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       model, small_model: model, default_agent: "build",
-      agent: { build: { prompt: opts.systemPrompt || undefined, tools: opts.role !== "worker" ? tools : readOnly ? { edit: false, write: false, patch: false } : undefined,
+      agent: { build: { prompt: opts.systemPrompt || undefined, tools: full ? undefined : opts.role !== "worker" ? tools : readOnly ? { edit: false, write: false, patch: false } : undefined,
         ...(readOnly ? { permission: { edit: "deny" } } : {}) } },
       provider: { [provider]: { models: { [slug]: { options } } } },
     });
@@ -91,8 +93,10 @@ export class OpencodeBackend extends CliBackend {
     const wire = this.wire = new Wire(cmd, opts.cwd, env);
     wire.onFrame = frame => {
       if (frame.method && frame.id != null) {
+        // Nobody can answer a prompt here. Full access allows what the CLI asks; every other role declines.
+        const allow = full ? (["allow_once", "allow_always"].map(kind => frame.params?.options?.find((o: any) => o.kind === kind)).find(Boolean)) : undefined;
         const response = frame.method === "session/request_permission"
-          ? { result: { outcome: { outcome: "cancelled" } } }
+          ? { result: { outcome: allow ? { outcome: "selected", optionId: allow.optionId } : { outcome: "cancelled" } } }
           : { error: { code: -32601, message: "Unsupported request" } };
         wire.write({ jsonrpc: "2.0", id: frame.id, ...response });
       } else if (frame.method === "session/update" && this.active && frame.params.sessionId === this.sessionId) {

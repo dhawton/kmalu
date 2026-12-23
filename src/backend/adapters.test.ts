@@ -200,3 +200,23 @@ test.skipIf(process.platform !== "darwin")("OpenCode read-only worker: no edit t
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("the orchestrator in full access runs like an ordinary CLI session, in every backend; tools mode is unchanged", async () => {
+  const env = { ...opts.env, TEST_ORCH_FULL: "1" };
+  const okay = async (b: Backend, input: string | undefined, o: SessionOptions) => {
+    try {
+      await b.start(o);
+      if (input) expect((await collect(b, input)).some(e => e.type === "error")).toBe(false);
+    } finally { await b.stop(); }
+  };
+  await okay(new ClaudeBackend(claude, { fullAccess: true }), "ok", { ...opts, env });
+  await okay(new CodexBackend(spec, "danger-full-access", { fullAccess: true }), undefined, { ...opts, env });
+  await okay(new OpencodeBackend(go, { fullAccess: true }), "perm", { ...opts, env });
+  // Without the flag the same role keeps the tools-only policy (the fixture asserts it) and declines permissions.
+  await okay(new ClaudeBackend(claude, {}), "ok", opts);
+  await okay(new CodexBackend(spec, "danger-full-access", {}), undefined, opts);
+  await okay(new OpencodeBackend(go, {}), "perm", opts);
+  // Only the orchestrator reads the flag: a reviewer with it set stays read-only.
+  const { defaultBackend } = await import("../daemon/daemon");
+  await okay(defaultBackend(spec, "reviewer", { fullAccess: true }), undefined, { ...opts, role: "reviewer", env: { ...opts.env, TEST_ROLE: "reviewer" } });
+});

@@ -111,6 +111,8 @@ async function collectStatus(dir: string) {
     workspace: dir,
     profile: config.workspace.name,
     daemonRunning: live !== null,
+    // The running daemon read its config at start: its mode is the effective one. Without a daemon, the config's.
+    orchestratorAccess: live?.orchestratorAccess ?? config.workspace.orchestrator.access,
     agents: live?.agents ?? [],
     backends,
     cooldowns: live?.cooldowns ?? null,
@@ -125,6 +127,7 @@ function formatStatus(status: Awaited<ReturnType<typeof collectStatus>>): string
     formatVersion(status.version),
     `Workspace ${status.profile} (${status.workspace})`,
     status.daemonRunning ? "Daemon running" : "Daemon is not running. Showing config and saved router state.",
+    `Orchestrator access ${status.orchestratorAccess}`,
     "Agents",
   ];
   for (const agent of status.agents) {

@@ -116,6 +116,12 @@ export const WorkspaceSchema = z.strictObject({
       hosts: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/, "a host name, or *.example.com")).default([]),
     })
     .default({ sandbox: "fenced", hosts: [] }),
+  /**
+   * The orchestrator's access. "tools" (default): only kmalu's own tools. "full": the same native capabilities as an
+   * ordinary interactive CLI session (shell, file reads and edits, no sandbox), in the workspace folder. Workers and
+   * reviewers are not affected.
+   */
+  orchestrator: z.strictObject({ access: z.enum(["tools", "full"]).default("tools") }).default({ access: "tools" }),
   /** Daemon timing. All optional. */
   daemon: z
     .strictObject({

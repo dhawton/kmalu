@@ -24,7 +24,7 @@ export async function check(dir: string, opts: { defaultsPath?: string; state?: 
     throw e;
   }
   const problems = [...checkPaths(config), ...checkTools(config)];
-  const report: string[] = [];
+  const report: string[] = [`orchestrator access: ${config.workspace.orchestrator.access}`];
   const state = opts.state ?? { requests: {} };
   const projects: (string | undefined)[] = [undefined, ...Object.keys(config.workspace.projects)];
   const width = Math.max(12, ...projects.map((p) => (p ?? "").length + 2));
