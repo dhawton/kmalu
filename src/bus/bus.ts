@@ -364,9 +364,13 @@ export class Bus {
     if (m.from !== USER && m.from !== `${USER}-phone`) throw new BusError("only the user sends user_reply");
     // The user's reply goes to the orchestrator, never straight to a worker.
     this.mustBe(m.to, this.orchestratorId, "The user's reply goes to the orchestrator");
-    const q = this.messages.get(m.re);
-    if (q?.type !== "ask_user") throw new BusError(`unknown ask_user ${m.re}`);
-    m.thread = q.thread;
+    // `re` is the message the user answers (an ask_user, or a worker ask or report the phone showed). An empty `re`
+    // is a free message from the user.
+    if (m.re) {
+      const q = this.messages.get(m.re);
+      if (!q) throw new BusError(`unknown message ${m.re}`);
+      m.thread = q.thread;
+    }
     this.write(m);
     this.enqueue(this.agentOrThrow(this.orchestratorId), m, "user_reply");
     return { message: m, warnings: [], delivered: [this.orchestratorId] };
@@ -492,6 +496,7 @@ function renderOne(m: Message): string {
     case "report":
       return `[report ${m.id} (${m.kind}) from ${m.from}]\n${m.text}`;
     case "user_reply":
+      if (!m.re) return `[A message from the user, ${m.id}]\n${m.text}`;
       return `[The user's reply ${m.id} to your question ${m.re}]\n${m.text}`;
     case "notice":
       return `[kmalu notice]\n${m.text}`;
