@@ -1,0 +1,156 @@
+import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure } from "./process";
+import type { Health, ModelSpec, SessionOptions } from "./types";
+
+function failure(error: any): Failure {
+  const info = error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
+  const code = typeof info === "string" ? info : Object.keys(info ?? {})[0] ?? "";
+  const reason = code === "rateLimitExceeded" ? "rate_limit"
+    : /usageLimitExceeded|spendLimit/i.test(code) ? "quota"
+    : code === "unauthorized" ? "auth" : "other";
+  return { type: "error", reason, message: error?.message ?? "Codex turn failed" };
+}
+
+export class CodexBackend extends CliBackend {
+  private turnId?: string;
+  private cancelling = false;
+  private denied = new Set<string>();
+  private usage?: { inputTokens: number; outputTokens: number };
+  private error?: Failure;
+
+  constructor(spec: ModelSpec, private workerSandbox: "workspace-write" | "danger-full-access" = "workspace-write") {
+    super(spec);
+  }
+
+  private launch(opts?: SessionOptions) {
+    return new Wire([
+      "codex", "app-server", "--stdio", "-c", "mcp_servers={}", "--disable", "apps",
+      "--disable", "multi_agent",
+      ...(opts?.role === "worker" ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
+      ...(this.spec.auth.kind === "api_key" ? [
+        "-c", 'model_provider="kmalu"',
+        "-c", 'model_providers.kmalu={name="OpenAI",base_url="https://api.openai.com/v1",env_key="OPENAI_API_KEY",wire_api="responses"}',
+      ] : []),
+    ], opts?.cwd ?? process.cwd(), childEnv(this.spec, opts?.env));
+  }
+
+  private async initialize(wire: Wire) {
+    await wire.call("initialize", { clientInfo: { name: "kmalu", version: "1" } });
+    wire.write({ method: "initialized" });
+  }
+
+  protected async open(opts: SessionOptions) {
+    const wire = this.wire = this.launch(opts);
+    wire.onFrame = frame => this.handle(frame);
+    await this.initialize(wire);
+    const worker = opts.role === "worker";
+    const sandbox = worker ? this.workerSandbox : "read-only";
+    const mcp_servers = Object.fromEntries(Object.entries(servers(opts)).map(([name, server]) =>
+      [name, { ...server, required: true, default_tools_approval_mode: "approve" }]));
+    const result = await wire.call(opts.resumeId ? "thread/resume" : "thread/start", {
+      threadId: opts.resumeId, cwd: opts.cwd, model: this.spec.model, sandbox,
+      approvalPolicy: worker ? "never" : "on-request",
+      developerInstructions: opts.systemPrompt,
+      config: { mcp_servers, web_search: "disabled", model_reasoning_effort: this.spec.effort },
+    });
+    const expected = { "workspace-write": "workspaceWrite", "read-only": "readOnly", "danger-full-access": "dangerFullAccess" };
+    if (result.model !== this.spec.model || result.sandbox?.type !== expected[sandbox])
+      throw Error("Unexpected Codex model or sandbox");
+    return result.thread.id;
+  }
+
+  protected async prompt(text: string) {
+    this.turnId = undefined;
+    this.error = this.usage = undefined;
+    this.cancelling = false;
+    this.denied.clear();
+    try {
+      const result = await this.wire.call("turn/start", {
+        threadId: this.sessionId, input: [{ type: "text", text }],
+      });
+      if (this.active && !this.turnId) this.setTurn(result.turn.id);
+    } catch (e) {
+      this.emit(e instanceof RpcError ? failure(e.frame) : crash());
+    }
+  }
+
+  private setTurn(id: string) {
+    this.turnId = id;
+    if (this.cancelling) void this.interrupt();
+  }
+
+  async interrupt() {
+    if (!this.active) return;
+    this.cancelling = true;
+    if (this.turnId) {
+      await this.wire.call("turn/interrupt", { threadId: this.sessionId, turnId: this.turnId })
+        .catch(() => this.emit(crash()));
+    }
+  }
+
+  private handle({ method, params: p, id }: any) {
+    if (method && id != null) {
+      if (method === "item/fileChange/requestApproval" || method === "item/commandExecution/requestApproval") {
+        this.wire.write({ id, result: { decision: "decline" } });
+        if (!this.denied.has(p.itemId)) {
+          this.denied.add(p.itemId);
+          this.emit({ type: "tool_result", id: p.itemId, output: "Approval declined", isError: true });
+        }
+      } else {
+        this.wire.write({ id, error: { code: -32601, message: "Unsupported request" } });
+      }
+      return;
+    }
+    if (!this.active || (p?.threadId && p.threadId !== this.sessionId)) return;
+    if (method === "turn/started" && !this.turnId) this.setTurn(p.turn.id);
+    if (method === "item/agentMessage/delta") this.emit({ type: "text", text: p.delta });
+    if (method === "thread/tokenUsage/updated") {
+      const last = p.tokenUsage.last;
+      this.usage = { inputTokens: last.inputTokens, outputTokens: last.outputTokens };
+    }
+    if (method === "item/started" || method === "item/completed") {
+      const item = p.item;
+      if (!["mcpToolCall", "fileChange", "commandExecution"].includes(item.type)) return;
+      if (method === "item/started") {
+        this.emit({ type: "tool_call", id: item.id, name: item.tool ?? item.type,
+          input: item.arguments ?? item.command ?? item.changes });
+      } else if (!this.denied.has(item.id)) {
+        this.emit({ type: "tool_result", id: item.id, isError: item.status !== "completed" || !!item.result?.isError,
+          output: output(item.error ?? item.result ?? item.aggregatedOutput ?? item.status) });
+      }
+    }
+    if (method === "error") {
+      if (p.willRetry) this.emit({ ...failure(p.error), willRetry: true });
+      else this.error = failure(p.error);
+    }
+    if (method === "turn/completed") {
+      if (p.turn.status === "interrupted") this.emit({ type: "turn_end", stopReason: "interrupted" });
+      else if (this.error || p.turn.error || p.turn.status === "failed") this.emit(this.error ?? failure(p.turn.error));
+      else this.emit({ type: "turn_end", stopReason: "done", usage: this.usage });
+    }
+  }
+
+  async health(): Promise<Health> {
+    let wire: Wire | undefined;
+    let timer: Timer | undefined;
+    try {
+      wire = this.launch(this.opts);
+      timer = setTimeout(() => void wire?.stop(), 10000);
+      await this.initialize(wire);
+      if (this.spec.auth.kind === "api_key") return { ok: true, detail: "Key configured, quota unknown" };
+      const { account } = await wire.call("account/read", {});
+      if (!account) return { ok: false, reason: "auth" };
+      const { rateLimits } = await wire.call("account/rateLimits/read", {}).catch(() => ({}));
+      const blocked = [rateLimits?.primary, rateLimits?.secondary].filter(w => w?.usedPercent >= 100);
+      if (blocked.length) {
+        const reset = Math.max(...blocked.map(w => w.resetsAt ?? 0));
+        return { ok: false, reason: "quota", resetsAt: reset ? new Date(reset * 1000) : undefined };
+      }
+      return { ok: true, detail: rateLimits ? undefined : "Quota unknown" };
+    } catch {
+      return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
+    } finally {
+      clearTimeout(timer);
+      await wire?.stop();
+    }
+  }
+}

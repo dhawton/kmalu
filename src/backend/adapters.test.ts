@@ -1,0 +1,118 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { ClaudeBackend } from "./claude";
+import { CodexBackend } from "./codex";
+import { OpencodeBackend } from "./opencode";
+import { FakeBackend } from "./fake";
+import type { Backend, ModelSpec, SessionOptions } from "./types";
+
+const cwd = mkdtempSync(join(tmpdir(), "backend-"));
+afterAll(() => rmSync(cwd, { force: true, recursive: true }));
+for (const binary of ["codex", "claude", "opencode"]) symlinkSync(import.meta.dir + "/fixtures/cli.ts", join(cwd, binary));
+const opts: SessionOptions = {
+  role: "orchestrator", cwd, systemPrompt: "test", mcpServers: [{ name: "test", command: ["bun", "test.ts"] }],
+  env: { PATH: cwd + ":" + dirname(process.execPath) },
+};
+const spec: ModelSpec = { backend: "codex", key: "test", model: "model", provider: "openai", auth: { kind: "login" } };
+const claude: ModelSpec = { ...spec, backend: "claude", provider: "anthropic" };
+const go: ModelSpec = { ...spec, backend: "opencode", provider: "opencode-go", model: "opencode-go/model" };
+const router: ModelSpec = { ...go, provider: "openrouter", model: "openrouter/test/model" };
+const collect = (b: Backend, input: string) => Array.fromAsync(b.send(input));
+
+test("Codex declines edits and commands, reports each once and defers retries", async () => {
+  const b = new CodexBackend(spec);
+  try {
+    await b.start(opts);
+    const events = await collect(b, "edit");
+    expect(events.map(e => e.type)).toEqual(["tool_call", "tool_result", "tool_call", "tool_result", "turn_end"]);
+    expect(events[1]).toMatchObject({ id: "fileChange", isError: true });
+    expect(events[3]).toMatchObject({ id: "commandExecution", isError: true });
+    for (const [code, reason] of Object.entries({
+      unauthorized: "auth", rateLimitExceeded: "rate_limit", usageLimitExceeded: "quota", spendLimitExceeded: "quota",
+    })) {
+      const turn = await collect(b, code);
+      expect(turn).toHaveLength(2);
+      expect(turn[0]).toMatchObject({ reason: "rate_limit", willRetry: true });
+      expect(turn[1]).toMatchObject({ type: "error", reason });
+    }
+    expect(await b.health()).toEqual({ ok: false, reason: "quota", resetsAt: new Date(2000000000000) });
+    expect(await collect(b, "crash")).toMatchObject([{ type: "error", reason: "crash" }]);
+  } finally { await b.stop(); }
+});
+
+test("Claude warning, MCP, typed errors and rejected quota window", async () => {
+  const b = new ClaudeBackend(claude);
+  try {
+    await b.start(opts);
+    expect((await collect(b, "ok")).map(e => e.type)).toEqual(["warning", "tool_call", "tool_result", "turn_end"]);
+    for (const [input, reason] of Object.entries({
+      rate_limit: "rate_limit", authentication_failed: "auth", billing_error: "out_of_credits", quota: "quota",
+    })) expect(await collect(b, input)).toMatchObject([{ type: "error", reason }]);
+    expect(await b.health()).toMatchObject({ reason: "quota", resetsAt: expect.any(Date) });
+  } finally { await b.stop(); }
+});
+
+test("OpenRouter enforces routing and maps ACP errors", async () => {
+  const b = new OpencodeBackend(router);
+  try {
+    await b.start(opts);
+    expect(await collect(b, "402")).toMatchObject([{ reason: "out_of_credits" }]);
+    expect(await collect(b, "429")).toMatchObject([{ reason: "rate_limit", retryAfterMs: 5000 }]);
+    expect(await collect(b, "Allow models hosted in China")).toMatchObject([{ reason: "refused" }]);
+    expect((await collect(b, "ok")).map(e => e.type)).toEqual(["tool_call", "tool_result", "turn_end"]);
+  } finally { await b.stop(); }
+});
+
+for (const [Adapter, model, dest] of [
+  [CodexBackend, spec, "OPENAI_API_KEY"], [ClaudeBackend, claude, "ANTHROPIC_API_KEY"],
+  [OpencodeBackend, go, "OPENCODE_API_KEY"], [OpencodeBackend, router, "OPENROUTER_API_KEY"],
+] as const) {
+  test(model.provider + " child env, resume, interrupt and reuse", async () => {
+    const b = new Adapter({ ...model, auth: { kind: "api_key", env: "TEST_SOURCE" } });
+    try {
+      await b.start({ ...opts, resumeId: "saved", env: { ...opts.env, TEST_SOURCE: "fixture", TEST_DEST: dest } });
+      for (let i = 0; i < 2; i++) {
+        const events = [];
+        for await (const e of b.send("wait")) {
+          events.push(e);
+          if (e.type === "text") await b.interrupt();
+        }
+        expect(events).toEqual([{ type: "text", text: "start" }, { type: "turn_end", stopReason: "interrupted" }]);
+      }
+    } finally { await b.stop(); }
+  });
+}
+
+test("fake stops at a final error and advances to the next script", async () => {
+  const b = new FakeBackend(spec, [[{ type: "error", reason: "timeout", message: "timeout" }], []]);
+  await b.start(opts);
+  expect(await collect(b, "a")).toMatchObject([{ reason: "timeout" }]);
+  expect(await collect(b, "b")).toEqual([{ type: "turn_end", stopReason: "done" }]);
+});
+
+test("workers keep CLI tools and reviewers have read-only tools", async () => {
+  for (const role of ["worker", "reviewer"] as const) {
+    for (const b of [new ClaudeBackend(claude), new CodexBackend(spec)]) {
+      try {
+        await b.start({ ...opts, role, env: { ...opts.env, TEST_ROLE: role } });
+        const events = await collect(b, "ok");
+        expect(events[0]?.type).toBe(b.spec.backend === "codex" ? "error" : "warning");
+        if (b.spec.backend === "codex") expect(events[0]).toMatchObject({ willRetry: true });
+      } finally { await b.stop(); }
+    }
+  }
+});
+
+test("stop kills a CLI that ignores stdin EOF", async () => {
+  const b = new ClaudeBackend(claude);
+  try {
+    await b.start({ ...opts, env: { ...opts.env, TEST_STUCK: "1" } });
+    const stream = b.send("wait")[Symbol.asyncIterator]();
+    expect((await stream.next()).value).toMatchObject({ type: "text" });
+    await b.stop();
+    expect((await stream.next()).value).toMatchObject({ reason: "crash" });
+    expect((await stream.next()).done).toBe(true);
+  } finally { await b.stop(); }
+}, 6500);

@@ -1,0 +1,115 @@
+import { childEnv, CliBackend, output, servers, Wire, type Failure } from "./process";
+import type { Health, SessionOptions } from "./types";
+
+export class ClaudeBackend extends CliBackend {
+  private error?: Failure;
+  private cancelId?: string;
+  private cancelled = false;
+  private reset?: Date;
+  private streamed = false;
+
+  protected async open(opts: SessionOptions) {
+    const sessionId = opts.resumeId ?? crypto.randomUUID();
+    const worker = opts.role === "worker";
+    const tools = opts.role === "reviewer" ? ["Read", "Glob", "Grep"] : [];
+    const mcp = opts.mcpServers.map(s => "mcp__" + s.name);
+    const allowed = [...tools, ...mcp];
+    const settings = { sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false } };
+    this.wire = new Wire([
+      "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+      "--verbose", "--include-partial-messages", "--model", this.spec.model,
+      "--restricted", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers(opts) }),
+      opts.resumeId ? "--resume" : "--session-id", sessionId,
+      ...(opts.systemPrompt ? ["--append-system-prompt", opts.systemPrompt] : []),
+      ...(this.spec.effort ? ["--effort", this.spec.effort] : []),
+      ...(worker ? ["--settings", JSON.stringify(settings)] : ["--tools", tools.join(","), "--permission-mode", "dontAsk"]),
+      ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
+    ], opts.cwd, childEnv(this.spec, opts.env));
+    this.wire.onFrame = frame => {
+      // The CLI emits init only after its first user frame.
+      if (frame.type === "system" && frame.subtype === "init") {
+        if (frame.session_id !== sessionId || frame.model !== this.spec.model ||
+          (!worker && frame.tools.some((name: string) =>
+            !tools.includes(name) && !mcp.some(prefix => name.startsWith(prefix + "__"))))) {
+          throw Error("Unexpected Claude session or tools");
+        }
+      }
+      if (this.active) this.handle(frame);
+    };
+    return sessionId;
+  }
+
+  protected async prompt(content: string) {
+    this.error = this.cancelId = undefined;
+    this.cancelled = this.streamed = false;
+    this.wire.write({ type: "user", message: { role: "user", content } });
+  }
+
+  async interrupt() {
+    if (!this.active || this.cancelId) return;
+    this.cancelId = crypto.randomUUID();
+    this.wire.write({ type: "control_request", request_id: this.cancelId, request: { subtype: "interrupt" } });
+  }
+
+  private handle(frame: any) {
+    switch (frame.type) {
+      case "control_response":
+        if (this.cancelId && frame.response.request_id === this.cancelId)
+          this.cancelled = frame.response.subtype === "success";
+        break;
+      case "stream_event":
+        if (frame.event.delta?.type === "text_delta") {
+          this.streamed = true;
+          this.emit({ type: "text", text: frame.event.delta.text });
+        }
+        break;
+      case "rate_limit_event": {
+        const info = frame.rate_limit_info;
+        if (info.status === "rejected") {
+          this.reset = info.resetsAt ? new Date(info.resetsAt * 1000) : undefined;
+          this.error = { type: "error", reason: "quota", message: "Claude usage limit reached",
+            retryAfterMs: this.reset && Math.max(0, this.reset.getTime() - Date.now()) };
+        } else if (info.status === "allowed_warning") {
+          this.emit({ type: "warning", message: "Approaching Claude usage limit" });
+        }
+        break;
+      }
+      case "assistant":
+      case "user":
+        if (frame.error) {
+          this.error ??= { type: "error", message: frame.error,
+            reason: frame.error === "authentication_failed" ? "auth" : frame.error === "rate_limit" ? "rate_limit"
+              : frame.error === "billing_error" ? "out_of_credits" : "other" };
+        }
+        for (const block of frame.message?.content ?? []) {
+          if (block.type === "text" && !this.streamed && !frame.error && frame.type === "assistant")
+            this.emit({ type: "text", text: block.text });
+          if (block.type === "tool_use")
+            this.emit({ type: "tool_call", id: block.id, name: block.name, input: block.input });
+          if (block.type === "tool_result")
+            this.emit({ type: "tool_result", id: block.tool_use_id, output: output(block.content), isError: block.is_error });
+        }
+        this.streamed = false;
+        break;
+      case "result":
+        if (this.cancelled && frame.is_error) this.emit({ type: "turn_end", stopReason: "interrupted" });
+        else if (this.error) this.emit(this.error);
+        else if (frame.is_error) this.emit({ type: "error", reason: "other", message: output(frame.errors ?? frame.result) });
+        else this.emit({ type: "turn_end", stopReason: "done", usage: frame.usage && {
+          inputTokens: frame.usage.input_tokens, outputTokens: frame.usage.output_tokens,
+        } });
+    }
+  }
+
+  async health(): Promise<Health> {
+    if (this.reset && this.reset.getTime() > Date.now()) return { ok: false, reason: "quota", resetsAt: this.reset };
+    try {
+      const proc = Bun.spawn(["claude", "auth", "status"], {
+        env: childEnv(this.spec, this.opts?.env), stdout: "ignore", stderr: "ignore", timeout: 10000,
+      });
+      return await proc.exited === 0 ? { ok: true } : { ok: false, reason: "auth" };
+    } catch {
+      return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
+    }
+  }
+}

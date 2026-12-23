@@ -1,0 +1,138 @@
+import { mkdtempSync, realpathSync, rmSync, existsSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure } from "./process";
+import type { Health, SessionOptions } from "./types";
+
+function canonical(path: string): string {
+  if (existsSync(path)) return realpathSync(path);
+  const parent = resolve(path, "..");
+  return join(canonical(parent), path.slice(parent.length));
+}
+
+export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[]) {
+  if (process.platform !== "darwin") throw Error("OpenCode workers require macOS sandbox-exec");
+  const home = env.HOME ?? homedir();
+  const writable = [
+    cwd, temp,
+    join(env.XDG_DATA_HOME || join(home, ".local/share"), "opencode"),
+    join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode"),
+    join(env.XDG_CACHE_HOME || join(home, ".cache"), "opencode"),
+  ].map(path => "(subpath " + JSON.stringify(canonical(resolve(path))) + ")");
+  const profile = `(version 1)
+    (allow default)
+    (deny file-write*)
+    (allow file-write* ${writable.join(" ")} (literal "/dev/null"))
+    (allow network*)`;
+  return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
+}
+
+function failure({ message, data, code }: any): Failure {
+  const status = Number(data?.statusCode ?? data?.status ?? data?.httpStatus ?? data?.code ?? code);
+  const detail = [message, data?.message, data?.type, data?.name, data?.code].join(" ");
+  const headers = data?.headers ?? data?.responseHeaders;
+  const retry = headers?.["retry-after"] ?? headers?.["Retry-After"];
+  const delay = data?.retryAfterMs ?? (isNaN(Number(retry)) ? Date.parse(retry) - Date.now() : Number(retry) * 1000);
+  const reason = status === 402 || /\b402\b|insufficient credits/i.test(detail) ? "out_of_credits"
+    : status === 429 || /\b429\b|rate.limit/i.test(detail) ? "rate_limit"
+    : /china|region|hosted outside|no endpoints|EntitlementError/i.test(detail) ? "refused"
+    : [401, 403].includes(status) || /unauthorized|api key/i.test(detail) ? "auth" : "other";
+  return { type: "error", reason, message: message ?? "OpenCode prompt failed",
+    retryAfterMs: Number.isFinite(delay) ? Math.max(0, delay) : undefined };
+}
+
+export class OpencodeBackend extends CliBackend {
+  private temp?: string;
+
+  protected async open(opts: SessionOptions) {
+    const { provider, model, effort } = this.spec;
+    if (!["openrouter", "opencode-go"].includes(provider) || !model.startsWith(provider + "/"))
+      throw Error("Invalid OpenCode provider/model");
+    const env = childEnv(this.spec, opts.env);
+    const mcpServers = Object.entries(servers(opts)).map(([name, server]) => ({
+      name, ...server, env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
+    }));
+    const tools: Record<string, boolean> = { "*": false };
+    if (opts.role === "reviewer") Object.assign(tools, { read: true, glob: true, grep: true });
+    for (const { name } of mcpServers) tools[name + "_*"] = true;
+    const slug = model.slice(provider.length + 1);
+    const options = {
+      reasoningEffort: effort,
+      provider: provider === "openrouter" ? { zdr: true, data_collection: "deny", require_parameters: true } : undefined,
+    };
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      model, small_model: model, default_agent: "build",
+      agent: { build: { prompt: opts.systemPrompt || undefined, tools: opts.role === "worker" ? undefined : tools } },
+      provider: { [provider]: { models: { [slug]: { options } } } },
+    });
+    let cmd = ["opencode", "acp"];
+    if (opts.role === "worker") {
+      this.temp = mkdtempSync(join(tmpdir(), "kmalu-"));
+      env.TMPDIR = env.TMP = env.TEMP = this.temp;
+      cmd = sandboxCommand(opts.cwd, this.temp, env, cmd);
+    }
+    const wire = this.wire = new Wire(cmd, opts.cwd, env);
+    wire.onFrame = frame => {
+      if (frame.method && frame.id != null) {
+        const response = frame.method === "session/request_permission"
+          ? { result: { outcome: { outcome: "cancelled" } } }
+          : { error: { code: -32601, message: "Unsupported request" } };
+        wire.write({ jsonrpc: "2.0", id: frame.id, ...response });
+      } else if (frame.method === "session/update" && this.active && frame.params.sessionId === this.sessionId) {
+        this.update(frame.params.update);
+      }
+    };
+    await wire.call("initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "kmalu", version: "1" } });
+    const result = await wire.call(opts.resumeId ? "session/load" : "session/new", {
+      sessionId: opts.resumeId, cwd: opts.cwd, mcpServers,
+    });
+    const sessionId = opts.resumeId ?? result.sessionId;
+    await wire.call("session/set_config_option", { sessionId, configId: "model", value: model });
+    return sessionId;
+  }
+
+  private update(u: any) {
+    if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text")
+      this.emit({ type: "text", text: u.content.text });
+    if (u.sessionUpdate === "tool_call")
+      this.emit({ type: "tool_call", id: u.toolCallId, name: u.title ?? u.kind, input: u.rawInput });
+    if (["tool_call", "tool_call_update"].includes(u.sessionUpdate) && ["completed", "failed"].includes(u.status))
+      this.emit({ type: "tool_result", id: u.toolCallId, output: output(u.rawOutput ?? u.content), isError: u.status === "failed" });
+  }
+
+  protected async prompt(text: string) {
+    try {
+      const result = await this.wire.call("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] });
+      if (result.stopReason === "refusal") this.emit({ type: "error", reason: "refused", message: "Prompt refused" });
+      else this.emit({ type: "turn_end", stopReason: result.stopReason === "cancelled" ? "interrupted" : "done",
+        usage: result.usage && { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens } });
+    } catch (e) {
+      this.emit(e instanceof RpcError ? failure(e.frame) : crash());
+    }
+  }
+
+  async interrupt() {
+    if (this.active) this.wire.write({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } });
+  }
+
+  async stop() {
+    await super.stop();
+    if (this.temp) rmSync(this.temp, { recursive: true, force: true });
+    this.temp = undefined;
+  }
+
+  async health(): Promise<Health> {
+    try {
+      const env = childEnv(this.spec, this.opts?.env);
+      if (!Bun.which("opencode", { PATH: env.PATH })) return { ok: false, reason: "crash" };
+      if (this.spec.auth.kind === "api_key") return { ok: true, detail: "Key configured, balance unknown" };
+      const proc = Bun.spawn(["opencode", "auth", "list"], { env, stdout: "pipe", stderr: "ignore", timeout: 10000 });
+      const list = await new Response(proc.stdout).text();
+      if (await proc.exited !== 0) return { ok: false, reason: "crash" };
+      const pattern = this.spec.provider === "openrouter" ? /openrouter/i : /opencode[ -]go/i;
+      return pattern.test(list) ? { ok: true } : { ok: false, reason: "auth" };
+    } catch {
+      return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
+    }
+  }
+}
