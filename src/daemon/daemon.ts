@@ -146,7 +146,7 @@ export class Daemon {
       },
     });
     const relayConfig = this.config.workspace.relay;
-    this.relay = relayConfig ? startRelay({ bus: this.bus, config: relayConfig, profile: this.config.workspace.name, log: (line) => this.notice(line) }) : null;
+    this.relay = relayConfig ? startRelay({ bus: this.bus, config: relayConfig, profile: this.config.workspace.name, queueFile: join(this.dir, "relay-queue.json"), log: (line) => this.notice(line) }) : null;
     (this as { guard: OutwardGuard }).guard = new OutwardGuard(this.bus, this.config.workspace.guards.outward_actions);
     this.host = new DaemonHost(this, this.opts.exec ?? realExec, this.opts.herd ?? null);
     this.scriptTools = this.loadScriptTools();

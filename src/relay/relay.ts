@@ -5,6 +5,8 @@
 //   // in the bus's onEvent hook:  relay?.handleEvent(event);
 //   // when an agent changes model: relay?.modelSwitch(agent, "sonnet", "sol");
 //   // on shutdown:                await relay?.stop();
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Bus, BusEvent } from "../bus/bus";
 import { USER, type Message } from "../bus/types";
 import {
@@ -39,6 +41,8 @@ export interface StartRelayOptions {
   env?: Record<string, string | undefined>;
   /** Retry delays in ms. Default 1 s up to 60 s. */
   backoff?: { base: number; max: number };
+  /** File that holds the events not yet delivered, so they survive a crash or restart. Default: memory only. */
+  queueFile?: string;
 }
 
 export interface RelayHandle {
@@ -72,7 +76,7 @@ export function startRelay(opts: StartRelayOptions): RelayHandle | null {
 }
 
 class RelayClient implements RelayHandle {
-  private queue: RelayEvent[] = [];
+  private queue: RelayEvent[];
   private running = true;
   private abort = new AbortController();
   private wake?: () => void;
@@ -91,6 +95,7 @@ class RelayClient implements RelayHandle {
     this.profile = o.config.profile ?? o.profile;
     this.remote = o.config.remote;
     this.backoff = o.backoff ?? { base: 1000, max: 60_000 };
+    this.queue = this.loadQueue();
     this.loops = [this.sendLoop(), this.replyLoop(), this.statusLoop()];
   }
 
@@ -151,7 +156,44 @@ class RelayClient implements RelayHandle {
     const f = filterEvent(ev, this.remote);
     if (!f) return;
     this.queue.push(f);
+    this.persist(); // on disk before any delivery attempt
     this.wake?.();
+  }
+
+  // ---- durable queue -------------------------------------------------------------------------------------------
+
+  private loadQueue(): RelayEvent[] {
+    const file = this.o.queueFile;
+    if (!file || !existsSync(file)) return [];
+    try {
+      const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (!Array.isArray(raw)) throw new Error("not a list");
+      const out: RelayEvent[] = [];
+      for (const e of raw as RelayEvent[]) {
+        if (!e || typeof e.seq !== "number" || typeof e.body !== "string") continue;
+        const f = filterEvent(e, this.remote); // the privacy setting may be stricter now
+        if (f) out.push(f);
+      }
+      if (out.length) this.logLine(`kmalu relay: recovered ${out.length} queued event(s)`);
+      return out;
+    } catch (err) {
+      this.logLine(`kmalu relay: queue file unreadable (${describe(err)}); starting empty`);
+      return [];
+    }
+  }
+
+  /** Writes the whole queue to a temp file, then renames it over the old one. */
+  private persist(): void {
+    const file = this.o.queueFile;
+    if (!file) return;
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, JSON.stringify(this.queue), { mode: 0o600 });
+      renameSync(tmp, file);
+    } catch (err) {
+      this.log(`could not save the event queue (${describe(err)})`);
+    }
   }
 
   // ---- send loop: batches, retry with backoff, permanent errors dropped ----------------------------------------
@@ -178,6 +220,7 @@ class RelayClient implements RelayHandle {
       try {
         await this.sendBatch(batch);
         this.queue.splice(0, batch.length);
+        this.persist();
         delay = this.backoff.base;
       } catch (err) {
         if (!this.running) return;
@@ -207,6 +250,7 @@ class RelayClient implements RelayHandle {
           else {
             // Keep the rest of the batch for the next try: the ones before it are already sent.
             this.queue.splice(0, i);
+            this.persist();
             throw e;
           }
         }
