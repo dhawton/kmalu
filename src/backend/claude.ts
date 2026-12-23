@@ -1,5 +1,19 @@
+import { realpathSync } from "node:fs";
 import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
+
+/** The tools that edit files. A read-only worker does not get them. */
+const READ_ONLY_DENIED = ["Edit", "Write", "NotebookEdit"];
+
+/** A path and its real path (macOS /tmp is /private/tmp). */
+const real = (p: string): string[] => {
+  try {
+    const r = realpathSync(p);
+    return r === p ? [p] : [p, r];
+  } catch {
+    return [p];
+  }
+};
 
 export class ClaudeBackend extends CliBackend {
   constructor(spec: ModelSpec, private access: WorkerAccess = {}) {
@@ -21,14 +35,18 @@ export class ClaudeBackend extends CliBackend {
     // Workers. "fenced": the OS sandbox lets Bash write only the worktree (cwd) and `access.writable` (git common
     // dir) and reach the listed hosts; autoAllowBashIfSandboxed runs sandboxed Bash with no prompt; acceptEdits lets the edit tools work in the worktree (in `-p` nobody can answer
     // a prompt, so default mode would deny every edit). "off": no OS sandbox, no prompts (bypassPermissions).
-    const fenced = this.access.sandbox !== "off";
+    // A read-only task is always fenced, even with `[workers] sandbox = "off"`: no edit tools, and the sandbox grants no
+    // folder (the working folder is denied, which beats the default write access to it).
+    const readOnly = !!this.access.readOnly;
+    const fenced = readOnly || this.access.sandbox !== "off";
     const settings = { sandbox: {
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
-      filesystem: { allowWrite: this.access.writable ?? [] },
+      filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: this.access.writable ?? [] },
       network: { allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true },
     } };
     const workerFlags = fenced
-      ? ["--settings", JSON.stringify(settings), "--permission-mode", "acceptEdits"]
+      ? ["--settings", JSON.stringify(settings), "--permission-mode", "acceptEdits",
+        ...(readOnly ? ["--disallowedTools", READ_ONLY_DENIED.join(",")] : [])]
       : ["--permission-mode", "bypassPermissions"];
     this.wire = new Wire([
       "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",

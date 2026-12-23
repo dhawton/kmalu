@@ -14,6 +14,12 @@ export interface WorkerAccess {
   sandbox?: "fenced" | "off";
   /** More hosts a fenced Claude worker may reach. */
   hosts?: string[];
+  /**
+   * A read-only task: the worker may write no project folder, whatever `sandbox` and `writable` say. Claude loses its
+   * edit tools and always runs in its OS sandbox; Codex uses its read-only sandbox; OpenCode loses its edit tools and
+   * its sandbox grants no project folder.
+   */
+  readOnly?: boolean;
 }
 
 /**

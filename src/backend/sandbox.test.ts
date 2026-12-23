@@ -28,6 +28,26 @@ test.skipIf(process.platform !== "darwin")("OpenCode worker in a git worktree ca
   }
 });
 
+test.skipIf(process.platform !== "darwin")("OpenCode read-only worker writes temp only: not the folder, not the extra folders", () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-ro-")));
+  const cwd = join(parent, "umbrella");
+  const repo = join(cwd, "repo");
+  const temp = join(parent, "temp");
+  try {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(temp);
+    const write = (path: string) => Bun.spawnSync(
+      sandboxCommand(cwd, temp, { HOME: parent }, ["/bin/sh", "-c", `echo x > ${JSON.stringify(path)}`], [repo], true),
+      { cwd, env: { HOME: parent, TMPDIR: temp } },
+    ).exitCode;
+    expect(write(join(cwd, "a"))).not.toBe(0);
+    expect(write(join(repo, "a"))).not.toBe(0);
+    expect(write(join(temp, "a"))).toBe(0);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform !== "darwin")("OpenCode worker can write inside worktree and temp only", () => {
   const parent = mkdtempSync(join(tmpdir(), "sandbox-test-"));
   const cwd = join(parent, "work");

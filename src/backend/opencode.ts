@@ -10,12 +10,12 @@ function canonical(path: string): string {
   return join(canonical(parent), path.slice(parent.length));
 }
 
-/** `extra`: more folders the worker may write (the repo's git common dir). */
-export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[], extra: string[] = []) {
+/** `extra`: more folders the worker may write (the repo's git common dir). `readOnly`: neither `cwd` nor `extra`. */
+export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[], extra: string[] = [], readOnly = false) {
   if (process.platform !== "darwin") throw Error("OpenCode workers require macOS sandbox-exec");
   const home = env.HOME ?? homedir();
   const writable = [
-    cwd, temp, ...extra,
+    ...(readOnly ? [] : [cwd, ...extra]), temp,
     join(env.XDG_DATA_HOME || join(home, ".local/share"), "opencode"),
     join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode"),
     join(env.XDG_CACHE_HOME || join(home, ".cache"), "opencode"),
@@ -63,6 +63,8 @@ export class OpencodeBackend extends CliBackend {
     const tools: Record<string, boolean> = { "*": false };
     if (opts.role === "reviewer") Object.assign(tools, { read: true, glob: true, grep: true });
     for (const { name } of mcpServers) tools[name + "_*"] = true;
+    // A read-only worker keeps its other tools (shell too, inside the sandbox below) but loses the edit tools.
+    const readOnly = opts.role === "worker" && !!this.access.readOnly;
     const slug = model.slice(provider.length + 1);
     const options = {
       reasoningEffort: effort,
@@ -70,14 +72,15 @@ export class OpencodeBackend extends CliBackend {
     };
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       model, small_model: model, default_agent: "build",
-      agent: { build: { prompt: opts.systemPrompt || undefined, tools: opts.role === "worker" ? undefined : tools } },
+      agent: { build: { prompt: opts.systemPrompt || undefined, tools: opts.role !== "worker" ? tools : readOnly ? { edit: false, write: false, patch: false } : undefined,
+        ...(readOnly ? { permission: { edit: "deny" } } : {}) } },
       provider: { [provider]: { models: { [slug]: { options } } } },
     });
     let cmd = ["opencode", "acp"];
     if (opts.role === "worker") {
       this.temp = mkdtempSync(join(tmpdir(), "kmalu-"));
       env.TMPDIR = env.TMP = env.TEMP = this.temp;
-      cmd = sandboxCommand(opts.cwd, this.temp, env, cmd, this.access.writable);
+      cmd = sandboxCommand(opts.cwd, this.temp, env, cmd, this.access.writable, readOnly);
     }
     const wire = this.wire = new Wire(cmd, opts.cwd, env);
     wire.onFrame = frame => {

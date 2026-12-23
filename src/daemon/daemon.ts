@@ -244,7 +244,10 @@ export class Daemon {
       {
         id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
         sessionsDir: join(this.dir, "sessions"), session: a.session,
-        access: a.role === "worker" ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts } : {},
+        // A read-only task (also restored on resume) carries readOnly into every backend it starts or switches to.
+        access: a.role === "worker"
+          ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts, ...(a.task?.readOnly ? { readOnly: true } : {}) }
+          : {},
       },
       this.runnerHost,
     );
