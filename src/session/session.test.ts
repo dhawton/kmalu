@@ -3,7 +3,7 @@ import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelSpec } from "../backend/types";
-import { FakeBackend } from "../testing/fake-backend";
+import { FakeBackend } from "../backend/fake";
 import { buildHandover, SessionStore, TurnRecorder, turns, type Entry, type Summarizer } from ".";
 
 const spec: ModelSpec = { key: "sonnet", provider: "anthropic", backend: "claude", model: "claude-sonnet-5-5", auth: { kind: "login" } };

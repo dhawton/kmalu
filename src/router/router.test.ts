@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BackendEvent, FailReason, ModelSpec } from "../backend/types";
 import { CHAIN_NAMES, type ChainName, type Config } from "../config";
-import { FakeBackend } from "../testing/fake-backend";
+import { FakeBackend } from "../backend/fake";
 import { openProfile, workOnly } from "../testing/config";
 import { FileState, MemoryState, Router, type SwitchRecord } from ".";
 
