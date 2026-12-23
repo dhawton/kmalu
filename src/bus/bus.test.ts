@@ -323,3 +323,14 @@ describe("log", () => {
     });
   });
 });
+
+test("grant proposals wake only the orchestrator and share the hourly message limit across restarts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "grant-bus-"));
+  const first = make(dir);
+  expect(() => first.grantProposal("orch", "no")).toThrow("only a worker");
+  for (let i = 0; i < PEER_LIMIT_PER_HOUR; i++) first.grantProposal("w1", "request");
+  expect(first.pendingCount("orch")).toBe(PEER_LIMIT_PER_HOUR);
+  expect(first.pendingCount("w2")).toBe(0);
+  expect(first.openAsks()).toHaveLength(0);
+  expect(() => make(dir).grantProposal("w1", "another")).toThrow(LoopGuardError);
+});

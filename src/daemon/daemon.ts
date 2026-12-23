@@ -7,6 +7,7 @@ import { CodexBackend } from "../backend/codex";
 import { OpencodeBackend } from "../backend/opencode";
 import type { WorkerAccess } from "../backend/process";
 import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
+import { Grants } from "../grants/service";
 import { Bus, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
 import { resolvePromptPath } from "../config/prompt-path";
@@ -54,6 +55,7 @@ export interface DaemonOptions {
   env?: Record<string, string | undefined>;
   platform?: string;
   cgroup?: string;
+  grantClock?: () => number;
 }
 
 interface SavedAgent {
@@ -95,6 +97,7 @@ export class Daemon {
   readonly guard!: OutwardGuard;
   host!: DaemonHost;
   readonly owner: string;
+  readonly grants: Grants;
   private tokens = new Map<string, string>();
   private lastActivity = new Map<string, number>();
   private summarizers = new Map<string, ModelSummarizer>();
@@ -121,6 +124,7 @@ export class Daemon {
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
+    this.grants = new Grants(this, opts.grantClock);
     this.config = opts.config;
     this.dir = kmaluDir(opts.config);
     this.socketPath = opts.socketPath ?? join(this.dir, SOCKET_NAME);
@@ -142,6 +146,7 @@ export class Daemon {
     try {
       await this.boot();
     } catch (e) {
+      this.grants.stop();
       try {
         rmSync(this.tokenDir, { recursive: true, force: true });
       } finally {
@@ -183,12 +188,18 @@ export class Daemon {
         const reviewer = reviewMembers.get(a.id);
         if (!reviewer || reviewer.result || reviewer.error) continue;
       }
-      if (a.task) this.tasks.set(a.id, a.task);
+      if (a.task) {
+        if (a.task.id !== a.id || a.role !== "worker") throw Error(`invalid saved task association in ${this.statePath}`);
+        this.tasks.set(a.id, a.task);
+      }
       this.addAgent({ id: a.id, role: a.role, cwd: a.cwd, assignment: a.assignment, session: a.session, task: a.task, escalated: a.escalated });
     }
-    this.bus.restore();
+    const entries = log.read();
+    this.bus.restore(entries);
     for (const [id, msgs] of Object.entries(saved.queues)) if (this.bus.has(id)) this.bus.restoreQueue(id, msgs);
 
+    this.grants.restore(entries);
+    this.grants.sweep();
     this.server = new SocketServer(this.socketPath, { message: (c, m) => this.onClient(c, m), closed: (c) => this.onClosed(c) });
     this.server.start();
 
@@ -219,6 +230,8 @@ export class Daemon {
   async stop(): Promise<void> {
     if (this.stopping) return this.stopped;
     this.stopping = true;
+    this.grants.stop();
+    for (const cancel of this.confirmations.values()) cancel();
     clearInterval(this.healthTimer);
     clearInterval(this.retryTimer);
     try {
@@ -279,6 +292,7 @@ export class Daemon {
       {
         id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
         sessionsDir: join(this.dir, "sessions"), session: a.session,
+        grants: a.task && a.role === "worker" ? () => this.grants.current(a.task!) : undefined,
         // A read-only task (also restored on resume) carries readOnly into every backend it starts or switches to.
         access: a.role === "worker"
           ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts, ...(a.task?.readOnly ? { readOnly: true } : {}) }
@@ -290,7 +304,10 @@ export class Daemon {
     this.runners.set(a.id, runner);
     this.tokens.set(crypto.randomUUID().replaceAll("-", ""), a.id);
     const guard = this.guard;
-    const defs = buildTools({ role: a.role, agentId: a.id, bus: this.bus, host: this.host, scriptTools: this.scriptTools, guard, ownerName: this.owner });
+    const defs = buildTools({
+      role: a.role, agentId: a.id, bus: this.bus, host: this.host, scriptTools: this.scriptTools, guard, ownerName: this.owner,
+      task: a.task ? { workspace: this.config.dir, readOnly: a.task.readOnly } : undefined,
+    });
     this.tools.set(a.id, new Map(defs.map((t) => [t.name, t])));
     this.save();
     this.pushAgents();
@@ -298,6 +315,8 @@ export class Daemon {
   }
 
   async removeAgent(id: string): Promise<void> {
+    const task = this.tasks.get(id);
+    if (task) this.grants.close(task);
     const r = this.runners.get(id);
     if (!r) return;
     this.runners.delete(id);
@@ -624,7 +643,26 @@ export class Daemon {
     for (const c of this.views()) c.send({ type: "questions", questions });
   }
 
+  // Bind one confirmation to one validated request and socket. This guards against mistakes,
+  // not a same-account client that implements the protocol itself.
+  private confirmations = new Map<Conn, (id?: string) => void>();
+
+  private requestConfirmation(c: Conn, action: string) {
+    return new Promise<boolean>(resolve => {
+      const id = crypto.randomUUID();
+      const finish = (reply?: string) => {
+        clearTimeout(timer);
+        this.confirmations.delete(c);
+        resolve(reply === id);
+      };
+      const timer = setTimeout(finish, 120_000);
+      this.confirmations.set(c, finish);
+      c.send({ type: "grant_prompt", id, action });
+    });
+  }
+
   private onClosed(c: Conn) {
+    this.confirmations.get(c)?.();
     this.conns.delete(c);
     for (const id of (c.state.calls as Set<string> | undefined) ?? []) this.calls.get(id)?.abort();
   }
@@ -681,6 +719,21 @@ export class Daemon {
         } catch (e) {
           fail((e as Error).message);
         }
+        return;
+      case "grant_confirm": {
+        const finish = this.confirmations.get(c);
+        if (!finish) return fail("no pending permission change");
+        finish(m.id);
+        return;
+      }
+      case "grant":
+      case "revoke":
+      case "grants":
+        if (c.state.kind !== "cli") return fail("CLI required");
+        void this.grants.handle(m, action => this.requestConfirmation(c, action)).then(
+          text => c.send({ type: "grant_result", text }),
+          e => { if (this.conns.has(c)) fail((e as Error).message); },
+        );
         return;
       case "shutdown":
         c.send({ type: "ok", re: "shutdown" });

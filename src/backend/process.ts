@@ -10,6 +10,9 @@ export type Failure = Extract<BackendEvent, { type: "error" }>;
  */
 export interface WorkerAccess {
   writable?: string[];
+  /** Explicit task admin grant. Workspace sandbox=off alone does not lift OpenCode's fence. */
+  admin?: boolean;
+  sockets?: string[];
   /** "fenced" (default): the CLI's OS sandbox limits writes. "off": no OS sandbox (Claude). */
   sandbox?: "fenced" | "off";
   /** More hosts a fenced Claude worker may reach. */

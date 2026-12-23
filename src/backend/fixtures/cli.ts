@@ -13,6 +13,17 @@ let approvals = 0;
 const finish = (status = "completed") => notify("turn/completed", { turn: { status } });
 const update = (update: object) => notify("session/update", { sessionId, update });
 
+if (process.env.TEST_GRANT_CLI) {
+  // A native tool invoking a shell should inherit the marker independently of MCP.
+  assert.equal(process.env.KMALU_AGENT, "demo");
+  assert.equal(process.env.KMALU_ROLE, "worker");
+  for (const action of ["grant", "revoke"]) {
+    const probe: Bun.SyncSubprocess = Bun.spawnSync(["/bin/sh", "-c", 'exec "$@"', "shell", process.execPath,
+      process.env.TEST_GRANT_CLI, action, "demo", "admin"], { timeout: 3000 });
+    assert.equal(probe.exitCode, 1);
+    assert(probe.stderr?.toString().includes("KMALU_AGENT"));
+  }
+}
 if (process.env.TEST_DEST) {
   assert.equal(process.env[process.env.TEST_DEST], "fixture");
   assert.equal(process.env.TEST_SOURCE, undefined);
@@ -57,6 +68,7 @@ for await (const line of console) {
         for (const host of ["github.com", "registry.npmjs.org", "pypi.org", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
           assert(sandbox.network.allowedDomains.includes(host), host);
         const sockets: string[] = sandbox.network.allowUnixSockets;
+        if (process.env.TEST_SOCKET) assert(sockets.includes(process.env.TEST_SOCKET));
         assert(sockets.includes(`/tmp/claude-${process.getuid!()}`) && sockets.every((s) => s.length > 5 && !s.includes(".ssh")), "unix sockets: worktree and Claude temp only");
       }
     } else if (process.env.TEST_ROLE === "reviewer") {
@@ -178,7 +190,12 @@ for await (const line of console) {
     case "session/set_config_option": {
       const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT!);
       if (process.env.TEST_ROLE === "worker") {
-        // A worker runs under sandbox-exec: try a real write into the working folder.
+        // Probe the real sandbox (or its absence for an admin grant).
+        for (const [path, allowed] of Object.entries(JSON.parse(process.env.TEST_PROBES ?? "{}"))) {
+          let wrote = false;
+          try { writeFileSync(path, "probe"); wrote = true; } catch {}
+          assert.equal(wrote, allowed);
+        }
         const write = () => { try { writeFileSync("probe", "x"); return true; } catch { return false; } };
         if (process.env.TEST_READ_ONLY) {
           assert.deepEqual(cfg.agent.build.tools, { edit: false, write: false, patch: false });

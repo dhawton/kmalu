@@ -66,7 +66,7 @@ describe("tool sets", () => {
 
   test("worker tools", async () => {
     const { client } = await connect("worker", "w1");
-    expect(await names(client)).toEqual(["ask", "claim", "git_fetch", "greet", "inbox", "msg", "peers", "release", "report", "review_run", "ship"].sort());
+    expect(await names(client)).toEqual(["ask", "claim", "git_fetch", "greet", "inbox", "msg", "peers", "release", "report", "request_grant", "review_run", "ship"].sort());
   });
 
   test("reviewer tools: report only", async () => {

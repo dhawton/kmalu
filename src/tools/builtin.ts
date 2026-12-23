@@ -1,4 +1,5 @@
 // kmalu's own tools, one set per role (plan section 2). The orchestrator gets no shell and no edit tool.
+import { grantName, proposal } from "../grants/policy";
 import { z } from "zod";
 import { ALL, BusError, USER, renderDelivery } from "../bus";
 import type { Role } from "../backend/types";
@@ -10,7 +11,7 @@ export const ROLE_TOOLS: Record<Role, readonly string[]> = {
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
     "review_run", "workspace_read", "restart_daemon",
   ],
-  worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
+  worker: ["request_grant", "report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
 };
 
@@ -172,6 +173,22 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       async (i) => {
         const r = bus.post({ type: "report", from: agentId, to: orch, kind: i.kind, text: i.text });
         return `report ${r.message.id} sent`;
+      },
+    ),
+    define(
+      "request_grant",
+      "Propose admin, write:<absolute folder>, host:<name> or socket:<absolute folder> to the owner via the orchestrator. Only the owner can apply it.",
+      z.strictObject({ grant: text, why: z.string().trim().min(1).max(1000) }),
+      async ({ grant, why }) => {
+        if (!ctx.task) throw new BusError("no worker task");
+        let text: string;
+        try {
+          text = proposal(agentId, grantName(grant, ctx.task.readOnly, false), why, ctx.task.workspace);
+        } catch (e) {
+          throw new BusError((e as Error).message);
+        }
+        const id = bus.grantProposal(agentId, text);
+        return `Grant proposal ${id} sent. Wait for a kmalu grant notice before using the requested access.`;
       },
     ),
     define(

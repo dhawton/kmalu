@@ -394,6 +394,20 @@ export class Bus {
     return { message: m, warnings: [], delivered: [this.orchestratorId] };
   }
 
+  /** A proposal is a worker message, not an open ask that would suppress recovery on restart. */
+  grantProposal(from: string, text: string) {
+    const worker = this.agentOrThrow(from);
+    if (worker.role !== "worker") throw new BusError("only a worker can request a grant");
+    const to = this.orchestratorId;
+    if (this.countLastHour(from, to) >= this.limit) throw new LoopGuardError("too many permission requests this hour");
+    const id = newId();
+    this.log.append({ kind: "request_grant", id, from, to, text, at: new Date(this.now()).toISOString() });
+    this.markSent(from, to);
+    this.signal(worker);
+    this.notify(to, `[grant proposal ${id} from ${from}]\n${text}`);
+    return id;
+  }
+
   private postMsg(m: Message & { type: "msg" }): PostResult {
     const from = this.agentOrThrow(m.from);
     if (from.role === "orchestrator") throw new BusError("the orchestrator gives orders; use order");
@@ -552,7 +566,7 @@ export class Bus {
   private seedGuard(): void {
     const since = this.now() - HOUR_MS;
     for (const e of this.log.read()) {
-      if ((e.kind === "msg" || e.kind === "peer") && e.to !== ALL && Date.parse(e.at) >= since) {
+      if ((e.kind === "msg" || e.kind === "peer" || e.kind === "request_grant") && e.to !== ALL && Date.parse(e.at) >= since) {
         this.markSent(e.from, e.to, Date.parse(e.at));
       }
     }
