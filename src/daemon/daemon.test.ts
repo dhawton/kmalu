@@ -12,6 +12,7 @@ import { CLI_PATH, Daemon, DaemonLockedError, type DaemonOptions } from "./daemo
 import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
+import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
@@ -83,6 +84,49 @@ const toldOrch = (d: Daemon, fakes: FakeAgents) => [...fakes.inputs(ORCH), ...(d
 const askId = (input: string) => /\[ask (m-[0-9a-f]+)/.exec(input)?.[1];
 
 describe("daemon", () => {
+  test("loads role prompts from prompts_dir and falls back for each missing file", () => {
+    const config = workspace({ prompts_dir: "custom/roles" });
+    const d = new Daemon({ config });
+    const custom = join(config.dir, "custom", "roles");
+    const defaults = join(config.dir, "prompts");
+    mkdirSync(defaults);
+    writeFileSync(join(defaults, "worker.md"), "Default directory worker for {owner}");
+    const defaultConfig = makeConfig({ owner_name: d.owner, providers: ["openai"] }, config.dir);
+    expect(new Daemon({ config: defaultConfig }).systemPrompt("worker")).toBe("Default directory worker for Alex");
+    expect(d.systemPrompt("worker")).toBe(fill(WORKER_PROMPT, d.owner));
+    expect(d.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, d.owner));
+
+    mkdirSync(custom, { recursive: true });
+    writeFileSync(join(custom, "worker.md"), "Custom worker for {owner}");
+    expect(d.systemPrompt("worker")).toBe("Custom worker for Alex");
+    expect(d.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, d.owner));
+
+    writeFileSync(join(custom, "reviewer.md"), "Custom reviewer for {owner}");
+    expect(d.systemPrompt("reviewer")).toBe("Custom reviewer for Alex");
+    expect(d.systemPrompt("orchestrator")).toBe("You are the orchestrator for Alex.\n");
+  });
+
+  test("uses internal prompt symlinks and falls back for links or paths outside the workspace", () => {
+    const config = workspace({ prompts_dir: "linked" });
+    const d = new Daemon({ config });
+    const inside = join(config.dir, "inside");
+    const outside = mkdtempSync(join(tmpdir(), "kd-prompts-"));
+    mkdirSync(inside);
+    writeFileSync(join(inside, "template.md"), "Internal prompt");
+    writeFileSync(join(outside, "reviewer.md"), "External prompt");
+    symlinkSync("inside", join(config.dir, "linked"));
+    symlinkSync("template.md", join(inside, "worker.md"));
+    symlinkSync(join(outside, "reviewer.md"), join(inside, "reviewer.md"));
+    symlinkSync(outside, join(config.dir, "external"));
+
+    expect(d.systemPrompt("worker")).toBe("Internal prompt");
+    expect(d.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, d.owner));
+    for (const prompts_dir of ["external", outside, "inside/../external"]) {
+      const invalid = new Daemon({ config: makeConfig({ providers: ["openai"], prompts_dir }, config.dir) });
+      expect(invalid.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, invalid.owner));
+    }
+  });
+
   test("task_start attaches named workspace files and refuses unsafe ones; workspace_read lists and reads", async () => {
     const config = workspace();
     writeFileSync(join(config.dir, "spec.md"), "the spec text\n");

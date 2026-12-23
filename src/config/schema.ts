@@ -85,6 +85,7 @@ const ToolSchema = z.strictObject({
 export const WorkspaceSchema = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and dashes"),
   prompt: z.string().min(1),
+  prompts_dir: z.string().min(1).default("prompts"),
   /** How tool text names the person kmalu works for. */
   owner_name: z.string().min(1).default("the user"),
   providers: z.array(z.enum(PROVIDERS)).min(1),

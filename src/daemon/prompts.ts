@@ -1,5 +1,5 @@
-// Default system prompts for workers and reviewers. A workspace can replace them with `prompts/worker.md` and
-// `prompts/reviewer.md`. `{owner}` becomes `owner_name` from kmalu.toml.
+// A workspace can override these prompts with worker.md and reviewer.md in prompts_dir (default "prompts").
+// `{owner}` becomes `owner_name` from kmalu.toml.
 
 export const WORKER_PROMPT = `You are a worker agent run by kmalu. An orchestrator agent gave you one task. You do not talk to {owner}
 directly; you talk to the orchestrator with kmalu's tools.
