@@ -7,35 +7,47 @@ import { join, resolve } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "kmalu-smoke-"));
 let bin = Bun.argv[2] ? resolve(Bun.argv[2]) : undefined;
-if (!bin) {
-  bin = join(root, "kmalu");
-  if (!Bun.spawnSync(["bun", "scripts/generate-version.ts"], { stdout: "inherit", stderr: "inherit" }).success) throw new Error("generate-version failed");
-  const build = Bun.spawnSync(["bun", "build", "--compile", "src/cli.ts", "--outfile", bin], { stdout: "inherit", stderr: "inherit" });
-  if (!build.success) throw new Error("build failed");
-}
 const ws = join(root, "ws");
 mkdirSync(join(ws, "repo"), { recursive: true });
 writeFileSync(join(ws, "AGENTS.md"), "Smoke test.\n");
 writeFileSync(join(ws, "kmalu.toml"), `name = "smoke"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n\n[projects.demo]\nfolder = "${join(ws, "repo")}"\nworktrees = "${join(ws, "wt")}/{id}"\n`);
 
-function run(...args: string[]) {
-  const r = Bun.spawnSync([bin!, ...args], { cwd: ws, stdout: "pipe", stderr: "pipe" });
+function build(bin: string) {
+  if (!Bun.spawnSync(["bun", "build", "--compile", "src/cli.ts", "--outfile", bin], { stdout: "inherit", stderr: "inherit" }).success) throw new Error("build failed");
+}
+
+function run(bin: string, ...args: string[]) {
+  const r = Bun.spawnSync([bin, ...args], { cwd: ws, stdout: "pipe", stderr: "pipe" });
   const out = r.stdout.toString() + r.stderr.toString();
   if (!r.success) throw new Error(`kmalu ${args.join(" ")} failed:\n${out}`);
   return out;
 }
 
 try {
-  console.log(run("--version").trim());
-  run("check", ws);
+  if (!bin) {
+    // Test the fallback when starting from a clean checkout without generated metadata.
+    if (!(await Bun.file("src/version.generated.ts").exists())) {
+      const devBin = join(root, "kmalu-dev");
+      build(devBin);
+      for (const arg of ["--version", "version"]) {
+        const version = run(devBin, arg).trim();
+        if (version !== "kmalu dev (build local, unknown)") throw new Error(`unexpected development version: ${version}`);
+      }
+    }
+    bin = join(root, "kmalu");
+    if (!Bun.spawnSync(["bun", "scripts/generate-version.ts"], { stdout: "inherit", stderr: "inherit" }).success) throw new Error("generate-version failed");
+    build(bin);
+  }
+  console.log(run(bin, "--version").trim());
+  run(bin, "check", ws);
   const daemon = Bun.spawn([bin, "daemon", ws], { cwd: ws, stdout: "pipe", stderr: "pipe" });
   let status = "";
   for (let i = 0; i < 40; i++) {
     await Bun.sleep(250);
-    try { status = run("status", ws, "--json"); if (status.includes('"agents"') && !status.includes("not running")) break; } catch { /* not up yet */ }
+    try { status = run(bin, "status", ws, "--json"); if (status.includes('"agents"') && !status.includes("not running")) break; } catch { /* not up yet */ }
   }
   if (!status.includes('"agents"')) throw new Error("daemon did not answer status");
-  run("stop", ws);
+  run(bin, "stop", ws);
   const code = await Promise.race([daemon.exited, Bun.sleep(10000).then(() => "timeout")]);
   if (code === "timeout") { daemon.kill(); throw new Error("daemon did not stop"); }
   console.log("smoke: ok");
