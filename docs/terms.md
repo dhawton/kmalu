@@ -7,7 +7,7 @@ This is not legal advice. None of the pages names "a personal program on my own 
 
 | Route | May a personal program drive it with the user's own login? |
 |---|---|
-| Codex CLI / ChatGPT plan | **Unsure.** No page allows or bans it. Consumer terms ban "programmatically extracting data or Output". The Codex auth pages were not read. |
+| Codex CLI / ChatGPT plan | **Unsure, leans toward API key.** No page allows or bans a personal program on a ChatGPT login. Consumer terms ban "programmatically extracting data or Output"; the Codex docs point automation to API keys. |
 | Claude Code / Claude subscription | **Unsure, leans no for building on it.** Docs say API keys for developers building on the Agent SDK; a user signing in to the unmodified Claude Code binary is allowed. Consumer Terms ban scripts except with an API key. |
 | OpenCode Go | **Unsure.** "Designed for OpenCode and other coding agents"; no page names `opencode acp`. Own use only; no key sharing. |
 | OpenRouter API | **Yes in practice.** No rule against programmatic API use found. |
@@ -18,7 +18,13 @@ This is not legal advice. None of the pages names "a personal program on my own 
 - Services Agreement "does not apply to OpenAI services used by consumers or individuals unless specified above" (it covers API and business plans). https://openai.com/policies/services-agreement/
 - Usage Policies (effective Dec 17, 2026): intermediaries that "enable third parties to directly access OpenAI models" need prior review. https://openai.com/policies/usage-policies/
 - app-server README says other clients may enable experimental APIs. https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md
-- Not read: Codex auth and non-interactive pages (moved to learn.chatgpt.com/docs/auth and /docs/non-interactive-mode). **Read these next.**
+- Codex docs, read 2026-12-23 (developers.openai.com redirects to learn.chatgpt.com). Most points below come from a model summary of the page, not verbatim text, so re-read before relying on them:
+  - Auth page: "Use API key authentication for programmatic Codex CLI workflows, such as CI/CD jobs." Access tokens are for "trusted scripts, schedulers, and private CI runners". Login is cached in plaintext in `auth.json` or the OS credential store; the page says to treat it like a password and not share it. https://learn.chatgpt.com/docs/auth
+  - Non-interactive page: ChatGPT login for `codex exec`: "Use this path only if you specifically need to run as your Codex account." Also: "Do not use this workflow for public or open-source repositories." https://learn.chatgpt.com/docs/non-interactive-mode
+  - Pricing page: Codex access tokens for trusted automation are listed as not on Plus or Pro; `codex exec` is listed as available on Plus. These conflict: unsure. https://learn.chatgpt.com/docs/pricing
+  - app-server page: described as the interface for rich clients; terms for building on it are not stated. Enterprise use needs the client on a "known clients list". About 40k of 169k characters were read. https://learn.chatgpt.com/docs/app-server
+  - Reselling or sharing a login: not stated on these pages (the consumer terms above forbid sharing credentials).
+  - Reading: a personal harness on a ChatGPT login is not clearly permitted; the documented route for automation is an API key. Confirm with OpenAI before relying on it.
 
 ## Anthropic: Claude Code, `claude -p`, Agent SDK
 
@@ -44,7 +50,7 @@ This is not legal advice. None of the pages names "a personal program on my own 
 - Training: "paid endpoints that train on request data are blocked" by default. Only Beam Contributor (free) trains.
 - Retention per model (Go docs table): DeepSeek V4 Pro "0 days*"; DeepSeek V4.1 Flash "0 days*"; GLM-5.3-Flash "0 days"; **Grok 4.7 "30 days"**. DeepSeek footnote: "ZDR agreement is renewed monthly. The current agreement is valid through December 31, 2026." https://opencode.ai/docs/go/
 - Regions: default Europe and United States; DeepSeek models need "Global" selected; LongCat is "Hosted in China". In our test DeepSeek V4 Pro was refused until "Allow models hosted in China" is on (account setting).
-- Hosts: the Go docs do not name host companies. Zen docs say "All our models are hosted in the US and EU" (unsure it applies to Go). Whether DeepSeek is served from China: unsure.
+- Hosts (second look, 2026-12-23): no page names the company or country that serves DeepSeek V4 Pro, DeepSeek V4.1 Flash or GLM-5.3-Flash. The only Go model with a stated country is LongCat 2.5, "Hosted in China". The privacy policy names only "Anomaly Innovations, Inc." and "Hosting, technology and communication providers". models.dev lists the endpoint host as opencode.ai (https://models.dev/providers); `/legal/subprocessors` returns 404. Zen docs say "All our models are hosted in the US and EU" (unsure it applies to Go). The China switch error for V4 Pro suggests it is served outside EU/US; for V4.1 Flash and GLM: unsure. Next step if it matters: ask OpenCode support.
 - No zero-retention toggle found. Not read: the console privacy page linked from the Go docs.
 - Decision input: client code should not go to Grok 4.7 (30 days). For DeepSeek and GLM, 0 days is stated but the DeepSeek agreement is monthly and the region question is open.
 
