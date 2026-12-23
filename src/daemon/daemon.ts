@@ -1,0 +1,660 @@
+// The kmalu daemon: one process per workspace. It holds the bus, the router, every agent's loop and the socket that
+// views and tool relays connect to.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ClaudeBackend } from "../backend/claude";
+import { CodexBackend } from "../backend/codex";
+import { OpencodeBackend } from "../backend/opencode";
+import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
+import { Bus, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
+import { expandPath, type Config } from "../config";
+import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SwitchRecord } from "../router";
+import { startRelay, type RelayHandle } from "../relay";
+import { ModelSummarizer } from "../session";
+import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
+import { AgentRunner, type RunnerHost } from "./agent";
+import { DaemonHost, realExec, type Exec, type TaskRec } from "./host";
+import type { Herd } from "./herdr";
+import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
+import { SOCKET_ENV, TOKEN_ENV } from "./relay";
+import { SocketServer, type Conn } from "./server";
+
+export const CLI_PATH = join(import.meta.dir, "..", "cli.ts");
+
+export interface DaemonOptions {
+  config: Config;
+  /** Makes a backend for a model. Default: the real Codex, Claude and OpenCode adapters. */
+  backend?: (spec: ModelSpec, role: Role) => Backend;
+  /** herdr panes. Null: run without panes (agents still run; `kmalu view <id>` works in any terminal). */
+  herd?: Herd | null;
+  /** Runs git and gh. */
+  exec?: Exec;
+  /** The command a backend spawns as its MCP server. Default: this bun running `kmalu tools`. */
+  toolCommand?: string[];
+  /** The command run in an agent's pane. Default: `kmalu view <agent> --dir <workspace>`. */
+  viewCommand?: (agent: string) => string[];
+  retry?: Partial<RetryPolicy>;
+  /** Health check period. 0 turns the loop off (the check at start still runs unless `healthAtStart` is false). */
+  healthIntervalMs?: number;
+  healthAtStart?: boolean;
+  toolTimeoutMs?: number;
+  /** How often failed agents are tried again when a model of theirs is usable. Default 60 s. 0: off. */
+  retryFailedMs?: number;
+  /** How long a review may run before missing reviewers count as failed. */
+  reviewTimeoutMs?: number;
+  socketPath?: string;
+}
+
+interface SavedAgent {
+  id: string;
+  role: Role;
+  cwd: string;
+  assignment: Assignment;
+  task?: TaskRec;
+  session?: { id: string; target: string };
+  escalated?: boolean;
+}
+
+interface SavedState {
+  v: 1;
+  agents: SavedAgent[];
+  queues: Record<string, Message[]>;
+  approvedPrs: string[];
+}
+
+export class DaemonLockedError extends Error {}
+
+export function kmaluDir(config: Config) {
+  return join(config.dir, ".kmalu");
+}
+
+export class Daemon {
+  readonly config: Config;
+  readonly dir: string;
+  readonly socketPath: string;
+  bus!: Bus;
+  router!: Router;
+  readonly runners = new Map<string, AgentRunner>();
+  readonly tasks = new Map<string, TaskRec>();
+  readonly guard!: OutwardGuard;
+  host!: DaemonHost;
+  readonly owner: string;
+  private tokens = new Map<string, string>();
+  private lastActivity = new Map<string, number>();
+  private summarizers = new Map<string, ModelSummarizer>();
+  /** Last health check per backend login. */
+  readonly health = new Map<string, BackendHealth>();
+  private tools = new Map<string, Map<string, ToolDef>>();
+  private calls = new Map<string, AbortController>();
+  private server?: SocketServer;
+  private lock?: { release(): void };
+  private healthTimer?: ReturnType<typeof setInterval>;
+  private retryTimer?: ReturnType<typeof setInterval>;
+  private scriptTools: ScriptToolSpec[] = [];
+  private stopping = false;
+  private relay: RelayHandle | null = null;
+  private questionIds = "";
+  private loaded = false;
+  private stoppedPromise = Promise.withResolvers<void>();
+  readonly opts: DaemonOptions;
+  /** PR approvals the user typed ("lgtm 12", or "lgtm owner/repo#12"). */
+  readonly approvedPrs = new Set<string>();
+
+  constructor(opts: DaemonOptions) {
+    this.opts = opts;
+    this.config = opts.config;
+    this.dir = kmaluDir(opts.config);
+    this.socketPath = opts.socketPath ?? join(this.dir, SOCKET_NAME);
+    this.owner = opts.config.workspace.owner_name;
+  }
+
+  /** Resolves when the daemon has stopped (by `stop()` or a `shutdown` message). */
+  get stopped() {
+    return this.stoppedPromise.promise;
+  }
+
+  // ---- start and stop ---------------------------------------------------------------------------------------------
+
+  async start(): Promise<void> {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const lock = holdLock(join(this.dir, "daemon.lock"));
+    if (!lock) throw new DaemonLockedError(`another kmalu daemon runs for ${this.config.dir}`);
+    this.lock = lock;
+    try {
+      await this.boot();
+    } catch (e) {
+      lock.release();
+      this.lock = undefined;
+      throw e;
+    }
+  }
+
+  private async boot() {
+    const log = new HashLog(join(this.dir, "messages.jsonl"));
+    this.router = new Router(this.config, { state: new FileState(statePath(this.config.dir)), log: (r) => this.logSwitch(r) });
+    this.bus = new Bus({
+      log,
+      orchestratorId: ORCH,
+      onUrgent: (id) => void this.runners.get(id)?.interrupt(),
+      onEvent: (e) => this.onBus(e),
+      onChange: () => {
+        this.save();
+        this.pushQuestions();
+      },
+    });
+    const relayConfig = this.config.workspace.relay;
+    this.relay = relayConfig ? startRelay({ bus: this.bus, config: relayConfig, profile: this.config.workspace.name, log: (line) => this.notice(line) }) : null;
+    (this as { guard: OutwardGuard }).guard = new OutwardGuard(this.bus, this.config.workspace.guards.outward_actions);
+    this.host = new DaemonHost(this, this.opts.exec ?? realExec, this.opts.herd ?? null);
+    this.scriptTools = this.loadScriptTools();
+
+    const saved = this.loadState();
+    if (!saved.agents.some((a) => a.id === ORCH)) {
+      saved.agents.unshift({ id: ORCH, role: "orchestrator", cwd: this.config.dir, assignment: { chain: "orchestrator" } });
+    }
+    for (const pr of saved.approvedPrs) this.approvedPrs.add(pr);
+    for (const a of saved.agents) {
+      if (a.role === "reviewer") continue; // a review does not survive a restart; its caller is told below
+      if (a.task) this.tasks.set(a.id, a.task);
+      this.addAgent({ id: a.id, role: a.role, cwd: a.cwd, assignment: a.assignment, session: a.session, task: a.task, escalated: a.escalated });
+    }
+    this.bus.restore();
+    for (const [id, msgs] of Object.entries(saved.queues)) if (this.bus.has(id)) this.bus.restoreQueue(id, msgs);
+    this.loaded = true;
+
+    this.server = new SocketServer(this.socketPath, { message: (c, m) => this.onClient(c, m), closed: (c) => this.onClosed(c) });
+    this.server.start();
+
+    // Agents that died in the middle of a turn are told to carry on. One that waits on an ask gets the answer instead.
+    const waiting = new Set(this.bus.openAsks().map((a) => a.from));
+    for (const r of this.runners.values()) {
+      const last = r.store.read().at(-1);
+      if (last && last.type !== "turn_end" && last.type !== "model_switch" && !waiting.has(r.id)) {
+        this.bus.notice(r.id, "kmalu restarted while your turn ran. Check where you stopped and carry on.");
+      }
+    }
+    for (const a of saved.agents.filter((x) => x.role === "reviewer")) {
+      this.bus.notice(ORCH, `kmalu restarted during a review; reviewer ${a.id} was stopped. Run review_run again if you need it.`);
+    }
+    for (const r of this.runners.values()) if (this.bus.pendingCount(r.id)) r.kick();
+    this.save();
+
+    if (this.opts.healthAtStart !== false) void this.checkHealth();
+    const every = this.opts.healthIntervalMs ?? this.config.workspace.daemon.health_minutes * 60_000;
+    if (every > 0) this.healthTimer = setInterval(() => void this.checkHealth(), every);
+    const retry = this.opts.retryFailedMs ?? 60_000;
+    if (retry > 0) this.retryTimer = setInterval(() => this.retryFailed(), retry);
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopping) return this.stopped;
+    this.stopping = true;
+    clearInterval(this.healthTimer);
+    clearInterval(this.retryTimer);
+    this.save();
+    await Promise.all([...this.runners.values()].map((r) => r.stop()));
+    this.host?.stopAll();
+    await this.relay?.stop().catch(() => {});
+    this.save();
+    this.server?.stop();
+    this.lock?.release();
+    this.stoppedPromise.resolve();
+  }
+
+  // ---- agents -----------------------------------------------------------------------------------------------------
+
+  systemPrompt(role: Role): string {
+    const file = role === "orchestrator" ? this.config.workspace.prompt : join("prompts", `${role}.md`);
+    const path = expandPath(file, this.config.dir);
+    if (existsSync(path)) return fill(readFileSync(path, "utf8"), this.owner);
+    if (role === "orchestrator") return "";
+    return fill(role === "worker" ? WORKER_PROMPT : REVIEWER_PROMPT, this.owner);
+  }
+
+  addAgent(a: { id: string; role: Role; cwd: string; assignment: Assignment; session?: SavedAgent["session"]; task?: TaskRec; escalated?: boolean; systemPrompt?: string }): AgentRunner {
+    if (this.runners.has(a.id)) throw new Error(`agent ${a.id} exists already`);
+    this.bus.register({ id: a.id, role: a.role, task: a.task?.brief.split("\n")[0]?.slice(0, 120), branch: a.task?.branch });
+    this.router.assign(a.id, a.assignment);
+    const runner = new AgentRunner(
+      { id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment, sessionsDir: join(this.dir, "sessions"), session: a.session },
+      this.runnerHost,
+    );
+    runner.escalated = !!a.escalated;
+    this.runners.set(a.id, runner);
+    this.tokens.set(crypto.randomUUID().replaceAll("-", ""), a.id);
+    const guard = this.guard;
+    const defs = buildTools({ role: a.role, agentId: a.id, bus: this.bus, host: this.host, scriptTools: this.scriptTools, guard, ownerName: this.owner });
+    this.tools.set(a.id, new Map(defs.map((t) => [t.name, t])));
+    this.save();
+    this.pushAgents();
+    return runner;
+  }
+
+  async removeAgent(id: string): Promise<void> {
+    const r = this.runners.get(id);
+    if (!r) return;
+    this.runners.delete(id);
+    await r.stop();
+    for (const [t, a] of this.tokens) if (a === id) this.tokens.delete(t);
+    this.lastActivity.delete(id);
+    this.tools.delete(id);
+    if (this.bus.has(id)) this.bus.unregister(id);
+    this.save();
+    this.pushAgents();
+  }
+
+  private get runnerHost(): RunnerHost {
+    return {
+      bus: this.bus,
+      router: this.router,
+      backend: (spec, role) => (this.opts.backend ?? defaultBackend)(spec, role),
+      mcp: (id) => this.mcpSpec(id),
+      emit: (id, e) => this.emitAgent(id, e),
+      notice: (text) => this.notice(text),
+      save: () => this.save(),
+      stuck: (r) => this.coveredEscalation(r),
+      failed: (r, why) => {
+        this.bus.setState(r.id, "failed", why);
+        this.notice(`kmalu: ${r.id} failed: ${why}`);
+        if (r.role !== "orchestrator") this.bus.notice(ORCH, `Agent ${r.id} has no model left and stopped: ${why}`);
+        this.host.agentFailed(r.id);
+      },
+      toolTimeoutMs: this.opts.toolTimeoutMs ?? this.config.workspace.daemon.tool_timeout_minutes * 60_000,
+      retry: this.opts.retry,
+      summarizer: (r) => {
+        const project = this.tasks.get(r.id)?.project ?? r.assignment.project;
+        const key = project ?? "";
+        let s = this.summarizers.get(key);
+        if (!s) {
+          s = new ModelSummarizer({ config: this.config, makeBackend: (spec) => (this.opts.backend ?? defaultBackend)(spec, "reviewer"), project, retry: this.opts.retry });
+          this.summarizers.set(key, s);
+        }
+        return s;
+      },
+    };
+  }
+
+  mcpSpec(agentId: string): McpServerSpec {
+    const token = [...this.tokens].find(([, a]) => a === agentId)?.[0];
+    if (!token) throw new Error(`no token for ${agentId}`);
+    return { name: "kmalu", command: this.opts.toolCommand ?? [process.execPath, CLI_PATH, "tools"], env: { [SOCKET_ENV]: this.socketPath, [TOKEN_ENV]: token } };
+  }
+
+  /**
+   * Covered escalation: a stuck worker on a covered model (GLM, DeepSeek Flash), with every OpenAI and Anthropic model
+   * of its chain out, moves to the covered model (Grok high) before it gives up. Once per agent. Tells the orchestrator.
+   */
+  coveredEscalation(r: AgentRunner): boolean {
+    const ce = this.config.models.covered_escalation;
+    if (!ce || r.role !== "worker" || r.escalated) return false;
+    const key = r.model?.key ?? this.lastModel(r);
+    if (!key || !ce.from.includes(key)) return false;
+    const vendors = this.router.candidates(r.assignment).filter((c) => c.spec.provider === "openai" || c.spec.provider === "anthropic");
+    if (vendors.some((c) => !this.router.blocked(c))) return false;
+    const to: Assignment = { ...r.assignment, model: ce.to };
+    const pick = this.router.pick(to);
+    if (!pick) return false;
+    r.escalated = true;
+    r.assignment = to;
+    this.router.assign(r.id, to);
+    const text = `kmalu: ${r.id} is stuck on ${this.config.models.roster[key]?.name ?? key} and the OpenAI and Anthropic models are out; moved to ${pick.name}${pick.spec.effort ? ` (${pick.spec.effort})` : ""}`;
+    this.notice(text);
+    this.bus.notice(ORCH, text);
+    this.save();
+    return true;
+  }
+
+  private lastModel(r: AgentRunner): string | undefined {
+    const sw = r.store.read().filter((e) => e.type === "model_switch").at(-1);
+    if (sw?.type === "model_switch") return sw.from ?? undefined;
+    return r.session?.target.split("@")[0];
+  }
+
+  /** The user typed into an agent's pane. */
+  userInput(agent: string, text: string) {
+    const r = this.runners.get(agent);
+    if (!r) throw new Error(`unknown agent ${agent}`);
+    if (r.role === "orchestrator") this.noteApprovals(text);
+    r.input(text, "user");
+  }
+
+  /** The user answered an open question. */
+  userReply(re: string, text: string) {
+    const answer = text.trim().toLowerCase();
+    if (this.guard.mode === "ask" && /^(1|yes|y)$/.test(answer) && this.guard.approve(re)) {
+      // fall through: the orchestrator also gets the reply
+    } else if (this.guard.mode === "ask" && /^(2|no|n)$/.test(answer)) {
+      this.guard.deny(re);
+    }
+    this.noteApprovals(text);
+    this.bus.post({ type: "user_reply", from: USER, to: ORCH, text, re });
+    this.pushQuestions();
+  }
+
+  /** "lgtm 12" or "lgtm owner/repo#12" from the user approves that PR for the `lgtm` tool. */
+  private noteApprovals(text: string) {
+    for (const m of text.matchAll(/\blgtm\s+(?:([\w.-]+\/[\w.-]+)#|#)?(\d+)\b/gi)) {
+      this.approvedPrs.add(m[1] ? `${m[1]}#${m[2]}` : m[2]!);
+    }
+    this.save();
+  }
+
+  /** Failed agents whose chain has a usable model again run their held input. */
+  retryFailed() {
+    for (const r of this.runners.values()) {
+      if (this.bus.state(r.id) !== "failed") continue;
+      try {
+        if (this.router.pick(r.assignment)) r.retry();
+      } catch {
+        // unknown project after a config change: leave it failed
+      }
+    }
+  }
+
+  // ---- health -----------------------------------------------------------------------------------------------------
+
+  /** Check each backend once (installed, logged in, quota) and tell the router. */
+  async checkHealth(): Promise<void> {
+    const groups = new Map<string, ModelSpec[]>();
+    const seen = new Set<string>();
+    for (const chain of Object.keys(this.config.models.chains) as (keyof Config["models"]["chains"])[]) {
+      for (const c of this.router.candidates({ chain })) {
+        const id = `${c.spec.key}@${c.spec.provider}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const g = `${c.spec.backend}/${c.spec.provider}/${c.spec.auth.kind}`;
+        groups.set(g, [...(groups.get(g) ?? []), c.spec]);
+      }
+    }
+    await Promise.all(
+      [...groups.values()].map(async (specs) => {
+        let h;
+        try {
+          h = await (this.opts.backend ?? defaultBackend)(specs[0]!, "worker").health();
+        } catch (e) {
+          h = { ok: false, reason: "crash" as const, detail: (e as Error).message };
+        }
+        const first = specs[0]!;
+        this.health.set(`${first.backend}/${first.provider}`, {
+          backend: first.backend,
+          provider: first.provider,
+          ok: h.ok,
+          ...(h.reason ? { reason: h.reason } : {}),
+          ...(h.detail ? { detail: h.detail } : {}),
+          ...(h.resetsAt ? { resetsAt: h.resetsAt.toISOString() } : {}),
+          checkedAt: new Date().toISOString(),
+        });
+        for (const s of specs) for (const r of this.router.setHealth(s, h)) this.notice(r.text);
+      }),
+    );
+    this.retryFailed();
+  }
+
+  // ---- bus events and notices -------------------------------------------------------------------------------------
+
+  private onBus(e: BusEvent) {
+    if (!this.loaded) return;
+    this.relay?.handleEvent(e);
+    switch (e.type) {
+      case "wake":
+        this.runners.get(e.agent)?.kick();
+        break;
+      case "state":
+        this.emitAgent(e.agent, { type: "state", state: e.state, ...(e.detail ? { detail: e.detail } : {}) });
+        this.pushAgents();
+        break;
+      case "ask":
+        if (e.message.kind !== "question") {
+          const r = this.runners.get(e.message.from);
+          if (r) this.coveredEscalation(r);
+        }
+        break;
+      case "report":
+        this.host.onReport(e.message);
+        break;
+      case "ask_user":
+        this.pushQuestions();
+        break;
+    }
+  }
+
+  /** One line for the user: to every view and into the log. */
+  notice(text: string) {
+    const at = new Date().toISOString();
+    for (const c of this.views()) c.send({ type: "notice", text, at });
+  }
+
+  private logSwitch(r: SwitchRecord) {
+    if (r.kind === "model_switch" && r.to) this.relay?.modelSwitch(r.agent, r.from, r.to);
+    this.bus?.log.append({ at: r.ts, kind: "event", from: "kmalu", to: r.agent, text: r.text, meta: { kind: r.kind, from: r.from, to: r.to, reason: r.reason } });
+  }
+
+  // ---- state ------------------------------------------------------------------------------------------------------
+
+  private get statePath() {
+    return join(this.dir, "daemon-state.json");
+  }
+
+  private loadState(): SavedState {
+    try {
+      const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as SavedState;
+      return { v: 1, agents: raw.agents ?? [], queues: raw.queues ?? {}, approvedPrs: raw.approvedPrs ?? [] };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`cannot read ${this.statePath}: ${(e as Error).message}`);
+      return { v: 1, agents: [], queues: {}, approvedPrs: [] };
+    }
+  }
+
+  /** Written after every change (small file, temp + rename). */
+  save() {
+    if (!this.loaded || !this.bus) return;
+    const state: SavedState = {
+      v: 1,
+      agents: [...this.runners.values()].map((r) => ({
+        id: r.id,
+        role: r.role,
+        cwd: r.cwd,
+        assignment: r.assignment,
+        ...(this.tasks.get(r.id) ? { task: this.tasks.get(r.id) } : {}),
+        ...(r.session ? { session: r.session } : {}),
+        ...(r.escalated ? { escalated: true } : {}),
+      })),
+      queues: this.bus.queues(),
+      approvedPrs: [...this.approvedPrs],
+    };
+    const tmp = `${this.statePath}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, this.statePath);
+  }
+
+  private loadScriptTools(): ScriptToolSpec[] {
+    return this.config.workspace.tools.map((t) => ({
+      name: t.name,
+      role: t.role,
+      command: t.command,
+      cwd: this.config.dir,
+      schema: JSON.parse(readFileSync(expandPath(t.input, this.config.dir), "utf8")),
+    }));
+  }
+
+  // ---- status -----------------------------------------------------------------------------------------------------
+
+  status(): AgentStatus[] {
+    const peers = new Map(this.bus.peers().map((p) => [p.id, p]));
+    return [...this.runners.values()].map((r) => {
+      const task = this.tasks.get(r.id);
+      const model = r.model;
+      return {
+        id: r.id,
+        role: r.role,
+        state: this.bus.state(r.id),
+        ...(peers.get(r.id)?.detail ? { detail: peers.get(r.id)!.detail } : {}),
+        ...(model ? { model } : {}),
+        ...(task ? { task: task.brief.split("\n")[0]!.slice(0, 120), project: task.project, branch: task.branch, worktree: task.worktree } : {}),
+        pending: r.pending + this.bus.pendingCount(r.id),
+        ...(this.lastActivity.has(r.id) ? { lastActivity: new Date(this.lastActivity.get(r.id)!).toISOString() } : {}),
+      };
+    });
+  }
+
+  cooldowns(): Cooldown[] {
+    return this.router
+      .activeCooldowns()
+      .map((c) => ({ model: c.model, provider: c.provider, until: c.until === undefined ? "" : new Date(c.until).toISOString(), reason: c.reason }));
+  }
+
+  questions(): OpenQuestion[] {
+    return this.bus.openQuestions().map((q) => ({ id: q.id, from: q.from, at: q.at, text: q.text, options: q.options }));
+  }
+
+  // ---- socket -----------------------------------------------------------------------------------------------------
+
+  private conns = new Set<Conn>();
+
+  private views(): Conn[] {
+    return [...this.conns].filter((c) => c.state.kind === "view" || c.state.kind === "cli");
+  }
+
+  private resolveAgent(name: string): string {
+    return (ORCHESTRATOR_ALIASES as readonly string[]).includes(name) ? ORCH : name;
+  }
+
+  private emitAgent(agent: string, event: AgentEvent) {
+    if (event.type !== "state" && event.type !== "model") this.lastActivity.set(agent, Date.now());
+    for (const c of this.views()) if ((c.state.subs as Set<string> | undefined)?.has(agent)) c.send({ type: "event", agent, event });
+  }
+
+  private pushAgents() {
+    if (!this.loaded) return;
+    const agents = this.status();
+    for (const c of this.views()) c.send({ type: "agents", agents });
+  }
+
+  /** Pushed when the open questions change (from a view, the phone or the orchestrator). */
+  private pushQuestions() {
+    if (!this.loaded) return;
+    const questions = this.questions();
+    const ids = questions.map((q) => q.id).join(",");
+    if (ids === this.questionIds) return;
+    this.questionIds = ids;
+    for (const c of this.views()) c.send({ type: "questions", questions });
+  }
+
+  private onClosed(c: Conn) {
+    this.conns.delete(c);
+    for (const id of (c.state.calls as Set<string> | undefined) ?? []) this.calls.get(id)?.abort();
+  }
+
+  private onClient(c: Conn, m: ClientMessage) {
+    if (!c.state.kind) {
+      if (m.type !== "hello") return this.refuse(c, "send hello first");
+      if (Math.floor(m.v) !== PROTOCOL_VERSION) return this.refuse(c, `protocol version ${m.v} is not supported (daemon: ${PROTOCOL_VERSION})`);
+      let agent: string | undefined;
+      if (m.client === "tools") {
+        agent = m.token ? this.tokens.get(m.token) : undefined;
+        if (!agent) return this.refuse(c, "unknown token");
+        c.state.agent = agent;
+        c.state.calls = new Set<string>();
+      }
+      c.state.kind = m.client;
+      c.state.subs = new Set<string>();
+      this.conns.add(c);
+      c.send({ type: "welcome", v: PROTOCOL_VERSION, workspace: this.config.dir, profile: this.config.workspace.name, pid: process.pid, owner: this.owner, ...(agent ? { agent } : {}) });
+      return;
+    }
+    if (c.state.kind === "tools") return this.onTools(c, m);
+    const fail = (message: string) => c.send({ type: "error", message, re: m.type });
+    switch (m.type) {
+      case "status":
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns() });
+      case "subscribe": {
+        const agent = this.resolveAgent(m.agent);
+        const r = this.runners.get(agent);
+        if (!r) return fail(`unknown agent ${m.agent}`);
+        (c.state.subs as Set<string>).add(agent);
+        c.send({ type: "history", agent, entries: r.store.read().slice(-(m.tail ?? 200)) });
+        return;
+      }
+      case "unsubscribe":
+        (c.state.subs as Set<string>).delete(this.resolveAgent(m.agent));
+        return;
+      case "input":
+        try {
+          this.userInput(this.resolveAgent(m.agent), m.text);
+        } catch (e) {
+          fail((e as Error).message);
+        }
+        return;
+      case "interrupt": {
+        const r = this.runners.get(this.resolveAgent(m.agent));
+        if (!r) return fail(`unknown agent ${m.agent}`);
+        void r.interrupt();
+        return;
+      }
+      case "user_reply":
+        try {
+          this.userReply(m.re, m.text);
+        } catch (e) {
+          fail((e as Error).message);
+        }
+        return;
+      case "shutdown":
+        c.send({ type: "ok", re: "shutdown" });
+        void this.stop();
+        return;
+      default:
+        return fail(`a ${String(c.state.kind)} client cannot send ${m.type}`);
+    }
+  }
+
+  private onTools(c: Conn, m: ClientMessage) {
+    const agent = c.state.agent as string;
+    const tools = this.tools.get(agent);
+    switch (m.type) {
+      case "tools_list":
+        return c.send({ type: "tools", id: m.id, tools: [...(tools?.values() ?? [])].map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) });
+      case "tool_call": {
+        const done = (text: string, isError?: boolean) => {
+          this.calls.delete(key);
+          (c.state.calls as Set<string>).delete(key);
+          c.send({ type: "tool_result", id: m.id, text, ...(isError ? { isError: true } : {}) });
+        };
+        const key = `${c.id}:${m.id}`;
+        const tool = tools?.get(m.name);
+        if (!tool) return done(`unknown tool ${m.name}`, true);
+        const v = tool.validate(m.arguments ?? {});
+        if (!v.ok) return done(`bad input for ${tool.name}: ${v.error}`, true);
+        const ac = new AbortController();
+        this.calls.set(key, ac);
+        (c.state.calls as Set<string>).add(key);
+        tool.run(v.value, { signal: ac.signal }).then(
+          (out) => done(out.text, out.isError),
+          (e) => done(`${tool.name} failed: ${(e as Error).message}`, true),
+        );
+        return;
+      }
+      case "tool_cancel":
+        this.calls.get(`${c.id}:${m.id}`)?.abort();
+        return;
+      default:
+        c.send({ type: "error", message: `a tools client cannot send ${m.type}`, re: m.type });
+    }
+  }
+
+  private refuse(c: Conn, message: string) {
+    c.send({ type: "error", message, re: "hello" });
+    c.close();
+  }
+}
+
+export function defaultBackend(spec: ModelSpec): Backend {
+  switch (spec.backend) {
+    case "claude":
+      return new ClaudeBackend(spec);
+    case "codex":
+      return new CodexBackend(spec);
+    case "opencode":
+      return new OpencodeBackend(spec);
+  }
+}

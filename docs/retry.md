@@ -85,4 +85,4 @@ for await (const e of runTurn(backend, input, { label: "w1 Sonnet", restart })) 
 - A fallback after 3 overloads in a row. The router's cooldown already does this after the retries run out.
 - The silence limits and retry counts are not in the config file yet. They are options of `runTurn()`
   (`RetryPolicy`). Move them to `models.toml` when the daemon needs to change them.
-- A hung tool (no result for hours) is not caught by the silence watch. The daemon should own a tool timeout.
+- A hung tool (no result for hours) is not caught by the silence watch. The daemon owns a tool timeout (`docs/daemon.md`).

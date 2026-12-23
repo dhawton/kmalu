@@ -49,6 +49,8 @@ export const ModelsSchema = z.strictObject({
   cooldown_minutes: z.number().positive(),
   openrouter_key_env: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
   opencode_go: z.record(z.string(), z.number().int().nonnegative()).default({}),
+  /** Covered escalation: a stuck worker on one of `from`, with the OpenAI and Anthropic models out, moves to `to`. */
+  covered_escalation: z.strictObject({ from: z.array(z.string()), to: chainItem }).optional(),
   roster: z.record(z.string().regex(/^[A-Za-z0-9._-]+$/), RosterEntrySchema),
   chains: z.strictObject(Object.fromEntries(CHAIN_NAMES.map((c) => [c, z.array(chainItem)])) as Record<ChainName, z.ZodArray<typeof chainItem>>),
 });
@@ -73,6 +75,8 @@ const ToolSchema = z.strictObject({
 export const WorkspaceSchema = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and dashes"),
   prompt: z.string().min(1),
+  /** How tool text names the person kmalu works for. */
+  owner_name: z.string().min(1).default("the user"),
   providers: z.array(z.enum(PROVIDERS)).min(1),
   herdr: z.strictObject({ work_tab: z.string().optional(), reviewer_tab: z.string().optional() }).optional(),
   projects: z.record(z.string().regex(/^[A-Za-z0-9_-]+$/), ProjectSchema).default({}),
@@ -89,6 +93,15 @@ export const WorkspaceSchema = z.strictObject({
   tools: z.array(ToolSchema).default([]),
   /** The phone path (relay client). Off unless `enabled = true`. */
   relay: RelayConfigSchema.optional(),
+  /** Daemon timing. All optional. */
+  daemon: z
+    .strictObject({
+      /** A backend tool call with no result for this long is stopped. kmalu's own `ask` is not counted. */
+      tool_timeout_minutes: z.number().positive().default(20),
+      /** How often each backend's health is checked. */
+      health_minutes: z.number().positive().default(60),
+    })
+    .default({ tool_timeout_minutes: 20, health_minutes: 60 }),
 });
 
 export type Workspace = z.infer<typeof WorkspaceSchema>;

@@ -1,0 +1,70 @@
+# The daemon
+
+One `kmalu daemon` runs per workspace. It holds the message bus, the router, every agent's loop and a local socket.
+
+```
+kmalu start [dir]    daemon in the background (if not running) + `kmalu view orchestrator` in this terminal
+kmalu stop [dir]     stop the daemon and all agents
+kmalu daemon [dir]   the daemon in the foreground (launchd runs this)
+kmalu status [dir]   live status from the daemon
+```
+
+## Files in `<workspace>/.kmalu/`
+
+| File | What |
+|---|---|
+| `daemon.lock` | Profile lock (flock). A second daemon for the same workspace is refused. |
+| `daemon.sock` | Unix socket, mode 0600. Protocol: `src/daemon/protocol.ts` (NDJSON, versioned). |
+| `daemon-state.json` | Agents, tasks, backend session ids, waiting messages, approved PR numbers. Mode 0600. |
+| `messages.jsonl` | The hash-chained message log. Open asks and open questions are rebuilt from it after a restart. |
+| `sessions/<agent>.jsonl` | kmalu's own transcript per agent (and its stored summary). |
+| `router-state.json` | Route and request windows. |
+| `daemon.log` | Output of a daemon started by `kmalu start`. |
+
+## Agents
+
+Each agent has one loop (`src/daemon/agent.ts`):
+
+1. At each turn edge the router picks the model (`beforeTurn`). The summarizer checks whether old turns need a
+   summary.
+2. Same model: the backend session goes on. Another model: the old backend stops, a new session starts and its first
+   input is a hand-over (system prompt, stored summary, last turns from kmalu's transcript).
+3. The turn runs through `runTurn` (same-model retry). Every event goes to the transcript and to the views.
+4. `router.toolResult` counts bad tool calls; at the limit the turn is interrupted and the model switches at the
+   next edge. Only the final error goes to `router.fail`.
+5. A backend tool call with no result after `daemon.tool_timeout_minutes` (default 20) stops the turn. kmalu's own
+   `ask` is not counted: it waits for the orchestrator on purpose.
+6. A request that finds no model left is held. The agent is marked failed and the orchestrator is told. When a model
+   of its chain is usable again (checked each minute and after each health check), the held request runs.
+
+Bus messages are delivered at turn edges. An idle agent wakes when a message arrives. An `urgent` order interrupts
+the running turn. A worker switch is also told to the orchestrator.
+
+## Tools
+
+Each backend starts `kmalu tools` as its MCP server, with `KMALU_SOCKET` and a per-agent `KMALU_TOKEN`. The relay
+has no state: it sends the tool list and each call to the daemon, which runs the tool as the token's agent. So an
+agent can only act as itself, and the tools run next to the bus.
+
+`task_start` makes a git worktree on `kmalu/<id>` (from `origin/HEAD`, else `HEAD`), a pane in the project's work
+tab with `kmalu view <id>`, and the worker. `task_close` refuses a dirty worktree without `force`, removes the
+worktree kmalu made and deletes the branch only if it is merged (`git branch -d`). `review_run` starts the models of
+the `review` chain as reviewer agents in the reviewer tab and sends one summary to the caller. A review model that
+is down is left out, and the summary says so. `lgtm` comments `/lgtm` on the PR, only after the user typed
+`lgtm <PR#>` (or `lgtm owner/repo#<PR#>`), and it goes through the outward-action guard.
+
+## Restart
+
+After a restart the daemon re-registers the saved agents, rebuilds the message index, the open asks and the open
+questions from the log, and puts the waiting messages back in their queues. A blocking ask comes back
+non-blocking: the answer is delivered to the worker as a message. Each agent resumes its backend session on the same
+model (`resumeId`); if the backend cannot resume, the new session gets a hand-over. An agent that died in the
+middle of a turn gets a "carry on" notice. A running review does not survive a restart; the orchestrator is told.
+
+## Health and covered escalation
+
+Each backend login is checked at start and every `daemon.health_minutes` (default 60); the result goes to the router
+and to `kmalu status`. A worker on a model in `models.covered_escalation.from` (default GLM-5.3 Flash and DeepSeek
+V4.1 Flash) that is stuck (asks `blocked` or `escalation`, keeps sending bad tool calls, or has no model left) while
+every OpenAI and Anthropic model of its chain is out moves once to `covered_escalation.to` (default Grok 4.7 high).
+The orchestrator is told.

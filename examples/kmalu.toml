@@ -4,6 +4,7 @@
 
 name      = "example"
 prompt    = "AGENTS.md"
+owner_name = "Alex"                # how tool text names the person kmalu works for
 # A work profile that may use only OpenAI and Anthropic: providers = ["openai", "anthropic"]
 providers = ["openai", "anthropic", "openrouter", "opencode-go"]
 

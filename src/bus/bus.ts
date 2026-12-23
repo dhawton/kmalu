@@ -43,6 +43,8 @@ export interface BusOptions {
   peerLimitPerHour?: number;
   /** Clock in ms, for tests. */
   now?: () => number;
+  /** Called after any change the daemon must save: a queue, the open asks or the open questions. */
+  onChange?: () => void;
 }
 
 export interface AgentInfo {
@@ -90,6 +92,8 @@ export class Bus {
   private agents = new Map<string, AgentRec>();
   private messages = new Map<string, Message>();
   private asks = new Map<string, AskRec>();
+  /** ask_user messages with no user_reply yet. */
+  private questions = new Map<string, Message & { type: "ask_user" }>();
   private sent = new Map<string, number[]>();
   private limit: number;
   private now: () => number;
@@ -203,6 +207,78 @@ export class Bus {
     return this.agentOrThrow(id).queue.length;
   }
 
+  /**
+   * An idle agent was woken by a message: take its queue and start a turn. Unlike `turnEdge` this sends no
+   * reminder (the agent's last turn already went through `turnEdge`). Null when nothing waits.
+   */
+  wakeTurn(id: string): { prompt: string | null } {
+    const a = this.agentOrThrow(id);
+    if (a.state === "failed") return { prompt: null };
+    const pending = this.takeQueue(a);
+    if (!pending.length) return { prompt: null };
+    a.signaled = false;
+    a.reminded = false;
+    this.setState(id, "working");
+    return { prompt: renderDelivery(pending) };
+  }
+
+  /** Waiting messages per agent, for the daemon's state file. */
+  queues(): Record<string, Message[]> {
+    return Object.fromEntries([...this.agents.values()].filter((a) => a.queue.length).map((a) => [a.id, [...a.queue]]));
+  }
+
+  /** Put saved messages back in an agent's queue (daemon restart). */
+  restoreQueue(id: string, messages: Message[]): void {
+    const a = this.agentOrThrow(id);
+    a.queue.push(...messages);
+    for (const m of messages) this.messages.set(m.id, m);
+  }
+
+  /** Asks with no answer yet. */
+  openAsks(): Ask[] {
+    return [...this.asks.values()].filter((r) => !r.answer).map((r) => r.message);
+  }
+
+  /** Questions to the user with no reply yet. */
+  openQuestions(): (Message & { type: "ask_user" })[] {
+    return [...this.questions.values()];
+  }
+
+  /**
+   * Rebuild the message index, the open asks and the open questions from the log (daemon restart). A blocking ask
+   * comes back non-blocking: the tool call that waited for it is gone, so the answer is delivered as a message.
+   */
+  restore(entries: LogEntry[] = this.log.read()): void {
+    const kinds = new Set(["order", "ask", "answer", "report", "msg", "claim", "release", "ask_user", "user_reply"]);
+    for (const e of entries) {
+      if (!e.id || !kinds.has(e.kind)) continue;
+      const m = { ...(e.meta ?? {}), id: e.id, at: e.at, type: e.kind, from: e.from, to: e.to, text: e.text, thread: e.thread ?? e.id } as Message;
+      this.messages.set(m.id, m);
+      switch (m.type) {
+        case "ask":
+          this.asks.set(m.id, { message: { ...m, nonblocking: true }, blocking: false });
+          break;
+        case "answer": {
+          const rec = this.asks.get(m.re);
+          if (rec) rec.answer = m;
+          break;
+        }
+        case "ask_user":
+          this.questions.set(m.id, m);
+          break;
+        case "user_reply":
+          this.questions.delete(m.re);
+          break;
+        case "claim":
+          if (this.agents.has(m.from)) this.claims.claim(m.from, m.paths);
+          break;
+        case "release":
+          this.claims.release(m.from, m.paths);
+          break;
+      }
+    }
+  }
+
   // ---- posting ------------------------------------------------------------------------------------------------
 
   post(draft: Draft): PostResult {
@@ -288,6 +364,7 @@ export class Bus {
     m.thread = rec.message.thread;
     this.write(m);
     rec.answer = m;
+    this.changed();
     const asker = this.agents.get(rec.message.from);
     if (rec.blocking) {
       // The asker is inside its tool call: hand the answer over directly, do not queue it a second time.
@@ -311,6 +388,8 @@ export class Bus {
       from.lastProgress = { at: m.at, text: m.text };
       return { message: m, warnings: [], delivered: [] };
     }
+    // A reviewer's findings go to the daemon (the `report` event), which sends one summary to whoever ran the review.
+    if (from.role === "reviewer") return { message: m, warnings: [], delivered: [] };
     this.enqueue(this.agentOrThrow(this.orchestratorId), m, "done");
     return { message: m, warnings: [], delivered: [this.orchestratorId] };
   }
@@ -356,6 +435,8 @@ export class Bus {
     this.mustBe(m.to, USER, "ask_user goes to user");
     if (m.options.length > 3) throw new BusError("ask_user takes at most 3 options");
     this.write(m);
+    this.questions.set(m.id, m);
+    this.changed();
     this.emit({ type: "ask_user", message: m });
     return { message: m, warnings: [], delivered: [USER] };
   }
@@ -372,13 +453,20 @@ export class Bus {
       m.thread = q.thread;
     }
     this.write(m);
+    this.questions.delete(m.re);
     this.enqueue(this.agentOrThrow(this.orchestratorId), m, "user_reply");
     return { message: m, warnings: [], delivered: [this.orchestratorId] };
   }
 
   // ---- internals ----------------------------------------------------------------------------------------------
 
-  /** A note from kmalu to an agent: logged as an event, delivered like a message. */
+  /** A note from kmalu to an agent (model switch, review result, restart). Logged, delivered like a message. */
+  notice(to: string, text: string): void {
+    this.logEvent(to, text);
+    this.notify(to, text);
+  }
+
+  /** A note from kmalu to an agent: delivered like a message. */
   private notify(to: string, text: string): void {
     const agent = this.agents.get(to);
     if (!agent) return;
@@ -401,12 +489,14 @@ export class Bus {
 
   private enqueue(a: AgentRec, m: Message, reason: string): void {
     a.queue.push(m);
+    this.changed();
     if (a.state === "idle") this.emit({ type: "wake", agent: a.id, reason });
   }
 
   private takeQueue(a: AgentRec): Message[] {
     const q = a.queue;
     a.queue = [];
+    if (q.length) this.changed();
     return q;
   }
 
@@ -439,6 +529,14 @@ export class Bus {
 
   private mustBe(actual: string, expected: string, why: string): void {
     if (actual !== expected) throw new BusError(`${why} (got "${actual}")`);
+  }
+
+  private changed(): void {
+    try {
+      this.opts.onChange?.();
+    } catch {
+      // A broken listener must not break the bus.
+    }
   }
 
   private emit(e: BusEvent): void {

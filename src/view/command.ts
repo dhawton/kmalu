@@ -19,7 +19,8 @@ export function parseViewArgs(args: string[]): { agent: string; dir: string } | 
   return { agent: rest[0]!, dir: resolve(dir) };
 }
 
-export async function viewMain(args: string[], err = console.error): Promise<number> {
+/** `banner`: text to print first; default the logo. `kmalu start` prints the logo itself and passes null. */
+export async function viewMain(args: string[], err = console.error, o: { banner?: string | null } = {}): Promise<number> {
   const p = parseViewArgs(args);
   if (!p) {
     err(`usage: ${VIEW_USAGE}`);
@@ -28,7 +29,7 @@ export async function viewMain(args: string[], err = console.error): Promise<num
   const tty = !!process.stdin.isTTY;
   const v = await startView({
     ...p,
-    banner: logoText(stdoutLogoEnv()),
+    banner: o.banner === undefined ? logoText(stdoutLogoEnv()) : o.banner,
     out: { write: (s) => void process.stdout.write(s), get columns() { return process.stdout.columns ?? 80; }, color: !process.env.NO_COLOR && !!process.stdout.isTTY },
   });
   if ("error" in v) {

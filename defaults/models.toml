@@ -24,6 +24,12 @@ openrouter_key_env = "OPENROUTER_API_KEY"
 [opencode_go]
 grok_requests_per_5h = 169
 
+# A worker on one of these models that is stuck while the OpenAI and Anthropic models are out moves to `to`
+# before it gives up. kmalu tells the orchestrator.
+[covered_escalation]
+from = ["glm-5.3-flash", "deepseek-v4.1-flash"]
+to   = "grok-4.7:high"
+
 [roster.opus]
 name = "Opus"
 backend = "claude"

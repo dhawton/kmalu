@@ -49,4 +49,6 @@ export interface ToolContext {
   host: Host;
   scriptTools?: ScriptToolSpec[];
   guard: OutwardGuard;
+  /** How tool text names the person (`owner_name` in kmalu.toml). Default "the user". */
+  ownerName?: string;
 }

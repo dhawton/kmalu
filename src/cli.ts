@@ -12,7 +12,11 @@ const USAGE = `usage:
   kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>
   kmalu status [dir] [--json]              show daemon and routing status
   kmalu service install|uninstall|status [dir] manage the per-user daemon service
-  kmalu view <agent> [--dir <workspace>]     follow one agent live and type to it (needs the daemon)`;
+  kmalu view <agent> [--dir <workspace>]     follow one agent live and type to it (needs the daemon)
+  kmalu start [dir]                          start the daemon in the background and open the orchestrator view
+  kmalu stop [dir]                           stop the daemon and all its agents
+  kmalu daemon [dir]                         run the daemon in the foreground (one per workspace)
+  kmalu tools                                MCP tool relay that backends start (needs KMALU_SOCKET, KMALU_TOKEN)`;
 
 /** Run the CLI. Returns the exit code. Output goes through `out` / `err` so tests can capture it. */
 export async function main(argv: string[], out = console.log, err = console.error): Promise<number> {
@@ -70,6 +74,22 @@ export async function main(argv: string[], out = console.log, err = console.erro
     case "service": {
       const { serviceMain } = await import("./service");
       return serviceMain(rest, out, err);
+    }
+    case "daemon": {
+      const { daemonMain } = await import("./daemon/command");
+      return daemonMain(rest, out, err);
+    }
+    case "start": {
+      const { startMain } = await import("./daemon/command");
+      return startMain(rest, out, err);
+    }
+    case "stop": {
+      const { stopMain } = await import("./daemon/command");
+      return stopMain(rest, out, err);
+    }
+    case "tools": {
+      const { relayMain } = await import("./daemon/relay");
+      return relayMain();
     }
     case "view": {
       const { viewMain } = await import("./view/command");

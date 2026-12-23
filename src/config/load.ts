@@ -86,6 +86,10 @@ function crossCheck({ workspace, models }: Config): string[] {
     const value = table === "opencode_go" ? models.opencode_go[name] : undefined;
     if (value === undefined) out.push(`models.roster.${key}.limit: "${entry.limit}" is not set`);
   }
+  if (models.covered_escalation) {
+    const c = models.covered_escalation;
+    for (const key of [...c.from, c.to.split(":")[0]!]) if (!known(key)) out.push(`models.covered_escalation: unknown model "${key}"`);
+  }
   for (const [project, p] of Object.entries(workspace.projects)) {
     p.deny_models.forEach((key, i) => {
       if (!known(key)) out.push(`projects.${project}.deny_models.${i}: unknown model "${key}"`);

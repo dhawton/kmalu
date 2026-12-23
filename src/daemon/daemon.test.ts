@@ -1,0 +1,463 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ORCH } from "../bus";
+import type { Config } from "../config";
+import { makeConfig } from "../testing/config";
+import { CLI_PATH, Daemon, DaemonLockedError, type DaemonOptions } from "./daemon";
+import { FakeAgents, until, type Brain } from "./fake-agents";
+import { FakeHerd } from "./herdr";
+import { realExec, type Exec } from "./host";
+import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
+import { SOCKET_ENV, TOKEN_ENV } from "./relay";
+import { connect } from "./server";
+
+const running: Daemon[] = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((d) => d.stop()));
+});
+
+function git(cwd: string, ...args: string[]) {
+  const r = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } });
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.toString().trim();
+}
+
+/** A workspace with one project ("app", a git repo) and all providers. */
+function workspace(extra: Record<string, unknown> = {}): Config {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kd-")));
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "README.md"), "hi\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "init");
+  writeFileSync(join(dir, "AGENTS.md"), "You are the orchestrator for {owner}.\n");
+  return makeConfig(
+    {
+      owner_name: "Alex",
+      providers: ["openai", "anthropic", "openrouter", "opencode-go"],
+      projects: { app: { folder: repo, worktrees: join(dir, "wt", "{id}") } },
+      open_weights: { route: "opencode-go" },
+      ...extra,
+    },
+    dir,
+  );
+}
+
+/** gh is faked; git is real. */
+const ghCalls: string[][] = [];
+const exec: Exec = async (cmd, cwd) => {
+  if (cmd[0] === "gh") {
+    ghCalls.push(cmd);
+    return { code: 0, out: `gh said: ${cmd.slice(1).join(" ")}`, err: "" };
+  }
+  return realExec(cmd, cwd);
+};
+
+async function start(config: Config, fakes: FakeAgents, herd = new FakeHerd(), more: Partial<DaemonOptions> = {}) {
+  const d = new Daemon({
+    config,
+    backend: fakes.factory,
+    herd,
+    exec,
+    healthAtStart: false,
+    healthIntervalMs: 0,
+    retryFailedMs: 0,
+    retry: { tries: {}, silenceMs: 0 },
+    viewCommand: (a) => ["kmalu", "view", a],
+    ...more,
+  });
+  await d.start();
+  running.push(d);
+  return { d, herd };
+}
+
+/** What the orchestrator was told: its turn inputs plus what still waits in its queue. */
+const toldOrch = (d: Daemon, fakes: FakeAgents) => [...fakes.inputs(ORCH), ...(d.bus.queues()[ORCH] ?? []).map((m) => m.text)].join("\n");
+
+const askId = (input: string) => /\[ask (m-[0-9a-f]+)/.exec(input)?.[1];
+
+describe("daemon", () => {
+  test("orchestrator starts a worker, the worker asks, the orchestrator answers, the worker reports done", async () => {
+    const config = workspace();
+    const orch: Brain = async (t) => {
+      if (t.input.includes("please start")) {
+        const r = await t.call("task_start", { project: "app", brief: "Add a greeting.", id: "app-1" });
+        t.say(r.text);
+      } else if (askId(t.input)) {
+        await t.call("answer", { ask_id: askId(t.input)!, text: "Use port 8080." });
+      } else if (t.input.includes("(done) from app-1")) {
+        t.say("noted");
+      }
+    };
+    const worker: Brain = async (t) => {
+      if (t.n !== 1) return;
+      const a = await t.call("ask", { kind: "question", text: "Which port?" });
+      await t.call("report", { kind: "done", text: `done with ${a.text.includes("8080") ? "8080" : "?"}` });
+    };
+    const fakes = new FakeAgents({ [ORCH]: orch, "*worker": worker });
+    const { d, herd } = await start(config, fakes);
+
+    d.userInput(ORCH, "please start a task");
+    await until(() => fakes.inputs(ORCH).some((i) => i.includes("(done) from app-1")), "done report at the orchestrator");
+    await d.runners.get(ORCH)!.whenIdle();
+
+    // The worker: own worktree on kmalu/app-1, a pane running `kmalu view app-1`, the brief as its first input.
+    const task = d.tasks.get("app-1")!;
+    expect(task.branch).toBe("kmalu/app-1");
+    expect(existsSync(task.worktree)).toBe(true);
+    expect(git(task.worktree, "branch", "--show-current")).toBe("kmalu/app-1");
+    expect(herd.opened).toEqual([{ pane: "p1", tab: "app Work", cwd: task.worktree, command: ["kmalu", "view", "app-1"] }]);
+    expect(fakes.inputs("app-1")[0]).toContain("Add a greeting.");
+    // The worker started on Sonnet (first of the build chain) with kmalu's tool relay as its MCP server.
+    const w = fakes.last("app-1")!;
+    expect(w.spec.key).toBe("sonnet");
+    expect(w.starts[0]!.mcpServers[0]!.env![SOCKET_ENV]).toBe(d.socketPath);
+    expect(w.starts[0]!.cwd).toBe(task.worktree);
+    // The answer reached the worker inside its ask call.
+    expect(d.runners.get("app-1")!.store.read().some((e) => e.type === "tool_result" && e.output.includes("8080"))).toBe(true);
+    // The orchestrator's system prompt is the workspace prompt with the owner's name.
+    expect(fakes.last(ORCH)!.starts[0]!.systemPrompt).toContain("orchestrator for Alex");
+    // Every message is in the hash-chained log, and it verifies.
+    const kinds = d.bus.log.read().map((e) => e.kind);
+    for (const k of ["ask", "answer", "report"]) expect(kinds).toContain(k);
+    expect(d.bus.log.verify().ok).toBe(true);
+    expect(d.bus.openAsks()).toEqual([]);
+  });
+
+  test("a model switch mid-task hands over to the next model and tells the orchestrator", async () => {
+    const config = workspace();
+    let sonnetTurns = 0;
+    const worker: Brain = async (t) => {
+      if (t.spec.key === "sonnet") {
+        sonnetTurns++;
+        if (sonnetTurns === 1) {
+          await t.call("report", { kind: "progress", text: "step 1 done" });
+          return;
+        }
+        t.say("half way");
+        t.fail("quota");
+      }
+      await t.call("report", { kind: "done", text: `finished on ${t.spec.key}` });
+    };
+    const fakes = new FakeAgents({ "*worker": worker });
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "Refactor the parser.", id: "app-2" });
+    await until(() => fakes.inputs("app-2").length >= 1);
+    await d.runners.get("app-2")!.whenIdle();
+    d.userInput("app-2", "now do step 2");
+    await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "finished on sol"), "report from Sol");
+
+    const sol = fakes.last("app-2")!;
+    expect(sol.spec.key).toBe("sol");
+    // A new session (no resume) whose first input carries the hand-over: earlier turns from kmalu's own transcript.
+    expect(sol.starts[0]!.resumeId).toBeUndefined();
+    expect(sol.inputs[0]).toContain("[kmalu: this session continues earlier work on another model");
+    expect(sol.inputs[0]).toContain("Refactor the parser.");
+    expect(sol.inputs[0]).toContain("half way");
+    const store = d.runners.get("app-2")!.store.read();
+    expect(store.some((e) => e.type === "model_switch" && e.text.includes("now Sol"))).toBe(true);
+    // The orchestrator was told.
+    await until(() => toldOrch(d, fakes).includes("now Sol"), "orchestrator told about the switch");
+  });
+
+  test("a daemon restart restores an open ask, and the answer reaches the worker as a message", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        if (t.input.includes("answer it")) {
+          const open = /ask (m-[0-9a-f]+)/.exec(t.input)?.[1];
+          await t.call("answer", { ask_id: open!, text: "Yes, go ahead." });
+        }
+      },
+      "*worker": async (t) => {
+        if (t.n === 1 && t.input.includes("[kmalu task")) {
+          await t.call("ask", { kind: "question", text: "May I delete the old API?" });
+          return;
+        }
+        if (t.input.includes("[answer to your ask")) await t.call("report", { kind: "done", text: "deleted" });
+      },
+    });
+    const first = await start(config, fakes);
+    await first.d.host.taskStart({ project: "app", brief: "Clean up.", id: "app-3" });
+    await until(() => first.d.bus.state("app-3") === "waiting_ask", "worker waiting on its ask");
+    const ask = first.d.bus.openAsks()[0]!;
+    expect(ask.text).toBe("May I delete the old API?");
+    await first.d.stop();
+    running.splice(running.indexOf(first.d), 1);
+
+    // A new daemon on the same workspace.
+    const second = await start(config, fakes);
+    expect(second.d.bus.openAsks().map((a) => a.id)).toEqual([ask.id]);
+    expect(second.d.runners.has("app-3")).toBe(true);
+    expect(second.d.tasks.get("app-3")?.branch).toBe("kmalu/app-3");
+    second.d.userInput(ORCH, `answer it: ask ${ask.id}`);
+    await until(() => second.d.bus.log.read().some((e) => e.kind === "report" && e.text === "deleted"), "worker done after restart");
+    // The worker resumed its saved backend session (same model).
+    const resumed = fakes.last("app-3")!;
+    expect(resumed.starts[0]!.resumeId).toBeTruthy();
+    expect(second.d.bus.log.verify().ok).toBe(true);
+  });
+
+  test("after a restart a backend that cannot resume gets a hand-over", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: `turn ${t.n}` })) });
+    const first = await start(config, fakes);
+    await first.d.host.taskStart({ project: "app", brief: "Write docs.", id: "app-4" });
+    await until(() => fakes.inputs("app-4").length === 1);
+    await first.d.runners.get("app-4")!.whenIdle();
+    await first.d.stop();
+    running.splice(0);
+    fakes.noResume.add("app-4");
+    const second = await start(config, fakes);
+    second.d.userInput("app-4", "continue");
+    await until(() => fakes.records.filter((r) => r.agent === "app-4").length === 2 && fakes.last("app-4")!.inputs.length === 1);
+    const rec = fakes.last("app-4")!;
+    expect(rec.starts[0]!.resumeId).toBeUndefined();
+    expect(rec.inputs[0]).toContain("Write docs.");
+    expect(rec.inputs[0]).toContain("continue");
+  });
+
+  test("a second daemon on the same workspace is refused", async () => {
+    const config = workspace();
+    await start(config, new FakeAgents({}));
+    const again = new Daemon({ config, backend: new FakeAgents({}).factory, herd: null, healthAtStart: false, healthIntervalMs: 0 });
+    expect(again.start()).rejects.toBeInstanceOf(DaemonLockedError);
+  });
+
+  test("socket: mode 0600, a view follows an agent and types to it; a bad token is refused", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({ [ORCH]: async (t) => t.say(`you said: ${t.input}`) });
+    const { d } = await start(config, fakes);
+    expect(statSync(d.socketPath).mode & 0o777).toBe(0o600);
+
+    const view = await connect(d.socketPath);
+    const got: DaemonMessage[] = [];
+    view.on((m) => got.push(m));
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    const welcome = await view.wait((m) => m.type === "welcome");
+    expect(welcome).toMatchObject({ type: "welcome", owner: "Alex", profile: "test" });
+    view.send({ type: "subscribe", agent: "orchestrator" });
+    await view.wait((m) => m.type === "history");
+    view.send({ type: "input", agent: "orchestrator", text: "hello" });
+    await view.wait((m) => m.type === "event" && m.event.type === "turn_end");
+    const events = got.filter((m) => m.type === "event").map((m) => (m.type === "event" ? m.event.type : ""));
+    expect(events).toContain("turn_start");
+    expect(got.some((m) => m.type === "event" && m.event.type === "text" && m.event.text === "you said: hello")).toBe(true);
+    view.send({ type: "status" });
+    const st = await view.wait((m) => m.type === "status");
+    if (st.type !== "status") throw new Error();
+    expect(st.agents.find((a) => a.id === ORCH)).toMatchObject({ role: "orchestrator", model: { key: "sol" } });
+    expect(st.agents.find((a) => a.id === ORCH)?.lastActivity).toBeTruthy();
+    expect(Array.isArray(st.cooldowns)).toBe(true);
+    // A view may not call tools.
+    view.send({ type: "tool_call", id: "x", name: "order", arguments: {} });
+    expect(await view.wait((m) => m.type === "error")).toMatchObject({ re: "tool_call" });
+    view.close();
+
+    const bad = await connect(d.socketPath);
+    bad.send({ type: "hello", v: PROTOCOL_VERSION, client: "tools", token: "nope" });
+    expect(await bad.wait((m) => m.type === "error")).toMatchObject({ message: "unknown token" });
+    await bad.closed;
+  });
+
+  test("the user answers an ask_user from a view; the reply goes to the orchestrator; lgtm needs the user's words", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        if (t.input.includes("ask me")) await t.call("ask_user", { question: "Ship it?", options: ["yes", "no"] });
+        if (t.input.includes("approve 7")) t.say((await t.call("lgtm", { pr: 7 })).text);
+      },
+    });
+    const { d } = await start(config, fakes);
+    d.userInput(ORCH, "ask me");
+    await until(() => d.questions().length === 1);
+    const q = d.questions()[0]!;
+    expect(q).toMatchObject({ text: "Ship it?", options: ["yes", "no"] });
+    await d.runners.get(ORCH)!.whenIdle();
+    d.userReply(q.id, "yes");
+    await until(() => fakes.inputs(ORCH).some((i) => i.includes("reply") && i.includes("yes")));
+    expect(d.questions()).toEqual([]);
+
+    d.userInput(ORCH, "approve 7");
+    await until(() => fakes.inputs(ORCH).length >= 3);
+    await d.runners.get(ORCH)!.whenIdle();
+    expect(ghCalls.some((c) => c.includes("/lgtm"))).toBe(false);
+    d.userInput(ORCH, "lgtm 7, approve 7");
+    await until(() => ghCalls.some((c) => c.join(" ") === "gh pr comment 7 --body /lgtm"), "lgtm comment");
+  });
+
+  test("review_run: the review models run as reviewers in the reviewer tab; one summary goes back to the worker", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        if (t.n === 1) {
+          await t.call("review_run", { notes: "check the parser" });
+          await t.call("report", { kind: "progress", text: "waiting for review" });
+        } else if (t.input.includes("[review ")) await t.call("report", { kind: "done", text: "review back" });
+      },
+      "*reviewer": async (t) => {
+        const verdict = t.spec.key === "haiku" ? "changes" : "approve";
+        const findings = verdict === "changes" ? [{ severity: "major", file: "src/a.ts", line: 3, title: "off by one" }] : [];
+        await t.call("report", { kind: "done", text: JSON.stringify({ verdict, summary: `${t.spec.key} view`, findings }) });
+      },
+    });
+    const { d, herd } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "Fix the parser.", id: "app-5" });
+    await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "review back"), "worker got the review", 8000);
+    const notes = fakes.inputs("app-5").find((i) => i.includes("[review "))!;
+    expect(notes).toContain("3/4 approved");
+    expect(notes).toContain("off by one");
+    expect(notes).toContain("Haiku: CHANGES REQUESTED");
+    const reviewers = fakes.records.filter((r) => r.agent.startsWith("rv-app-5"));
+    expect(reviewers.map((r) => r.spec.key).sort()).toEqual(["astra", "haiku", "opus", "sonnet"]);
+    expect(reviewers.every((r) => r.starts[0]!.role === "reviewer" && r.inputs[0]!.includes("check the parser"))).toBe(true);
+    // Reviewer panes were opened in the reviewer tab and closed; reviewer agents are gone.
+    expect(herd.opened.filter((p) => p.tab === "app Reviewer")).toHaveLength(4);
+    expect(herd.open.filter((p) => p.tab === "app Reviewer")).toHaveLength(0);
+    expect([...d.runners.keys()].some((k) => k.startsWith("rv-"))).toBe(false);
+  });
+
+  test("task_close removes only what kmalu made", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "hi" })) });
+    const { d, herd } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-6" });
+    const task = d.tasks.get("app-6")!;
+    await d.runners.get("app-6")!.whenIdle();
+    writeFileSync(join(task.worktree, "new.txt"), "work\n");
+    expect(await d.host.taskClose({ id: "app-6" })).toContain("uncommitted changes");
+    git(task.worktree, "add", ".");
+    git(task.worktree, "commit", "-q", "-m", "work");
+    const out = await d.host.taskClose({ id: "app-6" });
+    expect(out).toContain("removed worktree");
+    expect(out).toContain("branch kmalu/app-6 kept (not merged)");
+    expect(existsSync(task.worktree)).toBe(false);
+    expect(git(task.repo, "branch", "--list", "kmalu/app-6")).toContain("kmalu/app-6");
+    expect(herd.closed).toEqual([task.pane!]);
+    expect(d.runners.has("app-6")).toBe(false);
+  });
+
+  test("an urgent order stops the worker's turn and is delivered at once", async () => {
+    const config = workspace();
+    let release = () => {};
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        if (t.input.includes("stop it")) await t.call("order", { to: "app-7", text: "Stop and report.", urgent: true });
+      },
+      "*worker": async (t) => {
+        if (t.n === 1) {
+          await new Promise<void>((r) => {
+            release = r;
+            t.signal.addEventListener("abort", () => r());
+          });
+          return;
+        }
+        if (t.input.includes("URGENT")) await t.call("report", { kind: "done", text: "stopped" });
+      },
+    });
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "Long job.", id: "app-7" });
+    await until(() => fakes.inputs("app-7").length === 1);
+    d.userInput(ORCH, "stop it");
+    await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "stopped"), "urgent order handled");
+    release();
+    expect(d.runners.get("app-7")!.store.read().some((e) => e.type === "turn_end" && e.stopReason === "interrupted")).toBe(true);
+  });
+
+  test("covered escalation: a stuck worker on GLM with OpenAI and Anthropic out moves to Grok high", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        if (t.spec.key === "glm-5.3-flash") await t.call("ask", { kind: "blocked", text: "I am stuck", nonblocking: true });
+        else await t.call("report", { kind: "done", text: `on ${t.spec.key}:${t.spec.effort}` });
+      },
+    });
+    const { d } = await start(config, fakes);
+    for (const key of ["sonnet", "sol"]) d.router.markFailed({ key, provider: key === "sol" ? "openai" : "anthropic" }, { reason: "quota" });
+    await d.host.taskStart({ project: "app", brief: "Docs.", id: "app-8", type: "docs" });
+    await until(() => d.bus.log.read().some((e) => e.kind === "event" && e.text.includes("moved to Grok 4.7")), "escalation notice");
+    d.userInput("app-8", "try again");
+    await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "on grok-4.7:high"), "worker on Grok high");
+    expect(toldOrch(d, fakes)).toContain("moved to Grok 4.7");
+  });
+
+  test("a worker that runs out of models fails, the orchestrator is told, and it carries on when a model is back", async () => {
+    const config = workspace({ providers: ["openai", "anthropic"] });
+    let haiku = 0;
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        if (++haiku === 1) t.fail("quota");
+        await t.call("report", { kind: "done", text: "made it" });
+      },
+    });
+    const { d } = await start(config, fakes);
+    await d.host.taskStart({ project: "app", brief: "the job", id: "app-9", model: "haiku" });
+    await until(() => d.bus.state("app-9") === "failed", "worker failed");
+    await until(() => toldOrch(d, fakes).includes("app-9 has no model left"), "orchestrator told");
+    // The cooldown ends: the held brief runs again.
+    d.router.setHealth({ key: "haiku", provider: "anthropic" }, { ok: true });
+    (d.router as unknown as { cooldowns: Map<string, unknown> }).cooldowns.clear();
+    d.retryFailed();
+    await until(() => d.bus.log.read().some((e) => e.kind === "report" && e.text === "made it"), "worker carried on");
+    expect(fakes.last("app-9")!.inputs.at(-1)).toContain("Carry on with it");
+  });
+});
+
+describe("kmalu status against a live daemon", () => {
+  test("shows the daemon's agents, backends and cooldowns", async () => {
+    const config = workspace();
+    const app = config.workspace.projects.app!;
+    writeFileSync(join(config.dir, "kmalu.toml"), [
+      'name = "test"', 'prompt = "AGENTS.md"', 'providers = ["openai", "anthropic", "openrouter", "opencode-go"]',
+      "[projects.app]", `folder = "${app.folder}"`, `worktrees = "${app.worktrees}"`, "[open_weights]", 'route = "opencode-go"', "",
+    ].join("\n"));
+    const { d } = await start(config, new FakeAgents({ [ORCH]: async (t) => t.say("ok") }));
+    await d.checkHealth();
+    d.router.markFailed({ key: "opus", provider: "anthropic" }, { reason: "quota" });
+    d.userInput(ORCH, "hi");
+    await until(() => fakes0(d));
+    const { main } = await import("../cli");
+    const out: string[] = [];
+    const errs: string[] = [];
+    const code = await main(["status", config.dir, "--json"], (s) => out.push(s), (s) => errs.push(s));
+    expect(errs.join("\n")).toBe("");
+    expect(code).toBe(0);
+    const s = JSON.parse(out.join("\n"));
+    const text = JSON.stringify(s);
+    expect(text).toContain('"orch"');
+    expect(text).toContain("lastActivity");
+    expect(s.cooldowns.some((c: { model: string }) => c.model === "opus")).toBe(true);
+    expect(s.backends.some((b: { ok: boolean; backend?: string }) => b.ok === true && b.backend === "claude")).toBe(true);
+  });
+});
+
+const fakes0 = (d: Daemon) => d.status().some((a) => a.id === ORCH && !!a.lastActivity);
+
+describe("kmalu tools (the MCP relay process)", () => {
+  test("a real MCP client lists and calls tools through the relay, as its agent only", async () => {
+    const config = workspace();
+    const { d } = await start(config, new FakeAgents({}));
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-10" });
+    const spec = d.mcpSpec("app-10");
+    const transport = new StdioClientTransport({ command: process.execPath, args: [CLI_PATH, "tools"], env: { ...(process.env as Record<string, string>), ...spec.env } });
+    const client = new McpClient({ name: "test", version: "1" });
+    await client.connect(transport);
+    try {
+      const names = (await client.listTools()).tools.map((t) => t.name).sort();
+      expect(names).toEqual(["ask", "claim", "inbox", "msg", "peers", "release", "report", "review_run"]);
+      const r = (await client.callTool({ name: "report", arguments: { kind: "progress", text: "via relay" } })) as { content: { text: string }[] };
+      expect(r.content[0]!.text).toContain("sent");
+      expect(d.bus.log.read().at(-1)).toMatchObject({ kind: "report", from: "app-10", text: "via relay" });
+      const bad = (await client.callTool({ name: "order", arguments: { to: "x", text: "y" } })) as { isError?: boolean };
+      expect(bad.isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+    expect(spec.env![TOKEN_ENV]).toMatch(/^[0-9a-f]{32}$/);
+  });
+});
