@@ -10,6 +10,8 @@ const USAGE = `usage:
   kmalu --version | version                 print version, build and commit
   kmalu check [dir]                          validate <dir>/kmalu.toml (default: current folder)
   kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>
+  kmalu status [dir] [--json]              show daemon and routing status
+  kmalu service install|uninstall|status [dir] manage the per-user daemon service
   kmalu view <agent> [--dir <workspace>]     follow one agent live and type to it (needs the daemon)`;
 
 /** Run the CLI. Returns the exit code. Output goes through `out` / `err` so tests can capture it. */
@@ -60,6 +62,14 @@ export async function main(argv: string[], out = console.log, err = console.erro
         }
         throw e;
       }
+    }
+    case "status": {
+      const { statusMain } = await import("./status");
+      return statusMain(rest, out, err);
+    }
+    case "service": {
+      const { serviceMain } = await import("./service");
+      return serviceMain(rest, out, err);
     }
     case "view": {
       const { viewMain } = await import("./view/command");
