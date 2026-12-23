@@ -6,6 +6,8 @@ function failure(error: any): Failure {
   const code = typeof info === "string" ? info : Object.keys(info ?? {})[0] ?? "";
   const reason = code === "rateLimitExceeded" ? "rate_limit"
     : /usageLimitExceeded|spendLimit/i.test(code) ? "quota"
+    : /overloaded/i.test(code) ? "rate_limit"
+    : /connection|disconnected|internalServerError/i.test(code) ? "crash"
     : code === "unauthorized" ? "auth" : "other";
   return { type: "error", reason, message: error?.message ?? "Codex turn failed" };
 }

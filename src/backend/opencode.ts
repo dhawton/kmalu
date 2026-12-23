@@ -33,8 +33,11 @@ function failure({ message, data, code }: any): Failure {
   const headers = data?.headers ?? data?.responseHeaders;
   const retry = headers?.["retry-after"] ?? headers?.["Retry-After"];
   const delay = data?.retryAfterMs ?? (isNaN(Number(retry)) ? Date.parse(retry) - Date.now() : Number(retry) * 1000);
+  // Words decide before the status: some vendors send a usage limit as a 5xx or a 429.
   const reason = status === 402 || /\b402\b|insufficient credits/i.test(detail) ? "out_of_credits"
+    : /insufficient[_ ]quota|usage limit|spend limit|quota exceeded/i.test(detail) ? "quota"
     : status === 429 || /\b429\b|rate.limit/i.test(detail) ? "rate_limit"
+    : /overloaded|high demand|at capacity/i.test(detail) || status === 529 || status === 408 || status >= 500 ? "rate_limit"
     : /china|region|hosted outside|no endpoints|EntitlementError/i.test(detail) ? "refused"
     : [401, 403].includes(status) || /unauthorized|api key/i.test(detail) ? "auth" : "other";
   return { type: "error", reason, message: message ?? "OpenCode prompt failed",
