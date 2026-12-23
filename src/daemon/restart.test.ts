@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installedExec, stripDeleted } from "../self";
-import { daemonCommand } from "./launch";
+import { daemonCommand, serviceRestartCommand } from "./launch";
 import { restartMain, startWhenFree } from "./command";
 import { DaemonLockedError } from "./daemon";
 
@@ -39,6 +39,19 @@ describe("the installed executable path", () => {
     expect(cmd[0]).toBe(installedExec());
     expect(cmd.slice(-3)).toEqual(["daemon", "/ws", "--wait-for-lock"]);
     expect(daemonCommand("/ws").includes("--wait-for-lock")).toBe(false);
+  });
+});
+
+describe("a daemon run by kmalu service", () => {
+  test("is told to restart through its service manager", () => {
+    expect(serviceRestartCommand("ws", { INVOCATION_ID: "x" }, "linux")).toBe("systemctl --user restart kmalu.ws");
+    expect(serviceRestartCommand("ws", { XPC_SERVICE_NAME: "kmalu.ws" }, "darwin", 501)).toBe("launchctl kickstart -k gui/501/kmalu.ws");
+  });
+
+  test("a daemon started by hand is not managed", () => {
+    expect(serviceRestartCommand("ws", {}, "linux")).toBeNull();
+    expect(serviceRestartCommand("ws", { XPC_SERVICE_NAME: "0" }, "darwin")).toBeNull();
+    expect(serviceRestartCommand("ws", { XPC_SERVICE_NAME: "kmalu.other" }, "darwin")).toBeNull();
   });
 });
 

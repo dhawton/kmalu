@@ -154,11 +154,11 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
 
     define(
       "restart_daemon",
-      `Restart the kmalu daemon on the installed binary: state is saved, agents stop, a new daemon restores them and your turn resumes. Works only when ${owner}'s latest message said "restart". Without it, ask with ask_user.`,
+      `Restart the kmalu daemon on the installed binary: state is saved, agents stop, a new daemon restores them and your turn resumes. Works only when ${owner}'s latest message said "restart". Without it, ask with ask_user and have ${owner} reply with the word "restart".`,
       z.object({}),
       async () => {
         if (!(await host.restartApproved())) {
-          return { text: `${owner} has not said "restart". Ask with ask_user.`, isError: true };
+          return { text: `${owner} has not said "restart". Ask with ask_user and have ${owner} reply with the word "restart".`, isError: true };
         }
         return host.restartDaemon();
       },

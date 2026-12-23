@@ -181,6 +181,10 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
     } catch {
       return false;
     }
+    if (finished) {
+      sock?.end();
+      return false;
+    }
     send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
     return true;
   };
@@ -206,6 +210,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         if (welcomed) {
           reconnecting = false;
           needSubscribe = true;
+          // Text the old daemon was still streaming will not finish: the notice flushes it as a line.
           apply([{ kind: "notice", text: "reconnected" }]);
           screen.repaint();
           return;

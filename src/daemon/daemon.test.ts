@@ -392,6 +392,16 @@ describe("daemon", () => {
       expect(results[4]).toContain("restarting");
     });
 
+    test("under a service manager restart refuses with the service command and starts nothing", async () => {
+      const config = workspace();
+      const fake = launcher();
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch, env: { INVOCATION_ID: "x" }, platform: "linux" });
+      expect(() => d.restart()).toThrow(`systemctl --user restart kmalu.${config.workspace.name}`);
+      expect(fake.launched).toHaveLength(0);
+      await Bun.sleep(120);
+      expect(existsSync(d.socketPath)).toBe(true);
+    });
+
     test("without the user's word the host refuses and launches nothing", async () => {
       const config = workspace();
       const fake = launcher();

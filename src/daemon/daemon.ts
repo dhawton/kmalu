@@ -16,7 +16,7 @@ import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
 import { AgentRunner, type RunnerHost } from "./agent";
-import { daemonCommand, launchDetached, type Launcher } from "./launch";
+import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
 import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
@@ -50,6 +50,9 @@ export interface DaemonOptions {
   socketPath?: string;
   /** Starts the replacement daemon on restart. Default: the installed kmalu, detached. Tests pass a fake. */
   launch?: Launcher;
+  /** Environment and platform used to spot a service manager. Default: this process. */
+  env?: Record<string, string | undefined>;
+  platform?: string;
 }
 
 interface SavedAgent {
@@ -240,6 +243,8 @@ export class Daemon {
    */
   restart(): void {
     if (this.stopping || this.restarting) throw new Error("the daemon is already stopping or restarting");
+    const managed = serviceRestartCommand(this.config.workspace.name, this.opts.env, this.opts.platform);
+    if (managed) throw new Error(`this daemon runs under kmalu service, which would not keep a replacement. Run: ${managed}`);
     const cmd = daemonCommand(this.config.dir, true);
     (this.opts.launch ?? launchDetached)(cmd, this.config.dir);
     this.restarting = true;

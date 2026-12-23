@@ -95,7 +95,8 @@ middle of a turn gets a "carry on" notice. An open review resumes once its revie
 from the binary that is on disk now, also when `kmalu update` replaced the running one. The replacement waits up to a
 minute for the old daemon to release the workspace lock and socket. The command ends when the new daemon answers, or
 says what to do (the error, or `.kmalu/daemon.log`). If the replacement cannot be launched, the old daemon keeps
-running. The orchestrator has the same step as the `restart_daemon` tool. It works only when the user's latest message
+running. A daemon run by `kmalu service` refuses and prints the service manager command to use instead (systemd or
+launchd would not keep a replacement started by the old daemon). The orchestrator has the same step as the `restart_daemon` tool. It works only when the user's latest message
 to the orchestrator said "restart", and only once.
 
 Open views show `reconnecting` while the daemon is away and retry for up to 30 seconds. When it is back they follow

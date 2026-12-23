@@ -198,7 +198,7 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text()).not.toContain("Which way?");
   });
 
-  test("unknown agent exits 1 and lists agents; daemon closing ends the view", async () => {
+  test("unknown agent exits 1 and lists agents", async () => {
     const d = fakeDaemon();
     const { v, s } = await open(d, "nope");
     expect(await v.done).toBe(1);

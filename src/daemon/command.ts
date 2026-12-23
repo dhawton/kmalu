@@ -155,7 +155,7 @@ export async function restartMain(args: string[], out: Print, err: Print, o: { t
   try {
     const m = await old.client.wait((x) => x.type === "ok" || x.type === "error", 20_000);
     if (m.type === "error") {
-      err(`kmalu restart: ${m.message}. The daemon keeps running.`);
+      err(`kmalu restart: ${m.message}`);
       return 1;
     }
   } catch (e) {
