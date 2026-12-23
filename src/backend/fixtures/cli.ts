@@ -56,6 +56,8 @@ for await (const line of console) {
         });
         for (const host of ["github.com", "registry.npmjs.org", "pypi.org", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
           assert(sandbox.network.allowedDomains.includes(host), host);
+        const sockets: string[] = sandbox.network.allowUnixSockets;
+        assert(sockets.includes(`/tmp/claude-${process.getuid!()}`) && sockets.every((s) => s.length > 5 && !s.includes(".ssh")), "unix sockets: worktree and Claude temp only");
       }
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert(args.includes("--restricted"));

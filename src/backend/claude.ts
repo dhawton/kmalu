@@ -5,6 +5,12 @@ import type { Health, ModelSpec, SessionOptions } from "./types";
 /** The tools that edit files. A read-only worker does not get them. */
 const READ_ONLY_DENIED = ["Edit", "Write", "NotebookEdit"];
 
+/** The temp folder Claude sets as TMPDIR for sandboxed commands (/tmp/claude-<uid>), with its real path. */
+const claudeTemp = (): string[] => {
+  const dir = `/tmp/claude-${process.getuid?.() ?? 0}`;
+  return [dir, `/private${dir}`];
+};
+
 /** A path and its real path (macOS /tmp is /private/tmp). */
 const real = (p: string): string[] => {
   try {
@@ -42,7 +48,12 @@ export class ClaudeBackend extends CliBackend {
     const settings = { sandbox: {
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
       filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: this.access.writable ?? [] },
-      network: { allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true },
+      network: {
+        allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true,
+        // Unix sockets only in the worktree and in the temp folder Claude gives sandboxed commands (TMPDIR), never
+        // elsewhere (no SSH agent, no Docker socket). Tests that start a local server on a socket need this.
+        allowUnixSockets: [...real(opts.cwd), ...claudeTemp()],
+      },
     } };
     const workerFlags = fenced
       ? ["--settings", JSON.stringify(settings), "--permission-mode", "acceptEdits",
