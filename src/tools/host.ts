@@ -20,10 +20,12 @@ export interface TaskStartInput {
 }
 
 export interface GhReadInput {
-  kind: "pr" | "issue" | "checks" | "run";
+  kind: "pr" | "issue" | "checks" | "run" | "log";
   action: "view" | "list" | "diff";
   number?: number;
   repo?: string;
+  /** For `log`: tail lines to keep (default 150, at most 400). */
+  lines?: number;
 }
 
 export interface ReviewRunInput {

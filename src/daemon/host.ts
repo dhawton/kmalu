@@ -263,6 +263,13 @@ export class DaemonHost implements Host {
 
   async ghRead(i: GhReadInput): Promise<string> {
     const n = i.number === undefined ? [] : [String(i.number)];
+    if (i.kind === "log") {
+      if (!n.length) return "log needs the run id (from the links in kind checks)";
+      const args = ["run", "view", ...n, "--log-failed", ...(i.repo ? ["--repo", i.repo] : [])];
+      const r = await this.exec(["gh", ...args], this.d.config.dir);
+      if (r.code !== 0) return `gh ${args.join(" ")} failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
+      return failedLog(r.out, i.lines ?? 150);
+    }
     let args: string[];
     if (i.action === "diff") {
       if (i.kind !== "pr" || !n.length) return "diff needs kind pr and a number";
@@ -557,4 +564,24 @@ export function summarizeReview(rec: Pick<ReviewRec, "id" | "label" | "reviewers
   const verdict = approved === total ? "ALL APPROVED" : "CHANGES REQUESTED or ERRORS";
   const without = rec.skipped.length ? ` Ran without ${rec.skipped.join(", ")}.` : "";
   return [`[review ${rec.id} of ${rec.label}] ${verdict}: ${approved}/${total} approved.${without}`, ...lines, "", ...body].join("\n").trim();
+}
+
+/**
+ * A failed-jobs log (`gh run view --log-failed`) cut down for a model: each line loses its "job<TAB>step<TAB>timestamp"
+ * prefix, the lines that name a failure come first (at most 40), then the last `tail` lines.
+ */
+export function failedLog(raw: string, tail: number): string {
+  const lines = raw.split("\n").map((line) => {
+    const parts = line.split("\t");
+    const text = parts.length >= 3 ? parts.slice(2).join("\t") : line;
+    return text.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+  }).filter(Boolean);
+  if (!lines.length) return "(no failed job log: the run passed, is still running, or GitHub has no log yet)";
+  const failing = lines.filter((l) => !/^\((pass|skip|todo)\)/.test(l) && (/\(fail\)|##\[error\]|✗/i.test(l) || /\bFAIL\b|\b[Ee]rror:|\bExpected\b|\bReceived\b/.test(l))).slice(0, 40);
+  const out = [
+    ...(failing.length ? ["== failing lines ==", ...failing, ""] : []),
+    `== last ${Math.min(tail, lines.length)} of ${lines.length} lines ==`,
+    ...lines.slice(-tail),
+  ];
+  return clip(out.join("\n"));
 }
