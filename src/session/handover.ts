@@ -1,4 +1,4 @@
-import type { Entry } from "./store";
+import type { Entry, StoredSummary } from "./store";
 
 /**
  * Builds a summary of the older part of a transcript. A later step plugs in a model call
@@ -56,24 +56,49 @@ export const plainSummary: Summarizer = {
   },
 };
 
-/** Hand-over for a new backend session (after a model switch or a restart): system prompt + summary + last N turns. */
+/** Over this many estimated tokens a transcript is no longer sent as is. */
+const SMALL_TOKENS = 60_000;
+
+/**
+ * Hand-over for a new backend session (after a model switch or a restart): system prompt + summary + last N turns.
+ * - With a stored summary: the summary, then every turn after the ones it covers (at least the last N), word for word.
+ * - Without one, and a small transcript: the whole transcript as is.
+ * - Otherwise the `summarizer` hook (or the plain list of requests) covers the older turns.
+ */
 export async function buildHandover(opts: {
   systemPrompt: string;
   entries: Entry[];
   lastTurns?: number;
   summarizer?: Summarizer;
+  stored?: StoredSummary;
+  /** Size under which a transcript without a summary goes as is. Default 60000 estimated tokens. */
+  smallTokens?: number;
 }): Promise<Handover> {
-  const n = opts.lastTurns ?? 6;
   const all = turns(opts.entries);
-  const recent = n > 0 ? all.slice(-n) : [];
-  const older = all.slice(0, all.length - recent.length).flat();
-  const summary = older.length ? await (opts.summarizer ?? plainSummary).summarize(older) : "";
+  let summary = "";
+  let recent: Entry[][];
+
+  if (opts.stored && opts.stored.covers <= all.length) {
+    const n = opts.lastTurns ?? 6;
+    const firstRecent = Math.max(0, all.length - Math.max(0, n));
+    summary = opts.stored.text;
+    recent = all.slice(Math.min(opts.stored.covers, firstRecent));
+  } else if (opts.lastTurns === undefined && !opts.summarizer && estimate(opts.entries) <= (opts.smallTokens ?? SMALL_TOKENS)) {
+    recent = all;
+  } else {
+    const n = opts.lastTurns ?? 6;
+    recent = n > 0 ? all.slice(-n) : [];
+    const older = all.slice(0, all.length - recent.length).flat();
+    summary = older.length ? await (opts.summarizer ?? plainSummary).summarize(older) : "";
+  }
 
   const parts = ["[kmalu: this session continues earlier work on another model. Context follows.]"];
   if (summary) parts.push(`## Summary\n${summary}`);
   if (recent.length) {
     const body = recent.map((t) => t.map((e) => renderEntry(e)).filter(Boolean).join("\n")).join("\n\n");
-    parts.push(`## Last ${recent.length} turn(s)\n${body}`);
+    parts.push(`## ${summary ? "Last" : "All"} ${recent.length} turn(s)\n${body}`);
   }
   return { systemPrompt: opts.systemPrompt, summary, recent, context: parts.join("\n\n") };
 }
+
+const estimate = (entries: Entry[]) => Math.ceil(entries.map((e) => renderEntry(e, Infinity)).join("\n").length / 4);

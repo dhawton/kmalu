@@ -6,7 +6,7 @@ export const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export const ROLES = ["orchestrator", "worker", "reviewer"] as const;
 /** Work types the orchestrator can pick, plus the fixed chains. */
 export const WORK_TYPES = ["plan", "hard", "build", "quick", "scan", "docs", "ui"] as const;
-export const CHAIN_NAMES = [...WORK_TYPES, "review", "orchestrator"] as const;
+export const CHAIN_NAMES = [...WORK_TYPES, "review", "orchestrator", "summary"] as const;
 
 export type Route = (typeof ROUTES)[number];
 export type Effort = (typeof EFFORTS)[number];
@@ -28,6 +28,8 @@ export const RosterEntrySchema = z
     model: z.string().min(1).optional(),
     routes: z.strictObject({ openrouter: z.string().min(1).optional(), "opencode-go": z.string().min(1).optional() }).optional(),
     effort: effort.optional(),
+    /** Transcript size (estimated tokens) where kmalu summarizes the older turns. Default 60000. */
+    summary_at_tokens: z.number().int().positive().optional(),
     limit: z.string().regex(/^[a-z_]+\.[a-z0-9_]+_per_\d+h$/, 'expected "<table>.<name>_per_<N>h"').optional(),
   })
   .superRefine((e, ctx) => {

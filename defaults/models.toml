@@ -97,3 +97,5 @@ ui           = ["astra", "sonnet"]
 # The 4-model review: fixed models, no fallback. If one is down the review runs without it.
 review       = ["opus:high", "sonnet", "astra", "haiku"]
 orchestrator = ["sol", "deepseek-v4.1-flash", "sonnet"]
+# Cheap models that write the transcript summary for a model hand-over (see src/session/summary-prompt.md).
+summary      = ["haiku", "sol"]
