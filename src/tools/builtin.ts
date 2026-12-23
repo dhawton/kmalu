@@ -1,0 +1,209 @@
+// kmalu's own tools, one set per role (plan section 2). The orchestrator gets no shell and no edit tool.
+import { z } from "zod";
+import { ALL, BusError, DANIEL, renderDelivery } from "../bus";
+import type { Role } from "../backend/types";
+import type { CallInfo, ToolContext, ToolDef, ToolOutput } from "./types";
+
+export const ROLE_TOOLS: Record<Role, readonly string[]> = {
+  orchestrator: [
+    "task_start", "task_close", "task_status", "order", "ask_daniel", "answer", "peers", "log", "gh_read", "lgtm",
+    "review_run",
+  ],
+  worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run"],
+  reviewer: ["report"],
+};
+
+function define<S extends z.ZodType>(
+  name: string,
+  description: string,
+  schema: S,
+  run: (input: z.infer<S>, call: CallInfo) => Promise<string | ToolOutput>,
+): ToolDef {
+  const { $schema: _s, ...inputSchema } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return {
+    name,
+    description,
+    inputSchema,
+    validate(input) {
+      const r = schema.safeParse(input ?? {});
+      return r.success
+        ? { ok: true, value: r.data }
+        : { ok: false, error: r.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ") };
+    },
+    async run(input, call) {
+      try {
+        const out = await run(input as z.infer<S>, call);
+        return typeof out === "string" ? { text: out } : out;
+      } catch (e) {
+        if (e instanceof BusError) return { text: e.message, isError: true };
+        throw e;
+      }
+    },
+  };
+}
+
+const text = z.string().min(1);
+const warn = (w: string[]) => (w.length ? `\n${w.join("\n")}` : "");
+
+export function builtinTools(ctx: ToolContext): ToolDef[] {
+  const { bus, host, agentId } = ctx;
+  const orch = bus.orchestratorId;
+
+  const all: ToolDef[] = [
+    // ---- orchestrator ---------------------------------------------------------------------------------------
+    define(
+      "task_start",
+      "Start a task: a worker in its own worktree. Set `type` to pick the model chain, or `model` when Daniel names one.",
+      z.object({
+        project: text,
+        brief: text,
+        type: z.enum(["plan", "hard", "build", "quick", "scan", "docs", "ui"]).optional(),
+        model: z.string().optional(),
+        id: z.string().optional(),
+        read_only: z.boolean().optional(),
+      }),
+      async (i) => host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only }),
+    ),
+    define("task_close", "Close a task and its worker.", z.object({ id: text, force: z.boolean().optional() }), (i) =>
+      host.taskClose(i),
+    ),
+    define("task_status", "Status of one task, or of all tasks.", z.object({ id: z.string().optional() }), (i) => host.taskStatus(i)),
+    define(
+      "order",
+      'Give an order to one worker (its id) or to all ("@all"). Delivered at the worker\'s next turn edge. `urgent` stops its turn now.',
+      z.object({ to: text, text, urgent: z.boolean().optional() }),
+      async (i) => {
+        const r = bus.post({ type: "order", from: agentId, to: i.to, text: i.text, urgent: i.urgent ?? false });
+        return `order ${r.message.id} sent to ${r.delivered.join(", ") || "nobody"}${i.urgent ? " (urgent)" : ""}`;
+      },
+    ),
+    define(
+      "ask_daniel",
+      "Ask Daniel. Give up to 3 options. His reply comes back to you as a message, never to a worker.",
+      z.object({ question: text, options: z.array(text).max(3).optional() }),
+      async (i) => {
+        const r = bus.post({ type: "ask_daniel", from: agentId, to: DANIEL, text: i.question, options: i.options ?? [] });
+        return `asked Daniel as ${r.message.id}. His reply arrives as a message.`;
+      },
+    ),
+    define(
+      "answer",
+      "Answer a worker's ask (use the ask id). Unblocks the worker.",
+      z.object({ ask_id: text, text }),
+      async (i) => {
+        const ask = bus.get(i.ask_id);
+        if (ask?.type !== "ask") throw new BusError(`unknown ask ${i.ask_id}`);
+        const r = bus.post({ type: "answer", from: agentId, to: ask.from, text: i.text, re: i.ask_id });
+        return `answer ${r.message.id} sent to ${ask.from}`;
+      },
+    ),
+    define(
+      "log",
+      "Read the message log: the last `tail` entries (default 20), optionally one thread. `verify` checks the hash chain.",
+      z.object({ tail: z.number().int().min(1).max(200).optional(), thread: z.string().optional(), verify: z.boolean().optional() }),
+      async (i) => {
+        if (i.verify) {
+          const v = bus.log.verify();
+          return v.ok ? `log ok: ${v.count} entries` : `LOG BROKEN at seq ${v.bad} (${v.count} entries read)`;
+        }
+        let entries = bus.log.read();
+        if (i.thread) entries = entries.filter((e) => e.thread === i.thread);
+        return (
+          entries
+            .slice(-(i.tail ?? 20))
+            .map((e) => `#${e.seq} ${e.at} ${e.kind} ${e.from} -> ${e.to}${e.id ? ` [${e.id}]` : ""}: ${e.text}`)
+            .join("\n") || "(empty)"
+        );
+      },
+    ),
+    define(
+      "gh_read",
+      "Read GitHub (view or list a PR, issue, checks or run; diff of a PR). Read only.",
+      z.object({
+        kind: z.enum(["pr", "issue", "checks", "run"]),
+        action: z.enum(["view", "list", "diff"]),
+        number: z.number().int().positive().optional(),
+        repo: z.string().optional(),
+      }),
+      (i) => host.ghRead(i),
+    ),
+    define(
+      "lgtm",
+      'Approve a PR. Works only after Daniel said "lgtm <PR#>" for this exact number.',
+      z.object({ pr: z.number().int().positive(), repo: z.string().optional() }),
+      async (i) => {
+        if (!(await host.prApproved(i.pr, i.repo))) {
+          return { text: `Daniel has not said "lgtm ${i.pr}". Ask him with ask_daniel.`, isError: true };
+        }
+        return host.lgtm(i);
+      },
+    ),
+
+    // ---- worker and reviewer --------------------------------------------------------------------------------
+    define(
+      "report",
+      "Report to the orchestrator: `progress` (status view only) or `done` (wakes the orchestrator). Reviewers report findings with `done`.",
+      z.object({ kind: z.enum(["progress", "done"]), text }),
+      async (i) => {
+        const r = bus.post({ type: "report", from: agentId, to: orch, kind: i.kind, text: i.text });
+        return `report ${r.message.id} sent`;
+      },
+    ),
+    define(
+      "ask",
+      "Ask the orchestrator: a `question`, you are `blocked`, or an `escalation`. You wait for the answer, unless `nonblocking` is true (the answer then comes at your next turn edge).",
+      z.object({ kind: z.enum(["question", "blocked", "escalation"]), text, nonblocking: z.boolean().optional() }),
+      async (i, call) => {
+        const r = bus.post({ type: "ask", from: agentId, to: orch, kind: i.kind, text: i.text, nonblocking: i.nonblocking ?? false });
+        if (i.nonblocking) return `ask ${r.message.id} sent. The answer comes at your next turn edge. Keep working.`;
+        const a = await bus.waitAnswer(r.message.id, call.signal);
+        return a ? `answer from ${a.from}:\n${a.text}` : `ask ${r.message.id} was cancelled. The answer will come as a message.`;
+      },
+    ),
+    define(
+      "msg",
+      'Send information to a peer worker (its id) or to all ("@all"). Not an order. Max 20 per hour to one peer.',
+      z.object({ to: text, text, re: z.string().optional() }),
+      async (i) => {
+        const r = bus.post({ type: "msg", from: agentId, to: i.to, text: i.text, re: i.re });
+        return `msg ${r.message.id} sent to ${r.delivered.join(", ") || "nobody"}${warn(r.warnings)}`;
+      },
+    ),
+    define("peers", "Show every worker: task, branch, changed files, state and claims.", z.object({}), async () => {
+      const p = bus.peers();
+      return p.length ? JSON.stringify(p, null, 2) : "(no workers)";
+    }),
+    define(
+      "claim",
+      "Claim files, folders or areas you work on. If someone holds an overlapping claim you get a warning with their name.",
+      z.object({ paths: z.array(text).min(1), note: z.string().optional() }),
+      async (i) => {
+        const r = bus.post({ type: "claim", from: agentId, to: ALL, text: i.note ?? i.paths.join(", "), paths: i.paths });
+        return `claimed ${i.paths.join(", ")}${warn(r.warnings)}`;
+      },
+    ),
+    define(
+      "release",
+      "Release claims. No `paths` releases all of yours.",
+      z.object({ paths: z.array(text).optional() }),
+      async (i) => {
+        const paths = i.paths ?? [];
+        bus.post({ type: "release", from: agentId, to: ALL, text: paths.join(", ") || "all", paths });
+        return paths.length ? `released ${paths.join(", ")}` : "released all your claims";
+      },
+    ),
+    define("inbox", "Read your waiting messages now, without waiting for the turn edge.", z.object({}), async () => {
+      const m = bus.inbox(agentId);
+      return m.length ? renderDelivery(m) : "no new messages";
+    }),
+
+    // ---- orchestrator and worker ----------------------------------------------------------------------------
+    define(
+      "review_run",
+      "Start the 4-model review of a PR or of a task's changes.",
+      z.object({ pr: z.number().int().positive().optional(), task: z.string().optional(), notes: z.string().optional() }),
+      (i) => host.reviewRun({ caller: agentId, role: ctx.role, ...i }),
+    ),
+  ];
+  return all.filter((t) => ROLE_TOOLS[ctx.role].includes(t.name));
+}
