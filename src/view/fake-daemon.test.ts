@@ -228,7 +228,9 @@ describe("kmalu view against a fake daemon", () => {
       await until(() => s.text().includes("answer after restart"));
       expect(d.got.map((m) => m.type)).toEqual(["hello", "status", "subscribe"]);
       expect(d.got.some((m) => m.type === "input")).toBe(false);
-      expect(s.text().match(/first answer/g)).toHaveLength(1);
+      // The reconnect repaints the whole screen, so the raw output holds old text twice. Count rows of the last full frame.
+      const lastFrame = s.text().slice(s.text().lastIndexOf("\x1b[2J"));
+      expect(lastFrame.match(/first answer/g)).toHaveLength(1);
       expect(s.text()).toContain("reconnected");
 
       // The view works again.

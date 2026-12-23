@@ -163,7 +163,10 @@ export async function restartMain(args: string[], out: Print, err: Print, o: { t
     return 1;
   }
   const deadline = Date.now() + timeoutMs;
-  await Promise.race([old.client.closed, Bun.sleep(timeoutMs)]);
+  // The timer must not outlive a successful close: a pending 75 s timeout would keep the process alive.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([old.client.closed, new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)))]);
+  clearTimeout(timer);
   while (Date.now() < deadline) {
     const next = await cliSession(dir);
     if (next && next.pid !== old.pid) {
