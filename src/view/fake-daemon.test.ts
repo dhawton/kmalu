@@ -118,9 +118,9 @@ describe("kmalu view against a fake daemon", () => {
     d.push({ type: "event", agent: "w1", event: { type: "turn_end", stopReason: "done" } });
     await until(() => s.text().slice(streamed).includes("you> "));
     const frame = s.text().slice(streamed);
-    expect(frame).toContain("w1 | worker");
+    expect(frame).toContain("\x1b[23;1H\x1b[2Kw1 | worker");
     for (const [i, line] of ["First", "Second", "Checking the workspace.", "• First item", "> list {}", "Result"].entries()) {
-      expect(frame).toContain(`\x1b[${i + 2};1H\x1b[2K${line}`);
+      expect(frame).toContain(`\x1b[${i + 1};1H\x1b[2K${line}`);
     }
     expect(s.text().slice(before)).not.toContain("workspace.-");
   });
