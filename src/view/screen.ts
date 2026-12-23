@@ -20,6 +20,7 @@ interface Panel {
   partial: string;
   /** The daemon connection is lost and the view retries. Shown on the status line. */
   reconnecting?: boolean;
+  updateAvailable?: boolean;
 }
 
 export function diff(previous: string[], next: string[]): string {
@@ -150,7 +151,7 @@ export class Screen {
     const tail = partial ? markdown(partial, w, color, this.fenced).rows : [];
     this.total = this.rows.length + tail.length;
     const count = question ? question.more + 1 : 0;
-    const title = headerLine(header, w, count, reconnecting, this.idleFrame);
+    const title = headerLine(header, w, count, reconnecting, this.idleFrame, this.panel.updateAvailable);
     const prompt = question ? (question.q.approval ? "y/n> " : "answer> ") : "you> ";
     const inputWidth = Math.max(1, w - 1);
     const bottom = Bun.wrapAnsi((prompt.length <= inputWidth ? prompt : ">") + clean(input), inputWidth,

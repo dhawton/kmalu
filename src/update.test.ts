@@ -1,15 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLI_PATH } from "./self";
 import { main } from "./cli";
 
-test("update refuses to run from source", async () => {
+test("update and upgrade refuse to run from source or accept unexpected arguments", async () => {
   const unexpectedOutput = (message: string) => { throw new Error(message); };
-  const errors: string[] = [];
-  expect(await main(["update"], unexpectedOutput, (message) => errors.push(message))).toBe(1);
-  expect(errors).toEqual(["kmalu update: requires a standalone binary and cannot run from source"]);
+  for (const command of ["update", "upgrade"]) {
+    const errors: string[] = [];
+    const err = (message: string) => errors.push(message);
+    expect(await main([command], unexpectedOutput, err)).toBe(1);
+    expect(errors).toEqual([`kmalu ${command}: requires a standalone binary and cannot run from source`]);
+    expect(await main([command, "--check"], unexpectedOutput, err)).toBe(1);
+    expect(await main([command, "--check", "--other"], unexpectedOutput, err)).toBe(2);
+  }
 });
 
 const target = `${process.platform}-${process.arch}`;
@@ -21,7 +25,13 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
   beforeAll(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "kmalu-update-test-")));
     compiled = join(root, "compiled");
-    const result = Bun.spawnSync([process.execPath, "build", "--compile", CLI_PATH, "--outfile", compiled], {
+    // Give the test binary a known running version without changing the checkout.
+    cpSync(import.meta.dir, join(root, "src"), { recursive: true });
+    for (const dir of ["assets", "defaults", "node_modules"]) {
+      symlinkSync(join(import.meta.dir, "..", dir), join(root, dir));
+    }
+    writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.9", build: "7", commit: "abc1234" };');
+    const result = Bun.spawnSync([process.execPath, "build", "--compile", join(root, "src/cli.ts"), "--outfile", compiled], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -32,7 +42,7 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
-  function fixture(candidateBytes = candidate, downloadExit = "0") {
+  function fixture(candidateBytes = candidate, downloadExit = "0", command = "update") {
     const dir = mkdtempSync(join(root, "case-"));
     const installed = join(dir, "kmalu");
     const stage = join(dir, ".kmalu.update");
@@ -48,7 +58,7 @@ while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
 exit "$DOWNLOAD_EXIT"
 `, { mode: 0o700 });
     const inode = statSync(installed).ino;
-    const result = Bun.spawnSync([installed, "update"], {
+    const result = Bun.spawnSync([installed, command], {
       cwd: dir,
       env: { PATH: dir, GH_ARGS: log, RELEASE_ASSET: asset, DOWNLOAD_EXIT: downloadExit },
       stdout: "pipe",
@@ -63,8 +73,8 @@ exit "$DOWNLOAD_EXIT"
     return { installed, inode, result };
   }
 
-  test("installs the validated bytes as a fresh executable and only prints the restart command", () => {
-    const { installed, inode, result } = fixture();
+  test.each(["upgrade", "update"])("%s installs the validated bytes and only prints the restart command", command => {
+    const { installed, inode, result } = fixture(candidate, "0", command);
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toBe("restart the daemon: kmalu restart <dir>\n");
@@ -72,6 +82,40 @@ exit "$DOWNLOAD_EXIT"
     expect(statSync(installed).mode & 0o7777).toBe(0o755);
     expect(readFileSync(installed, "utf8")).toBe(candidate);
     expect(Bun.spawnSync([installed, "--version"]).stdout.toString()).toBe("kmalu test version\n");
+  });
+
+  test("upgrade --check asks for fresh metadata only and handles missing gh, auth and offline failures", () => {
+    const dir = mkdtempSync(join(root, "check-"));
+    const log = join(dir, "args");
+    const inode = statSync(compiled).ino;
+    const run = (response = "") => Bun.spawnSync([compiled, "upgrade", "--check"], {
+      cwd: dir, env: { PATH: dir, GH_ARGS: log, RESPONSE: response }, stderr: "pipe", stdout: "pipe",
+    });
+    const missing = run();
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr.toString()).toContain("GitHub CLI (gh) was not found on PATH");
+    writeFileSync(join(dir, "gh"), `#!/bin/sh
+printf '%s\\n' "$@" > "$GH_ARGS"
+[ "$GH_PROMPT_DISABLED" = 1 ] && [ "$PWD" = / ] || exit 1
+[ -n "$RESPONSE" ] || { echo "offline" >&2; exit 1; }
+printf '%s' "$RESPONSE"
+`, { mode: 0o700 });
+    const offline = run();
+    expect(offline.exitCode).toBe(1);
+    expect(offline.stderr.toString()).toContain("gh auth status");
+    for (const [micro, status] of [[10, "Update available"], [9, "No update available"]] as const) {
+      const result = run(JSON.stringify({
+        tag_name: `v2026.01.${micro}`, draft: false, prerelease: false,
+        assets: [{ name: `kmalu-${target}`, state: "uploaded" }],
+      }));
+      expect(result.stderr.toString()).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.toString()).toBe(`${status} (running 2026.01.9, latest 2026.01.${micro})\n`);
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+        "api", "--hostname", "github.com", "repos/dhawton/kmalu/releases/latest",
+      ]);
+    }
+    expect(statSync(compiled).ino).toBe(inode);
   });
 
   test("preserves the binary when gh fails after writing a candidate", () => {

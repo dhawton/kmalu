@@ -8,7 +8,8 @@ import { formatVersion, getVersion } from "./version";
 
 const USAGE = `usage:
   kmalu --version | version                 print version, build and commit
-  kmalu update                              install the latest release of the standalone binary
+  kmalu upgrade | update                    install the latest standalone binary
+  kmalu upgrade --check                     check for a newer release without installing it
   kmalu check [dir]                          validate <dir>/kmalu.toml (default: current folder)
   kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>
   kmalu status [dir] [--json]              show daemon and routing status
@@ -31,9 +32,10 @@ export async function main(argv: string[], out = console.log, err = console.erro
     case "version":
       out(formatVersion(getVersion()));
       return 0;
+    case "upgrade":
     case "update": {
       const { updateMain } = await import("./update");
-      return updateMain(rest, out, err);
+      return updateMain(cmd, rest, out, err);
     }
     case "check": {
       const dir = resolve(rest[0] ?? ".");

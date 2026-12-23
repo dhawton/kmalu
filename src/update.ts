@@ -1,12 +1,8 @@
 import { chmodSync, linkSync, mkdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { COMPILED } from "./self";
-
-const RELEASE_REPO = "dhawton/kmalu";
-const RELEASE_ASSETS: Readonly<Record<string, string>> = {
-  "darwin-arm64": "kmalu-darwin-arm64",
-  "linux-x64": "kmalu-linux-x64",
-};
+import { compareRelease, fetchRelease, RELEASE_REPO, releaseAsset, target } from "./upgrade-check";
+import { getVersion } from "./version";
 
 function run(args: string[], operation: string): void {
   const result = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" });
@@ -47,25 +43,34 @@ function installLatest(installed: string, asset: string): void {
   }
 }
 
-export function updateMain(args: string[], out: (message: string) => void, err: (message: string) => void): number {
-  if (args.length) {
-    err("usage: kmalu update");
+export async function updateMain(cmd: "upgrade" | "update", args: string[], out: (message: string) => void, err: (message: string) => void): Promise<number> {
+  const check = args.length === 1 && args[0] === "--check";
+  if (args.length && !check) {
+    err(`usage: kmalu ${cmd} [--check]`);
     return 2;
   }
   if (!COMPILED) {
-    err("kmalu update: requires a standalone binary and cannot run from source");
+    err(`kmalu ${cmd}: requires a standalone binary and cannot run from source`);
     return 1;
   }
 
   try {
-    const target = `${process.platform}-${process.arch}`;
-    const asset = RELEASE_ASSETS[target];
-    if (!asset) throw new Error(`no release asset for ${target}`);
-    installLatest(realpathSync(process.execPath), asset);
+    if (!releaseAsset) throw new Error(`no release asset for ${target}`);
+    if (check) {
+      const current = getVersion().version;
+      if (current === "dev") throw new Error("this standalone build has no release version to compare");
+      const { latest, supported, available } = compareRelease(current, releaseAsset, await fetchRelease());
+      const status = !supported ? `No release asset for ${target}` : available ? "Update available" : "No update available";
+      out(`${status} (running ${current}, latest ${latest})`);
+      return 0;
+    }
+    installLatest(realpathSync(process.execPath), releaseAsset);
     out("restart the daemon: kmalu restart <dir>");
     return 0;
   } catch (error) {
-    err(`kmalu update: ${error instanceof Error ? error.message : String(error)}`);
+    const missingGh = check && error instanceof Error && "code" in error && error.code === "ENOENT";
+    const detail = missingGh ? "GitHub CLI (gh) was not found on PATH" : error instanceof Error ? error.message : String(error);
+    err(`kmalu ${cmd}: ${detail}`);
     return 1;
   }
 }

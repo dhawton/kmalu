@@ -9,6 +9,18 @@ Early work: see `docs/spike/` for the backend tests.
 
 License: MIT.
 
+## Standalone upgrades
+
+Run `kmalu upgrade --check` to compare the running binary with the latest published
+release using your GitHub CLI login. Run `kmalu upgrade` (or `kmalu update`) to
+install it, then `kmalu restart <dir>` to restart the daemon. Reopen any active
+viewers to run the new version.
+
+Interactive standalone viewers check release metadata on startup and every six
+hours, sharing the GitHub CLI cache across panes. When a newer binary is available
+for this platform, the status line shows `Update available` if space permits.
+Checks never download binaries or send workspace data.
+
 ## Config
 
 kmalu is a general engine. Each workspace repo holds a `kmalu.toml` (profile, projects, providers, model

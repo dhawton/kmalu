@@ -1,5 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
-import { animateIdle } from "./command";
+import { animateIdle, interactiveView } from "./command";
 import { LineEditor } from "./input";
 import { markdown } from "./markdown";
 import { diff, Screen } from "./screen";
@@ -79,6 +79,33 @@ const panel = {
   question: null, input: "", partial: "",
 };
 
+test("the update notice aligns to the last column and yields to priority status", () => {
+  const out = { columns: 80, rows: 24, color: true, write() {} };
+  const screen = new Screen(out);
+  const pending = {
+    ...panel, reconnecting: true,
+    header: { ...panel.header, model: "界".repeat(30) },
+    question: { q: { id: "q", text: "Which?", options: [], approval: false }, more: 11 },
+  };
+  try {
+    for (let columns = 1; columns <= 110; columns++) {
+      out.columns = columns;
+      screen.update(pending);
+      const original = screen.frame().at(-3)!;
+      screen.update({ ...pending, updateAvailable: true });
+      const title = Bun.stripANSI(screen.frame().at(-3)!);
+      if (columns >= Bun.stringWidth("kmalu | ready | 12 open | reconnecting  Update available")) {
+        expect(title).toMatch(/ \| ready \| 12 open \| reconnecting {2,}Update available$/);
+        expect(Bun.stringWidth(title)).toBe(columns);
+      } else {
+        expect(screen.frame().at(-3)).toBe(original);
+      }
+    }
+  } finally {
+    screen.close();
+  }
+});
+
 test("idle pulses at a fixed width, repaints only the header, pauses on reconnect and stops on close", () => {
   jest.useFakeTimers();
   const writes: string[] = [];
@@ -111,6 +138,15 @@ test("idle pulses at a fixed width, repaints only the header, pauses on reconnec
     screen.close();
     jest.useRealTimers();
   }
+});
+
+test("update checks require interactive input and output and skip plain terminals", () => {
+  expect(interactiveView(true, true, { TERM: "xterm" })).toBe(true);
+  expect(interactiveView(true, true, { REDUCE_MOTION: "1" })).toBe(true);
+  expect(interactiveView(false, true, {})).toBe(false);
+  expect(interactiveView(true, false, {})).toBe(false);
+  expect(interactiveView(true, true, { TERM: "dumb" })).toBe(false);
+  expect(interactiveView(true, true, { NO_COLOR: "1" })).toBe(false);
 });
 
 test("a plain or reduced-motion terminal shows a static ready label", () => {

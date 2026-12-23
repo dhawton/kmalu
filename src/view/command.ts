@@ -1,9 +1,14 @@
 // The `kmalu view` command: arguments, logo, raw keyboard, exit code.
 import { resolve } from "node:path";
+import { viewerCheck } from "../upgrade-check";
 import { logoText, stdoutLogoEnv } from "./logo";
 import { startView } from "./view";
 
 export const VIEW_USAGE = "kmalu view <agent> [--dir <workspace>]   (agent: orchestrator, or a worker id)";
+
+export function interactiveView(stdinTTY: boolean, stdoutTTY: boolean, env: Record<string, string | undefined>): boolean {
+  return stdinTTY && stdoutTTY && env.TERM !== "dumb" && !env.NO_COLOR;
+}
 
 export function animateIdle(isTTY: boolean, env: Record<string, string | undefined>): boolean {
   // Use a static ASCII label for plain output. Accept a per-view opt-out and shell-wide preferences.
@@ -37,6 +42,7 @@ export async function viewMain(args: string[], err = console.error, o: { banner?
   const logo = logoText({ ...env, rows: Math.max(28, env.rows), noColor: false });
   const v = await startView({
     ...p,
+    checkUpdate: viewerCheck(interactiveView(tty, env.isTTY, process.env)),
     banner: o.banner ?? (env.noColor && logo ? Bun.stripANSI(logo) : logo),
     out: {
       write: s => void process.stdout.write(s),
