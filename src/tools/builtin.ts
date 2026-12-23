@@ -8,7 +8,7 @@ import { MAX_ATTACH_FILES, WorkspaceFileError } from "./workspace-files";
 export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
-    "review_run", "workspace_read",
+    "review_run", "workspace_read", "restart_daemon",
   ],
   worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
@@ -149,6 +149,18 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
           return { text: `${owner} has not said "lgtm ${i.pr}". Ask with ask_user.`, isError: true };
         }
         return host.lgtm(i);
+      },
+    ),
+
+    define(
+      "restart_daemon",
+      `Restart the kmalu daemon on the installed binary: state is saved, agents stop, a new daemon restores them and your turn resumes. Works only when ${owner}'s latest message said "restart". Without it, ask with ask_user and have ${owner} reply with the word "restart".`,
+      z.object({}),
+      async () => {
+        if (!(await host.restartApproved())) {
+          return { text: `${owner} has not said "restart". Ask with ask_user and have ${owner} reply with the word "restart".`, isError: true };
+        }
+        return host.restartDaemon();
       },
     ),
 

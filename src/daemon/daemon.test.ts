@@ -12,6 +12,7 @@ import { CLI_PATH, Daemon, DaemonLockedError, type DaemonOptions } from "./daemo
 import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
+import { daemonCommand } from "./launch";
 import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
@@ -71,6 +72,10 @@ async function start(config: Config, fakes: FakeAgents, herd = new FakeHerd(), m
     retryFailedMs: 0,
     retry: { tries: {}, silenceMs: 0 },
     viewCommand: (a) => ["kmalu", "view", a],
+    // Hermetic: a test run inside a kmalu service must not change what restart does.
+    env: {},
+    platform: "linux",
+    cgroup: "",
     ...more,
   });
   await d.start();
@@ -307,6 +312,161 @@ describe("daemon", () => {
     await start(config, new FakeAgents({}));
     const again = new Daemon({ config, backend: new FakeAgents({}).factory, herd: null, healthAtStart: false, healthIntervalMs: 0 });
     expect(again.start()).rejects.toBeInstanceOf(DaemonLockedError);
+  });
+
+  describe("restart", () => {
+    /** Fake launcher: records the replacement command instead of starting a process. */
+    const launcher = () => {
+      const launched: { cmd: string[]; dir: string }[] = [];
+      return { launched, launch: (cmd: string[], dir: string) => void launched.push({ cmd, dir }) };
+    };
+
+    test("the daemon saves, stops its agents, releases the lock, and a replacement restores asks and tasks", async () => {
+      const config = workspace();
+      const fakes = new FakeAgents({
+        [ORCH]: async () => {},
+        "*worker": async (t) => {
+          if (t.n === 1 && t.input.includes("[kmalu task")) await t.call("ask", { kind: "question", text: "May I delete the old API?" });
+        },
+      });
+      const fake = launcher();
+      const first = await start(config, fakes, new FakeHerd(), { launch: fake.launch });
+      await first.d.host.taskStart({ project: "app", brief: "Clean up.", id: "app-3" });
+      await until(() => first.d.bus.state("app-3") === "waiting_ask", "worker waiting on its ask");
+      const ask = first.d.bus.openAsks()[0]!;
+
+      first.d.userInput(ORCH, "please restart the daemon");
+      expect(await first.d.host.restartApproved()).toBe(true);
+      expect(await first.d.host.restartDaemon()).toContain("restarting");
+      // The replacement is the installed kmalu in wait mode, launched before the old daemon is gone.
+      expect(fake.launched).toEqual([{ cmd: daemonCommand(config.dir, true), dir: config.dir }]);
+      expect(fake.launched[0]!.cmd).toContain("--wait-for-lock");
+      expect(first.d.restartApproved).toBe(false);
+      await first.d.stopped;
+      running.splice(running.indexOf(first.d), 1);
+      expect(existsSync(first.d.socketPath)).toBe(false);
+
+      const second = await start(config, fakes);
+      expect(second.d.bus.openAsks().map((a) => a.id)).toEqual([ask.id]);
+      expect(second.d.runners.has("app-3")).toBe(true);
+      expect(second.d.tasks.get("app-3")?.branch).toBe("kmalu/app-3");
+    });
+
+    test("a restart with nothing open brings the orchestrator back", async () => {
+      const config = workspace();
+      const fakes = new FakeAgents({});
+      const first = await start(config, fakes, new FakeHerd(), { launch: launcher().launch });
+      first.d.restart();
+      await first.d.stopped;
+      running.splice(running.indexOf(first.d), 1);
+      const second = await start(config, fakes);
+      expect(second.d.runners.has(ORCH)).toBe(true);
+      expect(second.d.bus.openAsks()).toEqual([]);
+    });
+
+    test("the orchestrator's restart_daemon needs the user's word: refused first and for negations, allowed after 'restart'", async () => {
+      const config = workspace();
+      const results: string[] = [];
+      const fakes = new FakeAgents({
+        [ORCH]: async (t) => {
+          if (/fire|restart/i.test(t.input)) results.push((await t.call("restart_daemon")).text);
+        },
+      });
+      const fake = launcher();
+      const { d } = await start(config, fakes, new FakeHerd(), { launch: fake.launch });
+      const idle = () => d.runners.get(ORCH)!.whenIdle();
+      d.userInput(ORCH, "fire");
+      await until(() => results.length === 1, "first call");
+      await idle();
+      expect(results[0]).toContain('has not said "restart"');
+      expect(fake.launched).toHaveLength(0);
+      // Negations and other uses of the word do not count.
+      for (const [i, text] of ["don't restart the daemon", "why did it restart?", "restart the worker"].entries()) {
+        d.userInput(ORCH, text);
+        await until(() => results.length === i + 2, text);
+        await idle();
+        expect(results[i + 1]).toContain('has not said "restart"');
+      }
+      // The user said restart, but the next message does not: the approval is gone again.
+      d.userInput(ORCH, "restart");
+      await until(() => results.length === 5, "approved call");
+      expect(fake.launched).toHaveLength(1);
+      await d.stopped;
+      running.splice(running.indexOf(d), 1);
+      expect(results[4]).toContain("restarting");
+    });
+
+    test("an inherited INVOCATION_ID does not stop a restart of a daemon that is not run by kmalu service", async () => {
+      const config = workspace();
+      const fake = launcher();
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch, env: { INVOCATION_ID: "x" }, platform: "linux", cgroup: "0::/system.slice/ci.service\n" });
+      d.restart();
+      expect(fake.launched).toHaveLength(1);
+      await d.stopped;
+      running.splice(running.indexOf(d), 1);
+    });
+
+    test("under a service manager restart refuses with the service command and starts nothing", async () => {
+      const config = workspace();
+      const fake = launcher();
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch, platform: "linux", cgroup: `0::/user.slice/user@1000.service/app.slice/kmalu.${config.workspace.name}.service\n` });
+      expect(() => d.restart()).toThrow(`systemctl --user restart kmalu.${config.workspace.name}.service`);
+      expect(fake.launched).toHaveLength(0);
+      await Bun.sleep(120);
+      expect(existsSync(d.socketPath)).toBe(true);
+    });
+
+    test("without the user's word the host refuses and launches nothing", async () => {
+      const config = workspace();
+      const fake = launcher();
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch });
+      expect(d.restartApproved).toBe(false);
+      await expect(d.host.restartDaemon()).rejects.toThrow('has not said "restart"');
+      expect(fake.launched).toHaveLength(0);
+    });
+
+    test("a replacement that cannot launch leaves the daemon running and reports why", async () => {
+      const config = workspace();
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), {
+        launch: () => {
+          throw new Error("the installed kmalu is missing at /x/kmalu");
+        },
+      });
+      expect(() => d.restart()).toThrow("the installed kmalu is missing");
+      await Bun.sleep(120);
+      expect(existsSync(d.socketPath)).toBe(true);
+
+      const cli = await connect(d.socketPath);
+      cli.send({ type: "hello", v: PROTOCOL_VERSION, client: "cli" });
+      await cli.wait((m) => m.type === "welcome");
+      cli.send({ type: "restart" });
+      expect(await cli.wait((m) => m.type === "error")).toMatchObject({ re: "restart", message: expect.stringContaining("missing") });
+      cli.close();
+    });
+
+    test("kmalu restart over the socket: ok, then the old daemon stops; views may not restart", async () => {
+      const config = workspace();
+      const fake = launcher();
+      const { d } = await start(config, new FakeAgents({}), new FakeHerd(), { launch: fake.launch });
+      const view = await connect(d.socketPath);
+      view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+      await view.wait((m) => m.type === "welcome");
+      view.send({ type: "restart" });
+      expect(await view.wait((m) => m.type === "error")).toMatchObject({ re: "restart" });
+      expect(fake.launched).toHaveLength(0);
+      view.close();
+
+      const cli = await connect(d.socketPath);
+      cli.send({ type: "hello", v: PROTOCOL_VERSION, client: "cli" });
+      await cli.wait((m) => m.type === "welcome");
+      cli.send({ type: "restart" });
+      expect(await cli.wait((m) => m.type === "ok")).toMatchObject({ re: "restart" });
+      await d.stopped;
+      running.splice(running.indexOf(d), 1);
+      expect(fake.launched).toHaveLength(1);
+      // A second restart request while one runs is refused, not doubled.
+      expect(() => d.restart()).toThrow("already stopping");
+    });
   });
 
   test("socket: mode 0600, a view follows an agent and types to it; a bad token is refused", async () => {

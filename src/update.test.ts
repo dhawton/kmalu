@@ -67,7 +67,7 @@ exit "$DOWNLOAD_EXIT"
     const { installed, inode, result } = fixture();
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
-    expect(result.stdout.toString()).toBe("restart the daemon: kmalu stop <dir> && kmalu start <dir>\n");
+    expect(result.stdout.toString()).toBe("restart the daemon: kmalu restart <dir>\n");
     expect(statSync(installed).ino).not.toBe(inode);
     expect(statSync(installed).mode & 0o7777).toBe(0o755);
     expect(readFileSync(installed, "utf8")).toBe(candidate);

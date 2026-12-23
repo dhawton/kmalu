@@ -50,6 +50,10 @@ export interface Host {
   prApproved(pr: number, repo?: string): Promise<boolean>;
   /** Does the project's `lgtm` action (comment, merge or off). */
   lgtm(input: { pr: number; repo?: string; project?: string }): Promise<string>;
+  /** True only when the user's latest message to the orchestrator said "restart". */
+  restartApproved(): Promise<boolean>;
+  /** Start a replacement daemon and stop this one. The agents restore from saved state. */
+  restartDaemon(): Promise<string>;
   reviewRun(input: ReviewRunInput): Promise<string>;
   /** `git fetch origin` in the caller's task worktree, run by the daemon (outside any worker sandbox). */
   gitFetch(input: { caller: string }): Promise<string>;

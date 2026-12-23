@@ -1,4 +1,3 @@
-import { selfCommand } from "../self";
 // The kmalu daemon: one process per workspace. It holds the bus, the router, every agent's loop and the socket that
 // views and tool relays connect to.
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +14,9 @@ import { FileState, Router, statePath, type Assignment, type RetryPolicy, type S
 import { startRelay, type RelayHandle } from "../relay";
 import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
+import { selfCommand } from "../self";
 import { AgentRunner, type RunnerHost } from "./agent";
+import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
 import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
@@ -47,6 +48,12 @@ export interface DaemonOptions {
   /** How long a review may run before missing reviewers count as failed. */
   reviewTimeoutMs?: number;
   socketPath?: string;
+  /** Starts the replacement daemon on restart. Default: the installed kmalu, detached. Tests pass a fake. */
+  launch?: Launcher;
+  /** Environment, platform and cgroup text used to spot `kmalu service`. Default: this process. */
+  env?: Record<string, string | undefined>;
+  platform?: string;
+  cgroup?: string;
 }
 
 interface SavedAgent {
@@ -69,6 +76,9 @@ interface SavedState {
 }
 
 export class DaemonLockedError extends Error {}
+
+/** The user asks for a restart: the message starts with "restart" (after "please", "ok" ...). "don't restart" does not count. */
+const RESTART_REQUEST = /^\s*(?:(?:please|pls|ok|okay|yes|go ahead and)[,\s]+)*restart(?:\s+(?:the\s+)?(?:kmalu\s+)?(?:daemon|kmalu|it|now|please))*\s*[.!]?\s*$/i;
 
 export function kmaluDir(config: Config) {
   return join(config.dir, ".kmalu");
@@ -98,6 +108,9 @@ export class Daemon {
   private retryTimer?: ReturnType<typeof setInterval>;
   private scriptTools: ScriptToolSpec[] = [];
   private stopping = false;
+  private restarting = false;
+  /** The user's latest message to the orchestrator said "restart". Cleared by a restart. */
+  restartApproved = false;
   private relay: RelayHandle | null = null;
   private questionIds = "";
   private loaded = false;
@@ -208,16 +221,37 @@ export class Daemon {
     this.stopping = true;
     clearInterval(this.healthTimer);
     clearInterval(this.retryTimer);
-    const reviewsStopped = this.host?.stopAll();
-    this.save();
-    await Promise.all([...this.runners.values()].map((r) => r.stop()));
-    await reviewsStopped;
-    rmSync(this.tokenDir, { recursive: true, force: true });
-    await this.relay?.stop().catch(() => {});
-    this.save();
-    this.server?.stop();
-    this.lock?.release();
-    this.stoppedPromise.resolve();
+    try {
+      const reviewsStopped = this.host?.stopAll();
+      this.save();
+      await Promise.all([...this.runners.values()].map((r) => r.stop()));
+      await reviewsStopped;
+      rmSync(this.tokenDir, { recursive: true, force: true });
+      await this.relay?.stop().catch(() => {});
+      this.save();
+    } finally {
+      // Release the socket and the lock even when a step failed, so a replacement is not left waiting.
+      this.server?.stop();
+      this.lock?.release();
+      this.stoppedPromise.resolve();
+    }
+  }
+
+  /**
+   * Start a replacement daemon, then stop this one (state saved, agents stopped, lock and socket released). The
+   * replacement waits for the lock, then restores agents, tasks, open asks and reviews from the saved state.
+   * Throws, and keeps running, when the replacement cannot be launched.
+   */
+  restart(): void {
+    if (this.stopping || this.restarting) throw new Error("the daemon is already stopping or restarting");
+    const managed = serviceRestartCommand(this.config.workspace.name, { env: this.opts.env, platform: this.opts.platform, cgroup: this.opts.cgroup });
+    if (managed) throw new Error(`this daemon runs under kmalu service, which would not keep a replacement. Run: ${managed}`);
+    const cmd = daemonCommand(this.config.dir, true);
+    (this.opts.launch ?? launchDetached)(cmd, this.config.dir);
+    this.restarting = true;
+    this.restartApproved = false;
+    // A short delay lets the caller's answer (a tool result or `ok`) leave the socket first.
+    setTimeout(() => void this.stop().catch((e) => console.error(`kmalu daemon: stop failed: ${(e as Error).message}`)), 50);
   }
 
   // ---- agents -----------------------------------------------------------------------------------------------------
@@ -382,6 +416,7 @@ export class Daemon {
 
   /** "lgtm 12" or "lgtm owner/repo#12" from the user approves that PR for the `lgtm` tool. */
   private noteApprovals(text: string) {
+    this.restartApproved = RESTART_REQUEST.test(text);
     for (const m of text.matchAll(/\blgtm\s+(?:([\w.-]+\/[\w.-]+)#|#)?(\d+)\b/gi)) {
       this.approvedPrs.add(m[1] ? `${m[1]}#${m[2]}` : m[2]!);
     }
@@ -651,6 +686,15 @@ export class Daemon {
       case "shutdown":
         c.send({ type: "ok", re: "shutdown" });
         void this.stop();
+        return;
+      case "restart":
+        if (c.state.kind !== "cli") return fail("only `kmalu restart` may restart the daemon");
+        try {
+          this.restart();
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+        c.send({ type: "ok", re: "restart" });
         return;
       default:
         return fail(`a ${String(c.state.kind)} client cannot send ${m.type}`);

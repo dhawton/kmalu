@@ -6,6 +6,7 @@ import { Bus, type BusEvent } from "../bus/bus";
 import { HashLog } from "../bus/log";
 import { parseConfig } from "../config";
 import { defaultsRaw } from "../testing/config";
+import { RelayError } from "./client";
 import { RelayConfigSchema, startRelay, tokenSource, type Relay, type RelayEvent, type RelayHandle, type RelayReply } from "./index";
 
 const TOKEN = "tok-secret-1234567890";
@@ -79,6 +80,12 @@ const until = async (cond: () => boolean, ms = 3000) => {
   }
 };
 
+/** A reply long-poll that waits until the relay stops. */
+const idleClaim: Relay["claim"] = (_wait, signal) =>
+  new Promise<RelayReply[]>((resolve) => {
+    signal!.addEventListener("abort", () => resolve([]), { once: true });
+  });
+
 function start(extra: Record<string, unknown> = {}, relay?: Relay, queueFile?: string) {
   const config = RelayConfigSchema.parse({
     enabled: true,
@@ -118,9 +125,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await handle?.stop();
+  // stop() waits for the relay's in-flight events, status and ack requests, which do not take the abort signal
+  // (each has a 20 s timeout). Close the fake's connections right after stop() starts, so such a request fails at
+  // once and the hook cannot outlast the 5 s hook limit.
+  const stopping = handle?.stop();
   handle = null;
   fake.server.stop(true);
+  await stopping;
 });
 
 const ask = (text = "Which db?", kind: "question" | "blocked" | "escalation" = "question") =>
@@ -286,23 +297,43 @@ describe("durable queue", () => {
   });
 
   test("events survive a restart, in order, and go out once the relay answers", async () => {
+    // In-memory relays: delivery uses no sockets. The test waits on its attempt and delivery events, not on time.
     const f = queueFile();
-    fake.eventScript = Array(1000).fill(503);
-    start({}, undefined, f);
+    const attempt = Promise.withResolvers<void>();
+    const refuse = (): Relay => ({
+      events: async () => {
+        attempt.resolve();
+        throw new RelayError("/bridge/events: HTTP 503", 503);
+      },
+      status: async () => {},
+      claim: idleClaim,
+      ack: async () => {},
+    });
+    start({}, refuse(), f);
     ask("first");
     ask("second");
-    await until(() => fake.events.length >= 1);
+    await attempt.promise; // the relay tried and was refused: both events are still on disk
     await handle!.stop();
     handle = null;
     expect(stored(f).map((e) => e.title)).toEqual(["first", "second"]);
 
-    fake.eventScript = [];
-    fake.events = [];
-    start({}, undefined, f);
-    await until(() => fake.allSent().length === 2);
-    expect(fake.allSent().map((e) => e.title)).toEqual(["first", "second"]);
+    const delivered: string[] = [];
+    const done = Promise.withResolvers<void>();
+    const answering: Relay = {
+      events: async (events) => {
+        delivered.push(...events.map((e) => e.title));
+        if (delivered.length >= 2) done.resolve();
+      },
+      status: async () => {},
+      claim: idleClaim,
+      ack: async () => {},
+    };
+    const restarted = start({}, answering, f);
+    await done.promise;
+    await restarted.flush();
+    expect(delivered).toEqual(["first", "second"]);
     expect(lines.some((l) => l.includes("recovered 2"))).toBe(true);
-    await until(() => stored(f).length === 0);
+    expect(stored(f)).toEqual([]);
   });
 
   test("a corrupt queue file is ignored, not a crash", async () => {

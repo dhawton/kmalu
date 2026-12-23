@@ -62,7 +62,7 @@ export function updateMain(args: string[], out: (message: string) => void, err: 
     const asset = RELEASE_ASSETS[target];
     if (!asset) throw new Error(`no release asset for ${target}`);
     installLatest(realpathSync(process.execPath), asset);
-    out("restart the daemon: kmalu stop <dir> && kmalu start <dir>");
+    out("restart the daemon: kmalu restart <dir>");
     return 0;
   } catch (error) {
     err(`kmalu update: ${error instanceof Error ? error.message : String(error)}`);

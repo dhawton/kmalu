@@ -5,6 +5,7 @@ One `kmalu daemon` runs per workspace. It holds the message bus, the router, eve
 ```
 kmalu start [dir]    daemon in the background (if not running) + `kmalu view orchestrator` in this terminal
 kmalu stop [dir]     stop the daemon and all agents
+kmalu restart [dir]  restart the daemon on the installed binary; agents, tasks, asks and reviews come back
 kmalu daemon [dir]   the daemon in the foreground (launchd runs this)
 kmalu status [dir]   live status from the daemon
 ```
@@ -88,7 +89,20 @@ After a restart the daemon re-registers the saved agents, rebuilds the message i
 questions from the log, and puts the waiting messages back in their queues. A blocking ask comes back
 non-blocking: the answer is delivered to the worker as a message. Each agent resumes its backend session on the same
 model (`resumeId`); if the backend cannot resume, the new session gets a hand-over. An agent that died in the
-middle of a turn gets a "carry on" notice. A running review does not survive a restart; the orchestrator is told.
+middle of a turn gets a "carry on" notice. An open review resumes once its reviewers are back; a reviewer that cannot resume is reported to the orchestrator as lost.
+
+`kmalu restart [dir]` does this in one step. The daemon saves its state, stops its agents, and starts a replacement
+from the binary that is on disk now, also when `kmalu update` replaced the running one. The replacement waits up to a
+minute for the old daemon to release the workspace lock and socket. The command ends when the new daemon answers, or
+says what to do (the error, or `.kmalu/daemon.log`). If the replacement cannot be launched, the old daemon keeps
+running. A daemon run by `kmalu service` refuses and prints the service manager command to use instead (systemd or
+launchd would not keep a replacement started by the old daemon). It finds the service by the unit `kmalu.<name>.service`
+or the launchd job `kmalu.<name>`; save the unit under that name. The orchestrator has the same step as the `restart_daemon` tool. It works only when the user's latest message
+to the orchestrator said "restart", and only once.
+
+Open views show `reconnecting` while the daemon is away and retry for up to 30 seconds. When it is back they follow
+the same agent again and show only transcript they have not shown. Text typed while the daemon was away is not sent.
+After 30 seconds the view restores the terminal and exits.
 
 ## Health and covered escalation
 

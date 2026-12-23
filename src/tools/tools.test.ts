@@ -59,7 +59,7 @@ describe("tool sets", () => {
     const { client } = await connect("orchestrator", "orch");
     const list = await names(client);
     expect(list).toEqual(
-      ["answer", "ask_user", "gh_read", "greet", "lgtm", "log", "order", "peers", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
+      ["answer", "ask_user", "gh_read", "greet", "lgtm", "log", "order", "peers", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
     );
     for (const n of list) expect(n).not.toMatch(/shell|bash|exec|edit|write|patch|command|terminal/i);
   });
@@ -186,6 +186,23 @@ describe("host tools", () => {
     expect((await orch.call("task_status")).text).toContain("status all");
     expect((await orch.call("gh_read", { kind: "pr", action: "view", number: 5 })).text).toBe("gh pr view 5");
     expect((await orch.call("task_start", { project: "x", brief: "y", type: "weird" })).isError).toBe(true);
+  });
+
+  test("restart_daemon works only when the host says the user said restart, and only for the orchestrator", async () => {
+    const orch = await connect("orchestrator", "orch");
+    const no = await orch.call("restart_daemon");
+    expect(no.isError).toBe(true);
+    expect(no.text).toContain('has not said "restart"');
+    expect(host.calls.some((c) => c.method === "restartDaemon")).toBe(false);
+    host.restartOk = true;
+    expect((await orch.call("restart_daemon")).text).toBe("restarting");
+    expect(host.calls.filter((c) => c.method === "restartDaemon")).toHaveLength(1);
+
+    for (const [role, id] of [["worker", "w1"], ["reviewer", "r1"]] as const) {
+      const other = await connect(role, id);
+      expect((await other.call("restart_daemon")).isError).toBe(true);
+    }
+    expect(host.calls.filter((c) => c.method === "restartDaemon")).toHaveLength(1);
   });
 
   test("lgtm works only when the host says the user approved that PR number", async () => {

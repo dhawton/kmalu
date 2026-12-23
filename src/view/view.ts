@@ -14,6 +14,10 @@ export interface ViewOptions {
   /** Lines of text printed before anything else (e.g. the logo). */
   banner?: string | null;
   tail?: number;
+  /** How long a lost daemon connection is retried before the view ends. Default 30 s. */
+  reconnectMs?: number;
+  /** Pause between reconnect attempts. Default 500 ms. */
+  retryMs?: number;
 }
 
 export interface RunningView {
@@ -42,11 +46,23 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   const done = new Promise<number>((r) => (exit = r));
   let finished = false;
   let sock: Awaited<ReturnType<typeof Bun.connect>> | null = null;
+  /** Counts connections, so a late event of a dead socket is ignored. */
+  let generation = 0;
+  let reconnecting = false;
+  let needSubscribe = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set while a reconnect attempt waits for its welcome (true) or for its socket to close (false). */
+  let attempt: ((welcomed: boolean) => void) | null = null;
+  /** When the last transcript data arrived. After a reconnect only newer entries are shown. */
+  let lastReceived = "";
+  let cutoff: string | null = null;
 
   const send = (m: ClientMessage) => sock?.write(encode(m));
   const finish = (code: number, line?: string) => {
     if (finished) return;
     finished = true;
+    clearTimeout(retryTimer);
+    attempt?.(false);
     screen.close();
     if (line) o.out.write(`${line}\n`);
     sock?.end();
@@ -62,6 +78,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       question: q ? { q, more: state.questions.length - 1 } : null,
       input: editor.text,
       partial: state.partial,
+      reconnecting,
     });
   };
   const apply = (evs: ViewEvent[]) => {
@@ -75,10 +92,11 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
 
   let gotWelcome = false;
   let firstAnswer = true;
-  const decoder = new LineDecoder<DaemonMessage>((m) => {
+  const handle = (m: DaemonMessage) => {
     switch (m.type) {
       case "welcome":
         gotWelcome = true;
+        if (attempt) attempt(true);
         send({ type: "status" });
         break;
       case "status": {
@@ -89,8 +107,13 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         }
         agentId = a.id;
         const first = !state.header.role || state.header.role === "?";
-        apply([headerEvent(a), ...m.questions.map(questionEvent)]);
-        if (first) send({ type: "subscribe", agent: a.id, tail: o.tail });
+        const ids = new Set(m.questions.map((q) => q.id));
+        const closed: ViewEvent[] = state.questions.filter((q) => !ids.has(q.id)).map((q) => ({ kind: "question_closed", id: q.id }));
+        apply([headerEvent(a), ...closed, ...m.questions.map(questionEvent)]);
+        if (first || needSubscribe) {
+          needSubscribe = false;
+          send({ type: "subscribe", agent: a.id, tail: o.tail });
+        }
         break;
       }
       case "agents": {
@@ -105,10 +128,18 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         break;
       }
       case "history":
-        if (m.agent === agentId) apply(m.entries.flatMap(entryEvents));
+        if (m.agent === agentId) {
+          // After a reconnect the daemon sends the whole tail again. Show only what this view has not shown yet.
+          const fresh = cutoff === null ? m.entries : m.entries.filter((e) => e.ts > cutoff!);
+          cutoff = null;
+          lastReceived = new Date().toISOString();
+          apply(fresh.flatMap(entryEvents));
+          if (!fresh.length) screen.repaint();
+        }
         break;
       case "event":
         if (m.agent === agentId) {
+          lastReceived = new Date().toISOString();
           apply(agentEvents(m.event));
           if (firstAnswer && m.event.type === "turn_end") {
             firstAnswer = false;
@@ -125,27 +156,83 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       default:
         break; // unknown or not for a view: ignore
     }
-  });
+  };
 
-  try {
-    sock = await Bun.connect({
-      unix: socketPath(o.dir),
-      socket: {
-        data: (_s, d) => decoder.push(d),
-        close: () => {
-          if (finished) return;
-          finish(1, gotWelcome ? "kmalu: the daemon closed the connection. Run `kmalu view` again when it is back." : notRunningMessage(o.dir));
-        },
-        error: () => {},
-      },
+  /** Open the socket and say hello. False when nobody listens. */
+  const attach = async (): Promise<boolean> => {
+    const mine = ++generation;
+    const decoder = new LineDecoder<DaemonMessage>((m) => {
+      if (mine === generation && !finished) handle(m);
     });
-  } catch {
-    return { error: notRunningMessage(o.dir) };
-  }
-  send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    try {
+      sock = await Bun.connect({
+        unix: socketPath(o.dir),
+        socket: {
+          data: (_s, d) => decoder.push(d),
+          close: () => {
+            if (finished || mine !== generation) return;
+            if (!gotWelcome) return finish(1, notRunningMessage(o.dir));
+            if (attempt) return attempt(false);
+            void reconnect();
+          },
+          error: () => {},
+        },
+      });
+    } catch {
+      return false;
+    }
+    if (finished) {
+      sock?.end();
+      return false;
+    }
+    send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    return true;
+  };
+
+  /** The socket was lost. Retry until it works or `reconnectMs` pass. Terminal cleanup stays in `finish`. */
+  const reconnect = async () => {
+    if (reconnecting || finished) return;
+    reconnecting = true;
+    cutoff = lastReceived || null;
+    refresh();
+    const deadline = Date.now() + (o.reconnectMs ?? 30_000);
+    while (!finished && Date.now() < deadline) {
+      if (await attach()) {
+        const welcomed = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), Math.max(1, deadline - Date.now()));
+          attempt = (ok) => {
+            clearTimeout(timer);
+            resolve(ok);
+          };
+        });
+        attempt = null;
+        if (finished) return;
+        if (welcomed) {
+          reconnecting = false;
+          needSubscribe = true;
+          // Text the old daemon was still streaming will not finish: the notice flushes it as a line.
+          apply([{ kind: "notice", text: "reconnected" }]);
+          screen.repaint();
+          return;
+        }
+        sock?.end();
+      }
+      if (finished) return;
+      await new Promise<void>((resolve) => {
+        retryTimer = setTimeout(resolve, o.retryMs ?? 500);
+      });
+    }
+    finish(1, "kmalu: could not reconnect to the daemon in time. Run `kmalu view` again when it is back.");
+  };
+
+  if (!(await attach())) return { error: notRunningMessage(o.dir) };
   refresh();
 
   const submit = (text: string) => {
+    if (reconnecting) {
+      apply([{ kind: "notice", text: "reconnecting: your input was not sent" }]);
+      return;
+    }
     const q = isOrchestrator(agentId) ? state.questions[0] : undefined;
     if (q) {
       if (q.approval && text !== "yes" && text !== "no") {
@@ -180,6 +267,10 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
           const q = state.questions[0];
           if (q) submit(q.options[a.index] ?? "");
         } else if (a.kind === "interrupt") {
+          if (reconnecting) {
+            apply([{ kind: "notice", text: "reconnecting: the interrupt was not sent" }]);
+            continue;
+          }
           send({ type: "interrupt", agent: agentId });
           apply([{ kind: "info", text: "(interrupt sent; Ctrl-D leaves the view, the agent keeps running)" }]);
         } else if (a.kind === "quit") finish(0, "kmalu: view closed. The agent keeps running.");
