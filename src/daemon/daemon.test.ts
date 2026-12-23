@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { ClaudeBackend } from "../backend/claude";
 import { ORCH } from "../bus";
 import type { Config } from "../config";
 import { makeConfig } from "../testing/config";
@@ -12,7 +13,7 @@ import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
-import { SOCKET_ENV, TOKEN_ENV } from "./relay";
+import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
 
 const running: Daemon[] = [];
@@ -563,7 +564,33 @@ describe("kmalu tools (the MCP relay process)", () => {
     const { d } = await start(config, new FakeAgents({}));
     await d.host.taskStart({ project: "app", brief: "x", id: "app-10" });
     const spec = d.mcpSpec("app-10");
-    const transport = new StdioClientTransport({ command: process.execPath, args: [CLI_PATH, "tools"], env: { ...(process.env as Record<string, string>), ...spec.env } });
+    const file = spec.env![TOKEN_FILE_ENV]!;
+    const token = readFileSync(file, "utf8");
+    expect(token).toMatch(/^[0-9a-f]{32}$/);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dirname(file)).mode & 0o777).toBe(0o700);
+
+    const bin = join(config.dir, "bin");
+    mkdirSync(bin);
+    symlinkSync(join(import.meta.dir, "../backend/fixtures/cli.ts"), join(bin, "claude"));
+    const argvFile = join(bin, "argv.json");
+    const claude = new ClaudeBackend({ backend: "claude", key: "test", model: "model", provider: "anthropic", auth: { kind: "login" } });
+    try {
+      await claude.start({
+        role: "worker", cwd: config.dir, systemPrompt: "", mcpServers: [spec],
+        env: { PATH: bin + ":" + dirname(process.execPath), TEST_ARGV_FILE: argvFile, TEST_ROLE: "worker" },
+      });
+      expect((await Array.fromAsync(claude.send("ok"))).at(-1)?.type).toBe("turn_end");
+    } finally {
+      await claude.stop();
+    }
+    const argvJson = readFileSync(argvFile, "utf8");
+    expect(argvJson.includes(token)).toBe(false);
+    const argv: string[] = JSON.parse(argvJson);
+    const relayEnv = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!).mcpServers.kmalu.env;
+    expect(relayEnv).toEqual({ [SOCKET_ENV]: d.socketPath, [TOKEN_FILE_ENV]: file });
+    expect(relayEnv[TOKEN_ENV]).toBeUndefined();
+    const transport = new StdioClientTransport({ command: process.execPath, args: [CLI_PATH, "tools"], env: relayEnv });
     const client = new McpClient({ name: "test", version: "1" });
     await client.connect(transport);
     try {
@@ -577,6 +604,33 @@ describe("kmalu tools (the MCP relay process)", () => {
     } finally {
       await client.close();
     }
-    expect(spec.env![TOKEN_ENV]).toMatch(/^[0-9a-f]{32}$/);
+    await d.removeAgent("app-10");
+    expect(existsSync(file)).toBe(false);
+    const orchFile = d.mcpSpec(ORCH).env![TOKEN_FILE_ENV]!;
+    expect(existsSync(orchFile)).toBe(true);
+    await d.stop();
+    expect(existsSync(orchFile)).toBe(false);
+  });
+
+  test("a failed backend start clears the handoff file", async () => {
+    const fakes = new FakeAgents({});
+    const files: string[] = [];
+    const { d } = await start(workspace(), fakes, new FakeHerd(), {
+      backend: (spec, role, access) => {
+        const backend = fakes.factory(spec, role, access);
+        backend.start = async (opts) => {
+          const file = opts.mcpServers[0]!.env![TOKEN_FILE_ENV]!;
+          expect(existsSync(file)).toBe(true);
+          files.push(file);
+          throw new Error("fixture startup failure");
+        };
+        return backend;
+      },
+    });
+    const runner = d.runners.get(ORCH)!;
+    runner.input("start");
+    await runner.whenIdle();
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.every((file) => !existsSync(file))).toBe(true);
   });
 });

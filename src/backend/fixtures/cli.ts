@@ -2,6 +2,7 @@
 // Replay the JSON lines in docs/spike. Only synthetic credentials reach this fixture.
 import { strict as assert } from "node:assert";
 const args = Bun.argv.slice(2);
+if (process.env.TEST_ARGV_FILE) await Bun.write(process.env.TEST_ARGV_FILE, JSON.stringify(args));
 const flag = (name: string) => args[args.indexOf(name) + 1]!;
 const send = (frame: object) => console.log(JSON.stringify(frame));
 const notify = (method: string, params: object) => send({ method, params });

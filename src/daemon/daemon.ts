@@ -1,7 +1,7 @@
 import { selfCommand } from "../self";
 // The kmalu daemon: one process per workspace. It holds the bus, the router, every agent's loop and the socket that
 // views and tool relays connect to.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ClaudeBackend } from "../backend/claude";
 import { CodexBackend } from "../backend/codex";
@@ -19,7 +19,7 @@ import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from 
 import type { Herd } from "./herdr";
 import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
-import { SOCKET_ENV, TOKEN_ENV } from "./relay";
+import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 
 export { CLI_PATH } from "../self";
@@ -128,13 +128,18 @@ export class Daemon {
     try {
       await this.boot();
     } catch (e) {
-      lock.release();
-      this.lock = undefined;
+      try {
+        rmSync(this.tokenDir, { recursive: true, force: true });
+      } finally {
+        lock.release();
+        this.lock = undefined;
+      }
       throw e;
     }
   }
 
   private async boot() {
+    rmSync(this.tokenDir, { recursive: true, force: true }); // left over from a daemon that died
     const log = new HashLog(join(this.dir, "messages.jsonl"));
     this.router = new Router(this.config, { state: new FileState(statePath(this.config.dir)), log: (r) => this.logSwitch(r) });
     this.bus = new Bus({
@@ -206,6 +211,7 @@ export class Daemon {
     this.save();
     await Promise.all([...this.runners.values()].map((r) => r.stop()));
     await reviewsStopped;
+    rmSync(this.tokenDir, { recursive: true, force: true });
     await this.relay?.stop().catch(() => {});
     this.save();
     this.server?.stop();
@@ -252,6 +258,7 @@ export class Daemon {
     this.runners.delete(id);
     await r.stop();
     for (const [t, a] of this.tokens) if (a === id) this.tokens.delete(t);
+    rmSync(this.tokenFile(id), { force: true });
     this.lastActivity.delete(id);
     this.tools.delete(id);
     if (this.bus.has(id)) this.bus.unregister(id);
@@ -265,6 +272,7 @@ export class Daemon {
       router: this.router,
       backend: (spec, role, access) => (this.opts.backend ?? defaultBackend)(spec, role, access),
       mcp: (id) => this.mcpSpec(id),
+      clearMcp: (id) => rmSync(this.tokenFile(id), { force: true }),
       emit: (id, e) => this.emitAgent(id, e),
       notice: (text) => this.notice(text),
       save: () => this.save(),
@@ -293,7 +301,22 @@ export class Daemon {
   mcpSpec(agentId: string): McpServerSpec {
     const token = [...this.tokens].find(([, a]) => a === agentId)?.[0];
     if (!token) throw new Error(`no token for ${agentId}`);
-    return { name: "kmalu", command: this.opts.toolCommand ?? selfCommand("tools"), env: { [SOCKET_ENV]: this.socketPath, [TOKEN_ENV]: token } };
+    // The token goes in a private file, not in the env: backends put the MCP env into process arguments.
+    const file = this.tokenFile(agentId);
+    mkdirSync(this.tokenDir, { recursive: true, mode: 0o700 });
+    if (!existsSync(file)) {
+      writeFileSync(file, token, { mode: 0o600, flag: "wx" });
+      chmodSync(file, 0o600);
+    }
+    return { name: "kmalu", command: this.opts.toolCommand ?? selfCommand("tools"), env: { [SOCKET_ENV]: this.socketPath, [TOKEN_FILE_ENV]: file } };
+  }
+
+  private get tokenDir() {
+    return join(this.dir, "tokens");
+  }
+
+  private tokenFile(agentId: string) {
+    return join(this.tokenDir, `agent-${encodeURIComponent(agentId)}`);
   }
 
   /**

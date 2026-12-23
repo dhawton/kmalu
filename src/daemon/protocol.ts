@@ -9,7 +9,7 @@
 // Session:
 //   1. The client sends `hello` first. The daemon answers `welcome`, or `error` and closes.
 //   2. A tool relay sends `hello { client: "tools", token }`. The token is per agent and per daemon run; it is given
-//      to the relay as the env var KMALU_TOKEN. With it the relay acts as that agent only, and may send only
+//      to the relay through the private file named by KMALU_TOKEN_FILE. The relay acts as that agent only and may send
 //      `tools_list`, `tool_call` and `tool_cancel`.
 //   3. A view or CLI sends `hello { client: "view" | "cli" }` with no token. It may not call tools.
 //

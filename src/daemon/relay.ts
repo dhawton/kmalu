@@ -1,6 +1,7 @@
 // `kmalu tools`: the MCP server each backend spawns. It holds no state and no bus: it passes the tool list and each
-// tool call to the daemon over the socket, with the agent's token (KMALU_TOKEN). The daemon runs the tool as that
+// tool call to the daemon over the socket, with the agent's token. The daemon runs the tool as that
 // agent only, so a model cannot act as another agent.
+import { readFileSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -10,6 +11,21 @@ import { connect, type Client } from "./server";
 
 export const TOKEN_ENV = "KMALU_TOKEN";
 export const SOCKET_ENV = "KMALU_SOCKET";
+/** The token itself stays out of process arguments: the env names a private (0600) file that holds it. */
+export const TOKEN_FILE_ENV = "KMALU_TOKEN_FILE";
+
+/** The agent token from KMALU_TOKEN_FILE (or KMALU_TOKEN when set directly). */
+export function readToken(env: Record<string, string | undefined>): string | undefined {
+  const file = env[TOKEN_FILE_ENV];
+  if (file) {
+    try {
+      return readFileSync(file, "utf8").trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return env[TOKEN_ENV];
+}
 
 /** Connect to the daemon as the token's agent. Throws with the daemon's reason when it refuses. */
 export async function toolClient(socketPath: string, token: string): Promise<Client> {
@@ -63,9 +79,9 @@ export async function serveRelay(client: Client, transport: Transport): Promise<
 /** Entry point of `kmalu tools`. Exits when the daemon goes away. */
 export async function relayMain(env = process.env): Promise<number> {
   const socket = env[SOCKET_ENV];
-  const token = env[TOKEN_ENV];
+  const token = readToken(env);
   if (!socket || !token) {
-    console.error(`kmalu tools: ${SOCKET_ENV} and ${TOKEN_ENV} must be set (the daemon sets them)`);
+    console.error(`kmalu tools: set ${SOCKET_ENV} and provide a readable ${TOKEN_FILE_ENV} or set ${TOKEN_ENV}`);
     return 2;
   }
   let client: Client;
