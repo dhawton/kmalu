@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "bin": { "kmalu": "src/cli.ts" },
+  "bin": {
+    "kmalu": "src/cli.ts"
+  },
   "scripts": {
     "test": "bun test src",
     "typecheck": "bunx tsc --noEmit"
@@ -13,6 +15,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@types/bun": "latest",
     "typescript": "^7"
   }
