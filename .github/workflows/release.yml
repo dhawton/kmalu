@@ -34,6 +34,7 @@ jobs:
           bun build --compile --target=bun-linux-x64 src/cli.ts --outfile dist/kmalu-linux-x64
           expected="kmalu ${GITHUB_REF_NAME#v} (build $GITHUB_RUN_NUMBER, $(git rev-parse --short=7 HEAD))"
           [[ "$(dist/kmalu-linux-x64 --version)" == "$expected" ]]
+          bun scripts/smoke-compiled.ts dist/kmalu-linux-x64
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

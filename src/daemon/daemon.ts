@@ -1,3 +1,4 @@
+import { selfCommand } from "../self";
 // The kmalu daemon: one process per workspace. It holds the bus, the router, every agent's loop and the socket that
 // views and tool relays connect to.
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
@@ -21,7 +22,7 @@ import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, t
 import { SOCKET_ENV, TOKEN_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 
-export const CLI_PATH = join(import.meta.dir, "..", "cli.ts");
+export { CLI_PATH } from "../self";
 
 export interface DaemonOptions {
   config: Config;
@@ -283,7 +284,7 @@ export class Daemon {
   mcpSpec(agentId: string): McpServerSpec {
     const token = [...this.tokens].find(([, a]) => a === agentId)?.[0];
     if (!token) throw new Error(`no token for ${agentId}`);
-    return { name: "kmalu", command: this.opts.toolCommand ?? [process.execPath, CLI_PATH, "tools"], env: { [SOCKET_ENV]: this.socketPath, [TOKEN_ENV]: token } };
+    return { name: "kmalu", command: this.opts.toolCommand ?? selfCommand("tools"), env: { [SOCKET_ENV]: this.socketPath, [TOKEN_ENV]: token } };
   }
 
   /**

@@ -2,7 +2,8 @@
 import { mkdirSync, openSync, closeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ConfigError, loadConfig } from "../config";
-import { CLI_PATH, Daemon, DaemonLockedError } from "./daemon";
+import { Daemon, DaemonLockedError } from "./daemon";
+import { selfCommand } from "../self";
 import { RealHerd } from "./herdr";
 import { PROTOCOL_VERSION, SOCKET_NAME } from "./protocol";
 import { connect, type Client } from "./server";
@@ -60,7 +61,7 @@ export async function spawnDaemon(dir: string, timeoutMs = 15_000): Promise<bool
   mkdirSync(kd, { recursive: true, mode: 0o700 });
   const fd = openSync(join(kd, "daemon.log"), "a", 0o600);
   try {
-    const p = Bun.spawn([process.execPath, CLI_PATH, "daemon", dir], { cwd: dir, stdin: "ignore", stdout: fd, stderr: fd, detached: true, env: process.env });
+    const p = Bun.spawn(selfCommand("daemon", dir), { cwd: dir, stdin: "ignore", stdout: fd, stderr: fd, detached: true, env: process.env });
     p.unref();
   } finally {
     closeSync(fd);
