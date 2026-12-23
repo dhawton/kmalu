@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Bus, type BusEvent } from "../bus/bus";
 import { HashLog } from "../bus/log";
 import { parseConfig } from "../config";
@@ -79,7 +79,7 @@ const until = async (cond: () => boolean, ms = 3000) => {
   }
 };
 
-function start(extra: Record<string, unknown> = {}, relay?: Relay) {
+function start(extra: Record<string, unknown> = {}, relay?: Relay, queueFile?: string) {
   const config = RelayConfigSchema.parse({
     enabled: true,
     url: fake.url,
@@ -93,6 +93,7 @@ function start(extra: Record<string, unknown> = {}, relay?: Relay) {
     config,
     profile: "main",
     relay,
+    queueFile,
     log: (l) => lines.push(l),
     env: { TEST_RELAY_TOKEN: TOKEN },
     backoff: { base: 5, max: 20 },
@@ -267,6 +268,60 @@ describe("retry and permanent errors", () => {
     ask("next");
     await until(() => fake.allSent().some((e) => e.title === "next"));
     expect(fake.allSent().filter((e) => e.title === "never taken").length).toBe(1);
+  });
+});
+
+describe("durable queue", () => {
+  const queueFile = () => join(mkdtempSync(join(tmpdir(), "kmalu-relayq-")), ".kmalu", "relay-queue.json");
+  const stored = (f: string) => (existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as RelayEvent[]) : []);
+
+  test("an accepted event is on disk before delivery, and removed after it is delivered", async () => {
+    const f = queueFile();
+    fake.eventScript = [503];
+    start({}, undefined, f);
+    ask("persist me");
+    expect(stored(f).map((e) => e.title)).toEqual(["persist me"]);
+    await until(() => fake.allSent().length >= 2);
+    await until(() => stored(f).length === 0);
+  });
+
+  test("events survive a restart, in order, and go out once the relay answers", async () => {
+    const f = queueFile();
+    fake.eventScript = Array(1000).fill(503);
+    start({}, undefined, f);
+    ask("first");
+    ask("second");
+    await until(() => fake.events.length >= 1);
+    await handle!.stop();
+    handle = null;
+    expect(stored(f).map((e) => e.title)).toEqual(["first", "second"]);
+
+    fake.eventScript = [];
+    fake.events = [];
+    start({}, undefined, f);
+    await until(() => fake.allSent().length === 2);
+    expect(fake.allSent().map((e) => e.title)).toEqual(["first", "second"]);
+    expect(lines.some((l) => l.includes("recovered 2"))).toBe(true);
+    await until(() => stored(f).length === 0);
+  });
+
+  test("a corrupt queue file is ignored, not a crash", async () => {
+    const f = queueFile();
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, "{not json");
+    start({}, undefined, f);
+    ask("fine");
+    await until(() => fake.allSent().length === 1);
+    expect(lines.some((l) => l.includes("unreadable"))).toBe(true);
+  });
+
+  test("a permanently refused event is removed from the file", async () => {
+    const f = queueFile();
+    fake.eventScript = [400];
+    start({}, undefined, f);
+    ask("refused");
+    await until(() => lines.some((l) => l.includes("dropped")));
+    await until(() => stored(f).length === 0);
   });
 });
 
