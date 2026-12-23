@@ -10,6 +10,8 @@ function canonical(path: string): string {
   return join(canonical(parent), path.slice(parent.length));
 }
 
+const subpath = (path: string) => "(subpath " + JSON.stringify(canonical(resolve(path))) + ")";
+
 /** `extra`: more folders the worker may write (the repo's git common dir). `readOnly`: neither `cwd` nor `extra`. */
 export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[], extra: string[] = [], readOnly = false) {
   if (process.platform !== "darwin") throw Error("OpenCode workers require macOS sandbox-exec");
@@ -19,11 +21,15 @@ export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv
     join(env.XDG_DATA_HOME || join(home, ".local/share"), "opencode"),
     join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode"),
     join(env.XDG_CACHE_HOME || join(home, ".cache"), "opencode"),
-  ].map(path => "(subpath " + JSON.stringify(canonical(resolve(path))) + ")");
+  ].map(subpath);
+  // Seatbelt: the last matching rule wins. A read-only task's folder is denied after every allow, so a temp or XDG
+  // runtime path inside it (or an ancestor of it) cannot grant a write into it.
+  const protectedPaths = readOnly ? `(deny file-write* ${[cwd, ...extra].map(subpath).join(" ")})` : "";
   const profile = `(version 1)
     (allow default)
     (deny file-write*)
     (allow file-write* ${writable.join(" ")} (literal "/dev/null"))
+    ${protectedPaths}
     (allow network*)`;
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
