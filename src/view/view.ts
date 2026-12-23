@@ -74,6 +74,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   };
 
   let gotWelcome = false;
+  let firstAnswer = true;
   const decoder = new LineDecoder<DaemonMessage>((m) => {
     switch (m.type) {
       case "welcome":
@@ -104,10 +105,16 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         break;
       }
       case "history":
-        if (m.agent === agentId) apply([{ kind: "info", text: `-- history (${m.entries.length} entries) --` }, ...m.entries.flatMap(entryEvents), { kind: "info", text: "-- live --" }]);
+        if (m.agent === agentId) apply(m.entries.flatMap(entryEvents));
         break;
       case "event":
-        if (m.agent === agentId) apply(agentEvents(m.event));
+        if (m.agent === agentId) {
+          apply(agentEvents(m.event));
+          if (firstAnswer && m.event.type === "turn_end") {
+            firstAnswer = false;
+            screen.repaint();
+          }
+        }
         break;
       case "notice":
         apply([{ kind: "notice", text: m.text }]);
@@ -155,7 +162,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
 
   return {
     done,
-    resize: () => screen.schedule(),
+    resize: () => screen.repaint(),
     close: () => finish(0),
     key(chunk) {
       for (const a of editor.feed(chunk)) {

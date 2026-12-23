@@ -35,6 +35,9 @@ export class Screen {
   private fenced = false;
   private width = 0;
   private previous: string[] = [];
+  private entered = false;
+  private invalid = true;
+  private paintedWidth = 0;
   private top: number | null = null;
   private seen = 0;
   private page = 1;
@@ -51,11 +54,23 @@ export class Screen {
   }
 
   update(panel: Panel) {
+    if (this.closed) return;
     this.panel = panel;
+    if (!this.entered) {
+      // Switch buffers before queuing the first frame. A pane may still be
+      // initializing its alternate buffer while processing the mode change.
+      this.entered = true;
+      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}?2026$p${ESC}?1000h${ESC}?1006h`);
+    }
     this.schedule();
   }
 
-  schedule() {
+  repaint() {
+    this.invalid = true;
+    this.schedule();
+  }
+
+  private schedule() {
     if (this.closed || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
@@ -142,23 +157,22 @@ export class Screen {
   }
 
   private draw() {
-    const first = !this.previous.length;
-    const oldWidth = this.width;
     const rows = this.frame();
-    const reset = oldWidth !== this.width || rows.length !== this.previous.length;
-    const changes = diff(reset ? [] : this.previous, rows);
-    this.previous = rows;
+    const reset = this.invalid || this.paintedWidth !== this.width || rows.length !== this.previous.length;
+    const changes = reset ? `${ESC}2J${ESC}H` + diff([], rows) : diff(this.previous, rows);
     if (!changes) return;
-    const enter = first ? `${ESC}?1049h${ESC}?2026$p${ESC}?1000h${ESC}?1006h` : "";
     const cursor = `${ESC}${rows.length};${Bun.stringWidth(rows.at(-1)!) + 1}H`;
     const frame = `${ESC}?25l${changes}${cursor}${ESC}?25h`;
-    this.out.write(enter + (this.synced ? `${ESC}?2026h${frame}${ESC}?2026l` : frame));
+    this.out.write(this.synced ? `${ESC}?2026h${frame}${ESC}?2026l` : frame);
+    this.previous = rows;
+    this.paintedWidth = this.width;
+    this.invalid = false;
   }
 
   close() {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.timer);
-    if (this.previous.length) this.out.write(`${ESC}?1006l${ESC}?1000l${ESC}0m${ESC}?25h${ESC}?1049l`);
+    if (this.entered) this.out.write(`${ESC}?1006l${ESC}?1000l${ESC}0m${ESC}?25h${ESC}?1049l`);
   }
 }

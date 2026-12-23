@@ -21,6 +21,15 @@ describe("markdown", () => {
     expect(format("hello\x1b[2J")).toEqual(["hello"]);
   });
 
+  test("separates adjacent Markdown blocks without splitting versions or literal code", () => {
+    const format = (s: string) => markdown(s, 80, false, false).rows;
+    expect(format("Checking.## Summary")).toEqual(["Checking.", "Summary"]);
+    expect(format("Checking.- Done")).toEqual(["Checking.", "• Done"]);
+    expect(format("Version 1.2. Ready")).toEqual(["Version 1.2. Ready"]);
+    expect(format("`test.- literal`")).toEqual(["test.- literal"]);
+    expect(markdown("test.- literal", 20, false, true).rows).toEqual(["│ test.- literal   │"]);
+  });
+
   test("fenced blocks preserve literal markup, dim borders and wrap", () => {
     const open = markdown("```ts", 12, true, false);
     expect(open.fenced).toBe(true);
@@ -90,18 +99,20 @@ test("only changed lines written, one write per frame, cleanup cancels pending f
   const screen = new Screen({ write: s => writes.push(s), columns: 80, color: false });
   screen.update(panel);
   await Bun.sleep(55);
-  expect(writes[0]).toStartWith("\x1b[?1049h\x1b[?2026$p");
-  expect(writes[0]).not.toContain("?2026h");
+  expect(writes[0]).toStartWith("\x1b[?1049h\x1b[2J\x1b[H");
+  expect(writes[0]).not.toContain("you>");
+  expect(writes[1]).toContain("orch | orchestrator");
+  expect(writes[1]).toContain("you>");
   screen.synced = true;
   screen.update({ ...panel, partial: "h" });
   screen.update({ ...panel, partial: "hello" });
   await Bun.sleep(55);
-  expect(writes[1]).toBe("\x1b[?2026h\x1b[?25l\x1b[2;1H\x1b[2Khello\x1b[24;6H\x1b[?25h\x1b[?2026l");
+  expect(writes[2]).toBe("\x1b[?2026h\x1b[?25l\x1b[2;1H\x1b[2Khello\x1b[24;6H\x1b[?25h\x1b[?2026l");
   screen.update(panel);
   screen.close();
   await Bun.sleep(55);
-  expect(writes).toHaveLength(3);
-  expect(writes[2]).toEndWith("\x1b[?25h\x1b[?1049l");
+  expect(writes).toHaveLength(4);
+  expect(writes[3]).toEndWith("\x1b[?25h\x1b[?1049l");
 });
 
 for (const [columns, rows] of [[80, 24], [120, 40]] as const) {
@@ -121,3 +132,26 @@ for (const [columns, rows] of [[80, 24], [120, 40]] as const) {
     screen.close();
   });
 }
+
+test("first frame and resize repaint every row even after layout or an unchanged size", async () => {
+  const writes: string[] = [];
+  const out = { columns: 80, rows: 24, color: false, write: (s: string) => writes.push(s) };
+  const screen = new Screen(out);
+  screen.update({ ...panel, partial: "First answer" });
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain("\x1b[?1049h");
+  for (const width of [80, 120, 120]) {
+    out.columns = width;
+    if (width === 120) screen.repaint();
+    screen.frame(); // A layout pass before paint must not consume invalidation.
+    await Bun.sleep(55);
+    const frame = writes.pop()!;
+    expect(frame).toContain("\x1b[2J\x1b[H");
+    expect(frame.match(/\x1b\[2K/g)).toHaveLength(24);
+    expect(frame).toContain("orch | orchestrator");
+    expect(frame).toContain("First answer");
+    expect(frame).toContain("\x1b[24;1H\x1b[2Kyou> ");
+    expect(frame).not.toContain("?1049h");
+  }
+  screen.close();
+});

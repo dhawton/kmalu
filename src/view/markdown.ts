@@ -90,6 +90,15 @@ export function markdown(raw: string, width: number, color: boolean, fenced: boo
       paint("│ " + line + " ".repeat(width - 4 - Bun.stringWidth(line)) + " │", "2", color));
     return { rows, fenced };
   }
+  // Some streams concatenate assistant blocks without a delimiter. Recover
+  // a Markdown block marker glued to sentence punctuation, even across deltas.
+  // Leave literal code alone and never treat a delta itself as a line break.
+  const blocks = text.replace(/`[^`]*`|(?<!\d)[.!?](?=(?:[-*+]|\d+[.)]|#{1,6}|>)\s)/g,
+    token => token.startsWith("`") ? token : token + "\n");
+  return { rows: blocks.split("\n").flatMap(line => paragraph(line, width, color)), fenced };
+}
+
+function paragraph(text: string, width: number, color: boolean): string[] {
   const match = /^(\s*)(#{1,6}|[-*+]|\d+[.)]|>)\s+/.exec(text);
   const marker = match?.[2] ?? "";
   const heading = marker.startsWith("#");
@@ -97,7 +106,6 @@ export function markdown(raw: string, width: number, color: boolean, fenced: boo
   const prefix = !marker || heading ? "" : match![1]! + (quote ? "│" : marker.length === 1 ? "•" : marker) + " ";
   const lead = prefix.length <= width - 4 ? prefix : "";
   const spans = inline(text.slice(match?.[0].length ?? 0), heading ? "1;36" : quote ? "2" : "");
-  const rows = layout(spans, width - lead.length, color).map((line, i) =>
+  return layout(spans, width - lead.length, color).map((line, i) =>
     (i && !quote ? " ".repeat(lead.length) : paint(lead, "2", color)) + line);
-  return { rows, fenced };
 }
