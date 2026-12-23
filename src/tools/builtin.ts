@@ -129,11 +129,13 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "gh_read",
-      "Read GitHub (view or list a PR, issue, checks or run; diff of a PR). Read only.",
+      "Read GitHub (view or list a PR, issue, checks or run; diff of a PR; `log`: the failed jobs' log of a run, by run id from the checks links, with the failing lines first and the tail). Read only.",
       z.object({
-        kind: z.enum(["pr", "issue", "checks", "run"]),
+        kind: z.enum(["pr", "issue", "checks", "run", "log"]),
         action: z.enum(["view", "list", "diff"]),
         number: z.number().int().positive().optional(),
+        /** For `log`: how many tail lines (default 150, at most 400). */
+        lines: z.number().int().positive().max(400).optional(),
         repo: z.string().optional(),
       }),
       (i) => host.ghRead(i),
