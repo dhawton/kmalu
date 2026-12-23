@@ -35,7 +35,7 @@ export interface ScriptToolSpec {
   /** The JSON schema of the input, already loaded from the file. */
   schema?: JsonSchema;
   cwd?: string;
-  /** An outward tool (GitHub write, mail, issue) waits for Daniel when `guards.outward_actions = "ask"`. */
+  /** An outward tool (GitHub write, mail, issue) waits for the user when `guards.outward_actions = "ask"`. */
   outward?: boolean;
   timeoutMs?: number;
   env?: Record<string, string>;

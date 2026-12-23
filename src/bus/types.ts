@@ -1,8 +1,8 @@
 // Message types of the bus (plan section 3). All of them go into the hash-chained log with full text.
 
-/** Sender / receiver ids. The orchestrator and Daniel have fixed ids; every other id is a worker or reviewer. */
+/** Sender / receiver ids. The orchestrator and the user have fixed ids; every other id is a worker or reviewer. */
 export const ORCH = "orch";
-export const DANIEL = "daniel";
+export const USER = "user";
 /** Receiver for "every worker". */
 export const ALL = "@all";
 
@@ -14,8 +14,8 @@ export type MessageType =
   | "msg"
   | "claim"
   | "release"
-  | "ask_daniel"
-  | "daniel_reply"
+  | "ask_user"
+  | "user_reply"
   | "notice";
 
 export type AskKind = "question" | "blocked" | "escalation";
@@ -24,7 +24,7 @@ export type ReportKind = "progress" | "done";
 interface Base {
   id: string;
   from: string;
-  /** An agent id, "@all", or "daniel". */
+  /** An agent id, "@all", or "user". */
   to: string;
   /** Reply chain. A message that starts a chain has thread === id. */
   thread: string;
@@ -66,13 +66,13 @@ export interface Release extends Base {
   type: "release";
   paths: string[];
 }
-export interface AskDaniel extends Base {
-  type: "ask_daniel";
+export interface AskUser extends Base {
+  type: "ask_user";
   options: string[];
 }
-export interface DanielReply extends Base {
-  type: "daniel_reply";
-  /** Id of the ask_daniel it answers. */
+export interface UserReply extends Base {
+  type: "user_reply";
+  /** Id of the ask_user it answers. */
   re: string;
 }
 
@@ -81,7 +81,7 @@ export interface Notice extends Base {
   type: "notice";
 }
 
-export type Message = Order | Ask | Answer | Report | Msg | Claim | Release | AskDaniel | DanielReply | Notice;
+export type Message = Order | Ask | Answer | Report | Msg | Claim | Release | AskUser | UserReply | Notice;
 
 /** What a sender gives to `bus.post`: the bus fills `id`, `thread` (if absent) and `at`. */
 export type Draft = Message extends infer M

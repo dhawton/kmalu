@@ -3,7 +3,7 @@ import type { GhReadInput, Host, ReviewRunInput, TaskStartInput } from "./host";
 /** A Host for tests: records every call and answers with fixed text. */
 export class FakeHost implements Host {
   readonly calls: { method: string; input: unknown }[] = [];
-  /** PR numbers Daniel approved. */
+  /** PR numbers the user approved. */
   approved = new Set<number>();
 
   private rec(method: string, input: unknown) {

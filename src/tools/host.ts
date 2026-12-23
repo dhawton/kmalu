@@ -9,7 +9,7 @@ export interface TaskStartInput {
   brief: string;
   /** Work type: the router picks the first healthy model of its chain. */
   type?: WorkType;
-  /** Override: a model key named by Daniel. */
+  /** Override: a model key named by the user. */
   model?: string;
   id?: string;
   readOnly?: boolean;
@@ -38,7 +38,7 @@ export interface Host {
   taskStatus(input: { id?: string }): Promise<string>;
   /** Read-only GitHub query. */
   ghRead(input: GhReadInput): Promise<string>;
-  /** True only when Daniel said "lgtm <pr>" for this PR number. */
+  /** True only when the user said "lgtm <pr>" for this PR number. */
   prApproved(pr: number, repo?: string): Promise<boolean>;
   lgtm(input: { pr: number; repo?: string }): Promise<string>;
   reviewRun(input: ReviewRunInput): Promise<string>;

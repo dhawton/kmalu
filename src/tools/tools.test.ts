@@ -59,7 +59,7 @@ describe("tool sets", () => {
     const { client } = await connect("orchestrator", "orch");
     const list = await names(client);
     expect(list).toEqual(
-      ["answer", "ask_daniel", "gh_read", "greet", "lgtm", "log", "order", "peers", "review_run", "send_mail", "task_close", "task_start", "task_status"].sort(),
+      ["answer", "ask_user", "gh_read", "greet", "lgtm", "log", "order", "peers", "review_run", "send_mail", "task_close", "task_start", "task_status"].sort(),
     );
     for (const n of list) expect(n).not.toMatch(/shell|bash|exec|edit|write|patch|command|terminal/i);
   });
@@ -154,12 +154,12 @@ describe("messages through the tools", () => {
     expect(events).toContainEqual({ type: "wake", agent: "orch", reason: "done" });
   });
 
-  test("ask_daniel takes 3 options at most; the log tool verifies", async () => {
+  test("ask_user takes 3 options at most; the log tool verifies", async () => {
     const orch = await connect("orchestrator", "orch");
-    expect((await orch.call("ask_daniel", { question: "go?", options: ["a", "b", "c", "d"] })).isError).toBe(true);
-    expect((await orch.call("ask_daniel", { question: "go?", options: ["a", "b"] })).text).toContain("asked Daniel");
+    expect((await orch.call("ask_user", { question: "go?", options: ["a", "b", "c", "d"] })).isError).toBe(true);
+    expect((await orch.call("ask_user", { question: "go?", options: ["a", "b"] })).text).toContain("asked the user");
     expect((await orch.call("log", { verify: true })).text).toContain("log ok: 1");
-    expect((await orch.call("log", { tail: 5 })).text).toContain("ask_daniel orch -> daniel");
+    expect((await orch.call("log", { tail: 5 })).text).toContain("ask_user orch -> user");
   });
 
   test("bad input is an error with a reason", async () => {
@@ -181,7 +181,7 @@ describe("host tools", () => {
     expect((await orch.call("task_start", { project: "x", brief: "y", type: "weird" })).isError).toBe(true);
   });
 
-  test("lgtm works only when the host says Daniel approved that PR number", async () => {
+  test("lgtm works only when the host says the user approved that PR number", async () => {
     const orch = await connect("orchestrator", "orch");
     const no = await orch.call("lgtm", { pr: 12 });
     expect(no.isError).toBe(true);
@@ -228,22 +228,22 @@ describe("script tools", () => {
 });
 
 describe("guards.outward_actions", () => {
-  test('"ask": an outward tool waits for Daniel and raises an ask_daniel', async () => {
+  test('"ask": an outward tool waits for the user and raises an ask_user', async () => {
     const orch = await connect("orchestrator", "orch", "ask");
     const r = await orch.call("send_mail", { name: "x" });
-    expect(r.text).toContain("waiting for Daniel");
+    expect(r.text).toContain("waiting for the user");
     expect(r.isError).toBeFalsy();
-    const asks = events.filter((e) => e.type === "ask_daniel");
+    const asks = events.filter((e) => e.type === "ask_user");
     expect(asks).toHaveLength(1);
     // A second try does not ask again.
-    expect((await orch.call("send_mail", { name: "x" })).text).toContain("waiting for Daniel");
-    expect(events.filter((e) => e.type === "ask_daniel")).toHaveLength(1);
-    // Daniel says yes: the same call goes through once.
+    expect((await orch.call("send_mail", { name: "x" })).text).toContain("waiting for the user");
+    expect(events.filter((e) => e.type === "ask_user")).toHaveLength(1);
+    // The user says yes: the same call goes through once.
     const ask = asks[0];
-    if (ask?.type !== "ask_daniel") throw new Error();
+    if (ask?.type !== "ask_user") throw new Error();
     expect(guard.approve(ask.message.id)).toBe(true);
     expect((await orch.call("send_mail", { name: "x" })).text).toContain("hello x");
-    expect((await orch.call("send_mail", { name: "x" })).text).toContain("waiting for Daniel");
+    expect((await orch.call("send_mail", { name: "x" })).text).toContain("waiting for the user");
   });
 
   test('"allow": the outward tool runs', async () => {

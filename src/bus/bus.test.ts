@@ -283,16 +283,16 @@ describe("claims and peers", () => {
   });
 });
 
-describe("Daniel", () => {
-  test("ask_daniel and his reply go through the orchestrator only", () => {
-    const q = bus.post({ type: "ask_daniel", from: "orch", to: "daniel", text: "merge?", options: ["yes", "no"] });
-    expect(events.some((e) => e.type === "ask_daniel")).toBe(true);
-    expect(() => bus.post({ type: "daniel_reply", from: "daniel", to: "w1", text: "yes", re: q.message.id })).toThrow("orchestrator");
-    const r = bus.post({ type: "daniel_reply", from: "daniel", to: "orch", text: "yes", re: q.message.id });
+describe("the user", () => {
+  test("ask_user and the reply go through the orchestrator only", () => {
+    const q = bus.post({ type: "ask_user", from: "orch", to: "user", text: "merge?", options: ["yes", "no"] });
+    expect(events.some((e) => e.type === "ask_user")).toBe(true);
+    expect(() => bus.post({ type: "user_reply", from: "user", to: "w1", text: "yes", re: q.message.id })).toThrow("orchestrator");
+    const r = bus.post({ type: "user_reply", from: "user", to: "orch", text: "yes", re: q.message.id });
     expect(r.message.thread).toBe(q.message.id);
-    expect(bus.turnEdge("orch").prompt).toContain("Daniel's reply");
-    expect(() => bus.post({ type: "daniel_reply", from: "w1", to: "orch", text: "x", re: q.message.id })).toThrow("Daniel");
-    expect(() => bus.post({ type: "ask_daniel", from: "orch", to: "daniel", text: "q", options: ["1", "2", "3", "4"] })).toThrow("3");
+    expect(bus.turnEdge("orch").prompt).toContain("The user's reply");
+    expect(() => bus.post({ type: "user_reply", from: "w1", to: "orch", text: "x", re: q.message.id })).toThrow("the user");
+    expect(() => bus.post({ type: "ask_user", from: "orch", to: "user", text: "q", options: ["1", "2", "3", "4"] })).toThrow("3");
   });
 });
 

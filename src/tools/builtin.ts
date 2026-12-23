@@ -1,12 +1,12 @@
 // kmalu's own tools, one set per role (plan section 2). The orchestrator gets no shell and no edit tool.
 import { z } from "zod";
-import { ALL, BusError, DANIEL, renderDelivery } from "../bus";
+import { ALL, BusError, USER, renderDelivery } from "../bus";
 import type { Role } from "../backend/types";
 import type { CallInfo, ToolContext, ToolDef, ToolOutput } from "./types";
 
 export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
-    "task_start", "task_close", "task_status", "order", "ask_daniel", "answer", "peers", "log", "gh_read", "lgtm",
+    "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
     "review_run",
   ],
   worker: ["report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run"],
@@ -53,7 +53,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     // ---- orchestrator ---------------------------------------------------------------------------------------
     define(
       "task_start",
-      "Start a task: a worker in its own worktree. Set `type` to pick the model chain, or `model` when Daniel names one.",
+      "Start a task: a worker in its own worktree. Set `type` to pick the model chain, or `model` when the user names one.",
       z.object({
         project: text,
         brief: text,
@@ -78,12 +78,12 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       },
     ),
     define(
-      "ask_daniel",
-      "Ask Daniel. Give up to 3 options. His reply comes back to you as a message, never to a worker.",
+      "ask_user",
+      "Ask the user. Give up to 3 options. The reply comes back to you as a message, never to a worker.",
       z.object({ question: text, options: z.array(text).max(3).optional() }),
       async (i) => {
-        const r = bus.post({ type: "ask_daniel", from: agentId, to: DANIEL, text: i.question, options: i.options ?? [] });
-        return `asked Daniel as ${r.message.id}. His reply arrives as a message.`;
+        const r = bus.post({ type: "ask_user", from: agentId, to: USER, text: i.question, options: i.options ?? [] });
+        return `asked the user as ${r.message.id}. The reply arrives as a message.`;
       },
     ),
     define(
@@ -129,11 +129,11 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "lgtm",
-      'Approve a PR. Works only after Daniel said "lgtm <PR#>" for this exact number.',
+      'Approve a PR. Works only after the user said "lgtm <PR#>" for this exact number.',
       z.object({ pr: z.number().int().positive(), repo: z.string().optional() }),
       async (i) => {
         if (!(await host.prApproved(i.pr, i.repo))) {
-          return { text: `Daniel has not said "lgtm ${i.pr}". Ask him with ask_daniel.`, isError: true };
+          return { text: `The user has not said "lgtm ${i.pr}". Ask with ask_user.`, isError: true };
         }
         return host.lgtm(i);
       },

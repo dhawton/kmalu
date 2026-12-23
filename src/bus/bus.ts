@@ -4,7 +4,7 @@ import { ClaimsBoard, describeConflicts, type ClaimConflict } from "./claims";
 import { HashLog, type LogEntry } from "./log";
 import {
   ALL,
-  DANIEL,
+  USER,
   ORCH,
   type Answer,
   type Ask,
@@ -30,7 +30,7 @@ export type BusEvent =
   | { type: "report"; message: Message & { type: "report" } }
   /** Peer messages go into the status view only; the orchestrator need not act. */
   | { type: "peer_msg"; message: Message & { type: "msg" } }
-  | { type: "ask_daniel"; message: Message & { type: "ask_daniel" } }
+  | { type: "ask_user"; message: Message & { type: "ask_user" } }
   /** A worker ended its turn with no report or ask, was reminded once, and did it again. */
   | { type: "stopped_without_report"; agent: string };
 
@@ -154,7 +154,7 @@ export class Bus {
 
   // ---- turns --------------------------------------------------------------------------------------------------
 
-  /** The daemon begins a turn that did not come from `turnEdge` (for example Daniel typed into the pane). */
+  /** The daemon begins a turn that did not come from `turnEdge` (for example the user typed into the pane). */
   turnStart(id: string): void {
     const a = this.agentOrThrow(id);
     a.signaled = false;
@@ -222,10 +222,10 @@ export class Bus {
       case "claim":
       case "release":
         return this.postClaim(msg);
-      case "ask_daniel":
-        return this.postAskDaniel(msg);
-      case "daniel_reply":
-        return this.postDanielReply(msg);
+      case "ask_user":
+        return this.postAskUser(msg);
+      case "user_reply":
+        return this.postUserReply(msg);
       case "notice":
         throw new BusError("notices come from kmalu only");
     }
@@ -268,7 +268,7 @@ export class Bus {
 
   private postAsk(m: Message & { type: "ask" }): PostResult {
     const asker = this.agentOrThrow(m.from);
-    if (asker.role === "orchestrator") throw new BusError("the orchestrator asks Daniel with ask_daniel");
+    if (asker.role === "orchestrator") throw new BusError("the orchestrator asks the user with ask_user");
     this.mustBe(m.to, this.orchestratorId, "asks go to the orchestrator");
     this.write(m);
     this.asks.set(m.id, { message: m, blocking: !m.nonblocking });
@@ -351,24 +351,24 @@ export class Bus {
     return { message: m, warnings: describeConflicts(conflicts), delivered: [] };
   }
 
-  private postAskDaniel(m: Message & { type: "ask_daniel" }): PostResult {
-    this.mustBe(m.from, this.orchestratorId, "only the orchestrator asks Daniel");
-    this.mustBe(m.to, DANIEL, "ask_daniel goes to daniel");
-    if (m.options.length > 3) throw new BusError("ask_daniel takes at most 3 options");
+  private postAskUser(m: Message & { type: "ask_user" }): PostResult {
+    this.mustBe(m.from, this.orchestratorId, "only the orchestrator asks the user");
+    this.mustBe(m.to, USER, "ask_user goes to user");
+    if (m.options.length > 3) throw new BusError("ask_user takes at most 3 options");
     this.write(m);
-    this.emit({ type: "ask_daniel", message: m });
-    return { message: m, warnings: [], delivered: [DANIEL] };
+    this.emit({ type: "ask_user", message: m });
+    return { message: m, warnings: [], delivered: [USER] };
   }
 
-  private postDanielReply(m: Message & { type: "daniel_reply" }): PostResult {
-    if (m.from !== DANIEL && m.from !== `${DANIEL}-phone`) throw new BusError("only Daniel sends daniel_reply");
-    // Daniel's reply goes to the orchestrator, never straight to a worker.
-    this.mustBe(m.to, this.orchestratorId, "Daniel's reply goes to the orchestrator");
+  private postUserReply(m: Message & { type: "user_reply" }): PostResult {
+    if (m.from !== USER && m.from !== `${USER}-phone`) throw new BusError("only the user sends user_reply");
+    // The user's reply goes to the orchestrator, never straight to a worker.
+    this.mustBe(m.to, this.orchestratorId, "The user's reply goes to the orchestrator");
     const q = this.messages.get(m.re);
-    if (q?.type !== "ask_daniel") throw new BusError(`unknown ask_daniel ${m.re}`);
+    if (q?.type !== "ask_user") throw new BusError(`unknown ask_user ${m.re}`);
     m.thread = q.thread;
     this.write(m);
-    this.enqueue(this.agentOrThrow(this.orchestratorId), m, "daniel_reply");
+    this.enqueue(this.agentOrThrow(this.orchestratorId), m, "user_reply");
     return { message: m, warnings: [], delivered: [this.orchestratorId] };
   }
 
@@ -491,8 +491,8 @@ function renderOne(m: Message): string {
       return `[ask ${m.id} (${m.kind}) from ${m.from}${m.nonblocking ? ", non-blocking" : ", waiting for an answer"}. Reply with answer, ask_id ${m.id}.]\n${m.text}`;
     case "report":
       return `[report ${m.id} (${m.kind}) from ${m.from}]\n${m.text}`;
-    case "daniel_reply":
-      return `[Daniel's reply ${m.id} to your question ${m.re}]\n${m.text}`;
+    case "user_reply":
+      return `[The user's reply ${m.id} to your question ${m.re}]\n${m.text}`;
     case "notice":
       return `[kmalu notice]\n${m.text}`;
     default:
