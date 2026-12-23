@@ -20,4 +20,13 @@ bun src/cli.ts check ~/work/example           # validate a workspace; print what
 bun src/cli.ts route opencode-go ~/work/example   # or: route openrouter (after adding credits)
 ```
 
+**Umbrella projects.** A project with `umbrella = true` has a `folder` that holds several repos side by side, and is
+not a repo itself. `worktrees` must contain `{repo}` and `{id}`, for example `~/work/umb/.worktrees/{repo}-{id}`
+(the default is `<folder>/.worktrees/{repo}-{id}`). `task_start` takes `repo`: the name of one direct child folder
+that is a Git repo. It must be a plain name (no path, no `..`, no symlink out of the umbrella). The worktree and the
+`kmalu/<id>` branch come from that repo, and `git_fetch`, `ship` and `task_close` work in it. `repo` is not a GitHub
+`owner/name`. A task needs `repo` unless it is read-only; a read-only task without `repo` runs in the umbrella
+folder with no worktree and no branch, and cannot fetch, ship or be reviewed. `repo` is refused for other projects.
+`kmalu check` reports a missing or non-directory umbrella root, a root that is a Git repo, and a bad `worktrees`.
+
 kmalu keeps its state and logs in `<workspace>/.kmalu/`. Add that folder to the workspace's `.gitignore`.

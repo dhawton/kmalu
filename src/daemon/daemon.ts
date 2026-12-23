@@ -231,7 +231,7 @@ export class Daemon {
 
   addAgent(a: { id: string; role: Role; cwd: string; assignment: Assignment; session?: SavedAgent["session"]; task?: TaskRec; escalated?: boolean; systemPrompt?: string }): AgentRunner {
     if (this.runners.has(a.id)) throw new Error(`agent ${a.id} exists already`);
-    this.bus.register({ id: a.id, role: a.role, task: a.task?.brief.split("\n")[0]?.slice(0, 120), branch: a.task?.branch });
+    this.bus.register({ id: a.id, role: a.role, task: a.task?.brief.split("\n")[0]?.slice(0, 120), branch: a.task?.branch || undefined });
     this.router.assign(a.id, a.assignment);
     const runner = new AgentRunner(
       {
@@ -530,7 +530,7 @@ export class Daemon {
         state: this.bus.state(r.id),
         ...(peers.get(r.id)?.detail ? { detail: peers.get(r.id)!.detail } : {}),
         ...(model ? { model } : {}),
-        ...(task ? { task: task.brief.split("\n")[0]!.slice(0, 120), project: task.project, branch: task.branch, worktree: task.worktree } : {}),
+        ...(task ? { task: task.brief.split("\n")[0]!.slice(0, 120), project: task.project, branch: task.branch, worktree: task.worktree, ...(task.child ? { child: task.child } : {}) } : {}),
         pending: r.pending + this.bus.pendingCount(r.id),
         ...(this.lastActivity.has(r.id) ? { lastActivity: new Date(this.lastActivity.get(r.id)!).toISOString() } : {}),
       };

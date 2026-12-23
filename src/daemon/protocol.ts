@@ -41,6 +41,8 @@ export interface AgentStatus {
   project?: string;
   branch?: string;
   worktree?: string;
+  /** Umbrella tasks: the repo folder name. */
+  child?: string;
   /** User inputs and bus messages waiting for the next turn edge. */
   pending: number;
   /** ISO time of the agent's last event (turn start, model output, tool call or result, turn end). */

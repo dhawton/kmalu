@@ -56,6 +56,8 @@ kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr me
 
 The orchestrator can call `workspace_read` with no arguments to list the workspace root, with
 `{ "path": "notes", "list": true }` to list a subfolder, or with `{ "path": "notes/spec.md" }` to read a file.
+In an umbrella project (`umbrella = true`) `task_start` takes `repo`, a direct child folder that is a Git repo; the worktree and branch come from it. A read-only task may omit `repo` and then runs in the umbrella folder with no worktree and no branch.
+
 Use `attach` on `task_start` to append up to eight explicitly named workspace files to the worker brief.
 Paths are relative to the daemon workspace. Listing, reading, and attaching exclude `.kmalu`, symbolic links,
 and protected key and login paths. Follow the workspace's `AGENTS.md` restrictions when selecting files.
