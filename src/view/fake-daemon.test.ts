@@ -55,9 +55,9 @@ function fakeDaemon(opts: { questions?: OpenQuestion[]; history?: DaemonMessage[
   return { dir, got, push, up, down };
 }
 
-function screen() {
+function screen(animateIdle = false) {
   let text = "";
-  return { out: { write: (s: string) => void (text += s), columns: 80, color: false }, text: () => text };
+  return { out: { write: (s: string) => void (text += s), columns: 80, color: false, animateIdle }, text: () => text };
 }
 const until = async (f: () => boolean) => {
   for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(10);
@@ -128,7 +128,7 @@ describe("kmalu view against a fake daemon", () => {
     d.push({ type: "event", agent: "w1", event: { type: "turn_end", stopReason: "done" } });
     await until(() => s.text().slice(streamed).includes("you> "));
     const frame = s.text().slice(streamed);
-    expect(frame).toContain("\x1b[23;1H\x1b[2Kw1 | worker");
+    expect(frame).toContain("\x1b[22;1H\x1b[2Kw1 | worker");
     for (const [i, line] of ["First", "Second", "Checking the workspace.", "• First item", "> list {}", "Result"].entries()) {
       expect(frame).toContain(`\x1b[${i + 1};1H\x1b[2K${line}`);
     }
@@ -168,6 +168,7 @@ describe("kmalu view against a fake daemon", () => {
     const d = fakeDaemon({ questions: [q] });
     const { v, s } = await open(d, "orchestrator");
     await until(() => s.text().includes("1) left"));
+    expect(s.text()).toContain("kmalu | orchestrator | Sol | ready | 1 open");
     expect(d.got.at(-1)).toMatchObject({ type: "subscribe", agent: "orch" });
     v.key("2");
     await until(() => d.got.some((m) => m.type === "user_reply"));
@@ -239,16 +240,23 @@ describe("kmalu view against a fake daemon", () => {
       expect(d.got.at(-1)).toEqual({ type: "input", agent: "w1", text: "hello again" });
     });
 
-    test("drops closed questions and takes the new ones after a reconnect", async () => {
+    test("pauses idle animation and refreshes questions on reconnect", async () => {
       const q: OpenQuestion = { id: "m1", from: "orch", at: "t", text: "Which way?", options: ["left"] };
       const questions = [q];
       const d = fakeDaemon({ questions });
-      const { s } = await open(d, "orchestrator", screen(), { retryMs: 20 });
+      const { s, v } = await open(d, "orchestrator", screen(true), { retryMs: 20 });
       await until(() => s.text().includes("Which way?"));
+      expect(s.text()).toMatch(/Sol \| [✧✦✷] \| 1 open/);
       d.down();
+      await until(() => s.text().includes("ready | 1 open | reconnecting"));
+      const before = s.text().length;
       questions.splice(0, 1, { ...q, id: "m2", text: "Name?", options: [] });
       d.up();
       await until(() => s.text().includes("Name?"));
+      expect(s.text().slice(before)).toMatch(/Sol \| [✧✦✷] \| 1 open/);
+      v.key("\x04");
+      expect(await v.done).toBe(0);
+      expect(s.text()).toContain("\x1b[?1049l");
     });
 
     test("gives up after the reconnect time, restores the terminal and exits 1", async () => {

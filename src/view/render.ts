@@ -2,10 +2,28 @@ import type { Header, Question } from "./model";
 import { clean, clip, wrap } from "./markdown";
 export { wrap } from "./markdown";
 
-export function headerLine(h: Header, width: number): string {
-  const model = h.model ?? "no model";
-  const text = `${h.agent} | ${h.role} | ${model} | ${stateWord(h.state)}`;
-  return clip(clean(text).replaceAll("\n", " "), width);
+export const idleFrames = ["✧", "✦", "✷", "✦"];
+
+export function headerLine(h: Header, width: number, open = 0, reconnecting = false, idleFrame?: number): string {
+  const orchestrator = h.role === "orchestrator";
+  const agent = orchestrator ? "kmalu" : clean(h.agent).replaceAll("\n", " ");
+  const identity = clean(`${agent} | ${h.role} | ${h.model ?? "no model"}`).replaceAll("\n", " ");
+  const state = h.state === "idle" && idleFrame !== undefined ? idleFrames[idleFrame]! : stateWord(h.state);
+  const status = [state];
+  if (orchestrator) status.push(`${open} open`);
+  if (reconnecting) status.push("reconnecting");
+  const suffix = status.join(" | ");
+  const room = width - Bun.stringWidth(suffix) - 3;
+  if (room >= Bun.stringWidth(agent)) {
+    const prefix = room >= Bun.stringWidth(agent) + 5 ? clip(identity, room) : agent;
+    return `${prefix} | ${suffix}`;
+  }
+  // Compact separators first, then prioritize reconnect and pending questions over the state.
+  if (orchestrator && !open) status.splice(1, 1);
+  while (status.length > 1 && Bun.stringWidth(`${agent} ${status.join(" ")}`) > width) status.shift();
+  const compact = status.join(" ");
+  const left = width - Bun.stringWidth(compact) - 1;
+  return left > 1 ? `${clip(agent, left)} ${compact}` : clip(compact, width);
 }
 
 export function stateWord(s: Header["state"]): string {
@@ -16,7 +34,7 @@ export function stateWord(s: Header["state"]): string {
     case "waiting_dialog":
       return "waiting";
     case "idle":
-      return "idle";
+      return "ready";
     case "failed":
       return "failed";
   }
@@ -24,18 +42,21 @@ export function stateWord(s: Header["state"]): string {
 
 /** The box for an open question. Every returned line is at most `width` columns. */
 export function questionBox(q: Question, width: number, more = 0): string[] {
-  const inner = Math.max(width - 4, 4);
+  const inner = width < 8 ? width : width - 4;
   const body: string[] = [...wrap(q.text, inner)];
   if (q.approval) {
     body.push("", "y = yes, n = no");
   } else if (q.options.length) {
     body.push("");
-    q.options.forEach((o, i) => body.push(...wrap(`${i + 1}) ${o}`, inner - 3).map((l, j) => (j ? `   ${l}` : l))));
+    const indent = inner >= 6 ? "   " : "";
+    q.options.forEach((o, i) => body.push(...wrap(`${i + 1}) ${o}`, inner - indent.length).map((l, j) => (j ? indent + l : l))));
     body.push("", `Press 1-${q.options.length}, or type your own answer and Enter.`);
   } else {
     body.push("", "Type your answer and Enter.");
   }
   if (more > 0) body.push(`(${more} more question${more === 1 ? "" : "s"} waiting)`);
+  const rows = body.flatMap(line => Bun.stringWidth(line) > inner ? wrap(line, inner) : [line]);
+  if (width < 8) return rows;
   const bar = `+${"-".repeat(width - 2)}+`;
-  return [bar, ...body.map((l) => `| ${l + " ".repeat(Math.max(0, inner - Bun.stringWidth(l)))} |`), bar];
+  return [bar, ...rows.map((l) => `| ${l + " ".repeat(inner - Bun.stringWidth(l))} |`), bar];
 }

@@ -5,6 +5,12 @@ import { startView } from "./view";
 
 export const VIEW_USAGE = "kmalu view <agent> [--dir <workspace>]   (agent: orchestrator, or a worker id)";
 
+export function animateIdle(isTTY: boolean, env: Record<string, string | undefined>): boolean {
+  // Use a static ASCII label for plain output. Accept a per-view opt-out and shell-wide preferences.
+  return isTTY && env.TERM !== "dumb" && !env.NO_COLOR && !env.NO_ANIMATION &&
+    !env.REDUCE_MOTION && !env.KMALU_REDUCE_MOTION;
+}
+
 export function parseViewArgs(args: string[]): { agent: string; dir: string } | null {
   let dir = ".";
   const rest: string[] = [];
@@ -37,6 +43,7 @@ export async function viewMain(args: string[], err = console.error, o: { banner?
       get columns() { return process.stdout.columns ?? 80; },
       get rows() { return process.stdout.rows ?? 24; },
       color: !env.noColor && env.isTTY,
+      animateIdle: animateIdle(env.isTTY, process.env),
     },
   });
   if ("error" in v) {

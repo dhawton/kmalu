@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
+import { animateIdle } from "./command";
 import { LineEditor } from "./input";
 import { markdown } from "./markdown";
 import { diff, Screen } from "./screen";
@@ -67,29 +68,133 @@ const panel = {
   question: null, input: "", partial: "",
 };
 
+test("idle pulses at a fixed width, repaints only the header, pauses on reconnect and stops on close", () => {
+  jest.useFakeTimers();
+  const writes: string[] = [];
+  const screen = new Screen({ columns: 80, rows: 24, color: true, animateIdle: true, write: s => writes.push(s) });
+  try {
+    screen.update({ ...panel, input: "draft" });
+    jest.advanceTimersByTime(33);
+    const header = (state: string) => `\x1b[0;94;49mkmalu | orchestrator | model-a | ${state} | 0 open\x1b[0m`;
+    expect(screen.frame().slice(-4)).toEqual(["", header("✧"), "", "you> draft"]);
+    for (const glyph of ["✦", "✷", "✦", "✧"]) {
+      writes.length = 0;
+      jest.advanceTimersByTime(750);
+      expect(Bun.stringWidth(glyph)).toBe(1);
+      expect(writes).toEqual([`\x1b[?25l\x1b[22;1H\x1b[2K${header(glyph)}\x1b[24;11H\x1b[?25h`]);
+    }
+    screen.update({ ...panel, reconnecting: true });
+    jest.advanceTimersByTime(33);
+    expect(screen.frame().at(-3)).toContain("reconnecting");
+    expect(jest.getTimerCount()).toBe(0);
+    screen.update(panel);
+    expect(screen.frame().at(-3)).toBe(header("✧"));
+    screen.update({ ...panel, header: { ...panel.header, state: "working" } });
+    jest.advanceTimersByTime(33);
+    expect(screen.frame().at(-3)).toBe(header("working"));
+    expect(jest.getTimerCount()).toBe(0);
+    screen.update(panel);
+    screen.close();
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    screen.close();
+    jest.useRealTimers();
+  }
+});
+
+test("a plain or reduced-motion terminal shows a static ready label", () => {
+  expect(animateIdle(true, { TERM: "xterm" })).toBe(true);
+  expect(animateIdle(false, {})).toBe(false);
+  for (const env of [{ TERM: "dumb" }, { NO_COLOR: "1" }, { KMALU_REDUCE_MOTION: "1" }, { REDUCE_MOTION: "true" }, { NO_ANIMATION: "1" }]) {
+    expect(animateIdle(true, env)).toBe(false);
+  }
+  const screen = new Screen({ columns: 80, color: false, animateIdle: animateIdle(true, { NO_COLOR: "1" }), write() {} });
+  screen.update(panel);
+  expect(screen.frame().slice(-4)).toEqual(["", "kmalu | orchestrator | model-a | ready | 0 open", "", "you> "]);
+  screen.close();
+});
+
+test("narrow questions, history and input stay within the pane across resizes", () => {
+  const out = { columns: 80, rows: 24, color: false, write() {} };
+  const screen = new Screen(out);
+  screen.print(["Earlier", "```", "界界", "```"].map(text => ({ style: "text", text })));
+  screen.update({ ...panel, input: "draft", question: {
+    more: 2, q: { id: "q", text: "Pick one?", options: ["first", "界界界界"], approval: false },
+  } });
+  for (const [columns, rows] of [[22, 6], [12, 4], [8, 3], [5, 2], [1, 1], [80, 24]] as const) {
+    out.columns = columns;
+    out.rows = rows;
+    const frame = screen.frame();
+    expect(frame).toHaveLength(rows);
+    expect(frame.every(line => Bun.stringWidth(line) <= columns)).toBe(true);
+    expect(frame.at(-1)).toEndWith("t");
+    if (columns === 22) {
+      expect(frame.at(-2)).toEndWith("3 open");
+      expect(frame.at(-1)).toBe("answer> draft");
+      let history = "";
+      for (let i = 0; i < 20; i++) {
+        screen.scroll(-1);
+        history += screen.frame().join("\n");
+      }
+      expect(history).toContain("Pick one?");
+      expect(history).toContain("1) first");
+      expect(history).toContain("Earlier");
+      screen.scroll(0);
+    }
+  }
+  expect(screen.frame().slice(-4)).toEqual(["", "kmalu | orchestrator | model-a | ready | 3 open", "", "answer> draft"]);
+  screen.close();
+});
+
+test("a two-row pane scrolls the question hint away, a single row keeps the answer prompt", () => {
+  const out = { columns: 32, rows: 2, color: false, write() {} };
+  const screen = new Screen(out);
+  screen.update({ ...panel, question: { more: 0, q: { id: "q", text: "Why?", options: [], approval: false } } });
+  expect(screen.frame()).toEqual(["↑ Page Up for question", "answer> "]);
+  for (let i = 0; i < 4; i++) screen.scroll(-1);
+  expect(screen.frame()[0]).toContain("Why?");
+  out.rows = 1;
+  expect(screen.frame()).toEqual(["answer> "]);
+  out.rows = 2;
+  screen.print([{ style: "text", text: "Earlier" }, { style: "text", text: "Latest" }]);
+  screen.update(panel);
+  expect(screen.frame()).toEqual(["Latest", "you> "]);
+  screen.scroll(-1);
+  expect(screen.frame()).toEqual(["Earlier", "you> "]);
+  screen.scroll(0);
+  expect(screen.frame()).toEqual(["Latest", "you> "]);
+  screen.update({ ...panel, partial: "Streaming" });
+  expect(screen.frame()).toEqual(["Streaming", "you> "]);
+  screen.close();
+});
+
 test("page movement, frozen scrollback, incoming lines and return to live", () => {
   const out = { columns: 80, rows: 24, color: false, write() {} };
   const screen = new Screen(out);
   screen.update(panel);
   screen.print(Array.from({ length: 60 }, (_, i) => ({ style: "text", text: String(i) })));
-  expect(screen.frame()[0]).toBe("38");
+  expect(screen.frame()[0]).toBe("40");
   screen.scroll(-1);
-  expect(screen.frame()[0]).toBe("17");
+  expect(screen.frame()[0]).toBe("21");
   screen.print([{ style: "text", text: "60" }, { style: "text", text: "61" }]);
-  expect(screen.frame()[0]).toBe("17");
-  expect(screen.frame().at(-3)).toContain("2 new lines below");
+  expect(screen.frame()[0]).toBe("21");
+  expect(screen.frame().at(-5)).toContain("2 new lines below");
+  screen.scroll(-1);
+  expect(screen.frame()[0]).toBe("3");
   screen.scroll(-1);
   expect(screen.frame()[0]).toBe("0");
   screen.scroll(1);
-  expect(screen.frame()[0]).toBe("20");
+  expect(screen.frame()[0]).toBe("18");
   screen.scroll(1);
-  expect(screen.frame().at(-3)).toBe("61");
+  expect(screen.frame()[0]).toBe("36");
+  screen.scroll(1);
+  expect(screen.frame().at(-5)).toBe("61");
   screen.scroll(-1);
   screen.scroll(0);
-  expect(screen.frame().at(-3)).toBe("61");
+  expect(screen.frame().at(-5)).toBe("61");
   out.columns = 120;
   out.rows = 40;
-  expect(screen.frame()[0]).toBe("24");
+  expect(screen.frame()[0]).toBe("26");
   screen.close();
 });
 
@@ -99,7 +204,7 @@ test("scroll notice and question stay above the status line as the pane shrinks"
   screen.print(Array.from({ length: 10 }, (_, i) => ({ style: "text", text: String(i) })));
   screen.update({ ...panel, question: { more: 0, q: { id: "q", text: "Continue?", options: [], approval: true } } });
   screen.scroll(-1);
-  const status = "\x1b[7morch | orchestrator | model-a | idle | 1 open\x1b[0m";
+  const status = "\x1b[0;94;49mkmalu | orchestrator | model-a | ready | 1 open\x1b[0m";
   const frame = screen.frame();
   expect(frame).toHaveLength(10);
   expect(frame[2]).toContain("Scrolled back");
@@ -124,7 +229,7 @@ test("only changed lines written, one write per frame, cleanup cancels pending f
   await Bun.sleep(55);
   expect(writes[0]).toStartWith("\x1b[?1049h\x1b[2J\x1b[H");
   expect(writes[0]).not.toContain("you>");
-  expect(writes[1]).toContain("orch | orchestrator");
+  expect(writes[1]).toContain("kmalu | orchestrator");
   expect(writes[1]).toContain("you>");
   screen.synced = true;
   screen.update({ ...panel, partial: "h" });
@@ -179,7 +284,7 @@ test("first frame and resize repaint every row even after layout or an unchanged
     const frame = writes.pop()!;
     expect(frame).toContain("\x1b[2J\x1b[H");
     expect(frame.match(/\x1b\[2K/g)).toHaveLength(24);
-    expect(frame).toContain("\x1b[23;1H\x1b[2Korch | orchestrator");
+    expect(frame).toContain("\x1b[22;1H\x1b[2Kkmalu | orchestrator");
     expect(frame).toContain("\x1b[1;1H\x1b[2KFirst answer");
     expect(frame).toContain("\x1b[24;1H\x1b[2Kyou> ");
     expect(frame).not.toContain("?1049h");

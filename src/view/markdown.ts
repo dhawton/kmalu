@@ -64,9 +64,10 @@ function layout(spans: Span[], width: number, color: boolean): string[] {
         used += size;
       } else {
         for (const { segment } of segments.segment(word)) {
-          const n = Bun.stringWidth(segment);
+          const glyph = Bun.stringWidth(segment) > width ? "…" : segment;
+          const n = Bun.stringWidth(glyph);
           if (used + n > width) flush();
-          row += paint(segment, style, color);
+          row += paint(glyph, style, color);
           used += n;
         }
       }
@@ -82,10 +83,11 @@ export function wrap(text: string, width: number): string[] {
 export function markdown(raw: string, width: number, color: boolean, fenced: boolean) {
   const text = clean(raw);
   if (/^\s*```/.test(text)) {
-    const rule = fenced ? "└" + "─".repeat(width - 2) + "┘" : "┌" + "─".repeat(width - 2) + "┐";
+    const rule = width < 2 ? "─" : fenced ? "└" + "─".repeat(width - 2) + "┘" : "┌" + "─".repeat(width - 2) + "┐";
     return { rows: [paint(rule, "2", color)], fenced: !fenced };
   }
   if (fenced) {
+    if (width < 6) return { rows: wrap(text, width), fenced };
     const rows = wrap(text, width - 4).map(line =>
       paint("│ " + line + " ".repeat(width - 4 - Bun.stringWidth(line)) + " │", "2", color));
     return { rows, fenced };
