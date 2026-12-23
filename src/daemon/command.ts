@@ -1,9 +1,8 @@
-// `kmalu daemon`, `kmalu start`, `kmalu stop`.
-import { mkdirSync, openSync, closeSync } from "node:fs";
+// `kmalu daemon`, `kmalu start`, `kmalu stop`, `kmalu restart`.
 import { join, resolve } from "node:path";
 import { ConfigError, loadConfig } from "../config";
 import { Daemon, DaemonLockedError } from "./daemon";
-import { selfCommand } from "../self";
+import { daemonCommand, launchDetached, REPLACEMENT_WAIT_MS, type Launcher } from "./launch";
 import { RealHerd } from "./herdr";
 import { PROTOCOL_VERSION, SOCKET_NAME } from "./protocol";
 import { connect, type Client } from "./server";
@@ -12,8 +11,8 @@ type Print = (s: string) => void;
 
 export const socketFor = (dir: string) => join(resolve(dir), ".kmalu", SOCKET_NAME);
 
-/** A CLI connection to a running daemon, or null when none answers. */
-export async function cliClient(dir: string): Promise<Client | null> {
+/** A CLI connection to a running daemon and its process id, or null when none answers. */
+export async function cliSession(dir: string): Promise<{ client: Client; pid: number } | null> {
   let c: Client;
   try {
     c = await connect(socketFor(dir));
@@ -23,7 +22,7 @@ export async function cliClient(dir: string): Promise<Client | null> {
   c.send({ type: "hello", v: PROTOCOL_VERSION, client: "cli" });
   try {
     const m = await c.wait((x) => x.type === "welcome" || x.type === "error", 5000);
-    if (m.type === "welcome") return c;
+    if (m.type === "welcome") return { client: c, pid: m.pid };
   } catch {
     // no answer
   }
@@ -31,13 +30,43 @@ export async function cliClient(dir: string): Promise<Client | null> {
   return null;
 }
 
-/** `kmalu daemon [dir]`: run the daemon in the foreground until `kmalu stop`, SIGTERM or SIGINT. */
-export async function daemonMain(args: string[], out: Print, err: Print): Promise<number> {
-  const dir = resolve(args[0] ?? ".");
+/** A CLI connection to a running daemon, or null when none answers. */
+export async function cliClient(dir: string): Promise<Client | null> {
+  return (await cliSession(dir))?.client ?? null;
+}
+
+/**
+ * Start `daemon`. While another daemon holds the workspace lock, retry for up to `waitMs` (a restart's replacement
+ * waits for the old daemon to stop). Throws the lock error, with what to do, when the lock stays taken.
+ */
+export async function startWhenFree(daemon: { start(): Promise<void> }, dir: string, waitMs: number, retryMs = 100): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return await daemon.start();
+    } catch (e) {
+      if (!(e instanceof DaemonLockedError) || Date.now() >= deadline) {
+        if (e instanceof DaemonLockedError && waitMs > 0) {
+          throw new DaemonLockedError(`the previous daemon still holds the workspace lock for ${dir}. Stop it with: kmalu stop ${dir}, then run: kmalu start ${dir}`);
+        }
+        throw e;
+      }
+      await Bun.sleep(retryMs);
+    }
+  }
+}
+
+/**
+ * `kmalu daemon [dir] [--wait-for-lock]`: run the daemon in the foreground until `kmalu stop`, SIGTERM or SIGINT.
+ * With `--wait-for-lock` (a restart's replacement) it retries while the old daemon holds the workspace lock.
+ */
+export async function daemonMain(args: string[], out: Print, err: Print, o: { waitMs?: number; retryMs?: number } = {}): Promise<number> {
+  const wait = args.includes("--wait-for-lock");
+  const dir = resolve(args.find((a) => !a.startsWith("--")) ?? ".");
   let daemon: Daemon;
   try {
     daemon = new Daemon({ config: await loadConfig(dir), herd: RealHerd.fromEnv() });
-    await daemon.start();
+    await startWhenFree(daemon, dir, wait ? (o.waitMs ?? REPLACEMENT_WAIT_MS) : 0, o.retryMs ?? 100);
   } catch (e) {
     if (e instanceof ConfigError || e instanceof DaemonLockedError) {
       err(`kmalu daemon: ${e.message}`);
@@ -56,16 +85,8 @@ export async function daemonMain(args: string[], out: Print, err: Print): Promis
 }
 
 /** Start the daemon in the background (its own process group, output in .kmalu/daemon.log). True when it answers. */
-export async function spawnDaemon(dir: string, timeoutMs = 15_000): Promise<boolean> {
-  const kd = join(dir, ".kmalu");
-  mkdirSync(kd, { recursive: true, mode: 0o700 });
-  const fd = openSync(join(kd, "daemon.log"), "a", 0o600);
-  try {
-    const p = Bun.spawn(selfCommand("daemon", dir), { cwd: dir, stdin: "ignore", stdout: fd, stderr: fd, detached: true, env: process.env });
-    p.unref();
-  } finally {
-    closeSync(fd);
-  }
+export async function spawnDaemon(dir: string, timeoutMs = 15_000, launch: Launcher = launchDetached): Promise<boolean> {
+  launch(daemonCommand(dir), dir);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const c = await cliClient(dir);
@@ -115,4 +136,44 @@ export async function stopMain(args: string[], out: Print, err: Print): Promise<
   await Promise.race([c.closed, Bun.sleep(20_000)]);
   out(`kmalu: daemon for ${dir} stopped`);
   return 0;
+}
+
+/**
+ * `kmalu restart [dir]`: the running daemon saves its state, stops its agents and starts a replacement from the
+ * installed binary. This waits until the replacement answers (a different process than the old daemon).
+ */
+export async function restartMain(args: string[], out: Print, err: Print, o: { timeoutMs?: number; pollMs?: number } = {}): Promise<number> {
+  const dir = resolve(args[0] ?? ".");
+  const log = join(dir, ".kmalu", "daemon.log");
+  const old = await cliSession(dir);
+  if (!old) {
+    err(`kmalu restart: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
+    return 1;
+  }
+  const timeoutMs = o.timeoutMs ?? REPLACEMENT_WAIT_MS + 15_000;
+  old.client.send({ type: "restart" });
+  try {
+    const m = await old.client.wait((x) => x.type === "ok" || x.type === "error", 20_000);
+    if (m.type === "error") {
+      err(`kmalu restart: ${m.message}. The daemon keeps running.`);
+      return 1;
+    }
+  } catch (e) {
+    err(`kmalu restart: ${(e as Error).message}`);
+    return 1;
+  }
+  const deadline = Date.now() + timeoutMs;
+  await Promise.race([old.client.closed, Bun.sleep(timeoutMs)]);
+  while (Date.now() < deadline) {
+    const next = await cliSession(dir);
+    if (next && next.pid !== old.pid) {
+      next.client.close();
+      out(`kmalu: daemon for ${dir} restarted (pid ${next.pid})`);
+      return 0;
+    }
+    next?.client.close();
+    await Bun.sleep(o.pollMs ?? 150);
+  }
+  err(`kmalu restart: the new daemon did not come up in time. See ${log}. Start it with: kmalu start ${dir}`);
+  return 1;
 }

@@ -38,6 +38,16 @@ export class FakeHost implements Host {
     this.rec("lgtm", i);
     return `merged-ready ${i.pr}`;
   }
+  /** The user said "restart". */
+  restartOk = false;
+  async restartApproved() {
+    this.rec("restartApproved", {});
+    return this.restartOk;
+  }
+  async restartDaemon() {
+    this.rec("restartDaemon", {});
+    return "restarting";
+  }
   async reviewRun(i: ReviewRunInput) {
     this.rec("reviewRun", i);
     return `review started for ${i.caller}`;

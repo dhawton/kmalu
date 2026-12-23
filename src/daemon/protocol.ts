@@ -131,6 +131,8 @@ export type ClientMessage =
   | { type: "user_reply"; re: string; text: string }
   /** Stop the daemon and all agents (`kmalu stop`). Answered with `ok`, then the daemon exits. */
   | { type: "shutdown" }
+  /** Start a replacement daemon (the installed binary), then stop this one like `shutdown`. Answered with `ok`, or `error` and the daemon keeps running. */
+  | { type: "restart" }
   // tool relay
   /** The tools of the relay's agent. Answered with `tools`. */
   | { type: "tools_list"; id: string }

@@ -16,6 +16,7 @@ const USAGE = `usage:
   kmalu view <agent> [--dir <workspace>]     follow one agent live and type to it (needs the daemon)
   kmalu start [dir]                          start the daemon in the background and open the orchestrator view
   kmalu stop [dir]                           stop the daemon and all its agents
+  kmalu restart [dir]                        restart the daemon on the installed binary; agents and asks come back
   kmalu daemon [dir]                         run the daemon in the foreground (one per workspace)
   kmalu tools                                MCP tool relay that backends start (needs KMALU_SOCKET, KMALU_TOKEN_FILE)`;
 
@@ -91,6 +92,10 @@ export async function main(argv: string[], out = console.log, err = console.erro
     case "stop": {
       const { stopMain } = await import("./daemon/command");
       return stopMain(rest, out, err);
+    }
+    case "restart": {
+      const { restartMain } = await import("./daemon/command");
+      return restartMain(rest, out, err);
     }
     case "tools": {
       const { relayMain } = await import("./daemon/relay");

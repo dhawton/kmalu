@@ -17,6 +17,8 @@ interface Panel {
   question: { q: Question; more: number } | null;
   input: string;
   partial: string;
+  /** The daemon connection is lost and the view retries. Shown on the status line. */
+  reconnecting?: boolean;
 }
 
 export function diff(previous: string[], next: string[]): string {
@@ -120,7 +122,7 @@ export class Screen {
   }
 
   frame(): string[] {
-    const { header, question, partial, input } = this.panel;
+    const { header, question, partial, input, reconnecting } = this.panel;
     const { color } = this.out;
     const w = Math.max(12, this.out.columns || 80);
     const h = Math.max(6, this.out.rows || 24);
@@ -131,7 +133,8 @@ export class Screen {
     this.total = this.rows.length + tail.length;
     const count = question ? question.more + 1 : 0;
     const suffix = header.role === "orchestrator" ? ` | ${count} open` : "";
-    const title = headerLine(header, w - suffix.length) + suffix;
+    const tag = reconnecting ? " | reconnecting" : "";
+    const title = headerLine(header, w - suffix.length - tag.length) + suffix + tag;
     const prompt = question ? (question.q.approval ? "y/n> " : "answer> ") : "you> ";
     const bottom = Bun.wrapAnsi(prompt + clean(input), w - 1, { hard: true, trim: false, wordWrap: false })
       .split("\n").slice(-Math.floor(h / 3));

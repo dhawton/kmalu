@@ -334,6 +334,16 @@ export class DaemonHost implements Host {
     return `pushed ${t.branch}; opened ${pr.out.trim().split("\n").pop()}`;
   }
 
+  async restartApproved(): Promise<boolean> {
+    return this.d.restartApproved;
+  }
+
+  async restartDaemon(): Promise<string> {
+    if (!this.d.restartApproved) throw new Error(`${this.d.owner} has not said "restart"`);
+    this.d.restart();
+    return "restarting: the daemon saves its state and stops, and a new one restores you. Carry on after the restart.";
+  }
+
   async prApproved(pr: number, repo?: string): Promise<boolean> {
     return this.d.approvedPrs.has(String(pr)) || (!!repo && this.d.approvedPrs.has(`${repo}#${pr}`));
   }

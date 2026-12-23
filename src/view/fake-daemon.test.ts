@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encode, LineDecoder, PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type OpenQuestion } from "../daemon/protocol";
 import { parseViewArgs } from "./command";
-import { startView, socketPath, type RunningView } from "./view";
+import { startView, socketPath, type RunningView, type ViewOptions } from "./view";
 
 const dirs: string[] = [];
 const stops: (() => void)[] = [];
@@ -23,17 +23,26 @@ function fakeDaemon(opts: { questions?: OpenQuestion[]; history?: DaemonMessage[
   mkdirSync(join(dir, ".kmalu"));
   const got: ClientMessage[] = [];
   let sock: any;
-  const server = Bun.listen({
-    unix: socketPath(dir),
-    socket: {
-      open(s) {
-        sock = s;
+  let server: ReturnType<typeof Bun.listen>;
+  const up = () => {
+    server = Bun.listen({
+      unix: socketPath(dir),
+      socket: {
+        open(s) {
+          sock = s;
+        },
+        data(s, d) {
+          dec.push(d);
+        },
       },
-      data(s, d) {
-        dec.push(d);
-      },
-    },
-  });
+    });
+  };
+  /** The daemon goes away: connections end and nobody listens. */
+  const down = () => {
+    sock?.end();
+    server.stop(true);
+    rmSync(socketPath(dir), { force: true });
+  };
   const push = (m: DaemonMessage) => sock.write(encode(m));
   const dec = new LineDecoder<ClientMessage>((m) => {
     got.push(m);
@@ -41,8 +50,9 @@ function fakeDaemon(opts: { questions?: OpenQuestion[]; history?: DaemonMessage[
     if (m.type === "status") push({ type: "status", agents: [orch, worker], questions: opts.questions ?? [] });
     if (m.type === "subscribe") push({ type: "history", agent: m.agent, entries: opts.history ?? [] });
   });
+  up();
   stops.push(() => server.stop(true));
-  return { dir, got, push };
+  return { dir, got, push, up, down };
 }
 
 function screen() {
@@ -53,8 +63,8 @@ const until = async (f: () => boolean) => {
   for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(10);
   expect(f()).toBe(true);
 };
-async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s = screen()) {
-  const v = await startView({ dir: d.dir, agent, out: s.out });
+async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s = screen(), more: Partial<ViewOptions> = {}) {
+  const v = await startView({ dir: d.dir, agent, out: s.out, ...more });
   if ("error" in v) throw new Error(v.error);
   stops.push(() => v.close());
   return { v: v as RunningView, s };
@@ -193,6 +203,74 @@ describe("kmalu view against a fake daemon", () => {
     const { v, s } = await open(d, "nope");
     expect(await v.done).toBe(1);
     expect(s.text()).toContain("orch, w1");
+  });
+
+  describe("reconnect", () => {
+    const history = [{ ts: "2020-01-01T00:00:00.000Z", type: "assistant", text: "first answer" }];
+
+    test("shows reconnecting, resubscribes when the daemon is back, and shows only new transcript", async () => {
+      const d = fakeDaemon({ history });
+      const { v, s } = await open(d, "w1", screen(), { retryMs: 20 });
+      await until(() => s.text().includes("first answer"));
+      const subscribes = () => d.got.filter((m) => m.type === "subscribe").length;
+      expect(subscribes()).toBe(1);
+
+      d.down();
+      await until(() => s.text().includes("reconnecting"));
+      // Input typed while the daemon is away is not queued for later.
+      v.key("typed while away\r");
+      await until(() => s.text().includes("your input was not sent"));
+
+      // The daemon returns; its history holds the old entry and a new one.
+      d.got.length = 0;
+      history.push({ ts: "2999-01-01T00:00:00.000Z", type: "assistant", text: "answer after restart" });
+      d.up();
+      await until(() => s.text().includes("answer after restart"));
+      expect(d.got.map((m) => m.type)).toEqual(["hello", "status", "subscribe"]);
+      expect(d.got.some((m) => m.type === "input")).toBe(false);
+      expect(s.text().match(/first answer/g)).toHaveLength(1);
+      expect(s.text()).toContain("reconnected");
+
+      // The view works again.
+      v.key("hello again\r");
+      await until(() => d.got.some((m) => m.type === "input"));
+      expect(d.got.at(-1)).toEqual({ type: "input", agent: "w1", text: "hello again" });
+    });
+
+    test("drops closed questions and takes the new ones after a reconnect", async () => {
+      const q: OpenQuestion = { id: "m1", from: "orch", at: "t", text: "Which way?", options: ["left"] };
+      const questions = [q];
+      const d = fakeDaemon({ questions });
+      const { s } = await open(d, "orchestrator", screen(), { retryMs: 20 });
+      await until(() => s.text().includes("Which way?"));
+      d.down();
+      questions.splice(0, 1, { ...q, id: "m2", text: "Name?", options: [] });
+      d.up();
+      await until(() => s.text().includes("Name?"));
+    });
+
+    test("gives up after the reconnect time, restores the terminal and exits 1", async () => {
+      const d = fakeDaemon({ history });
+      const { v, s } = await open(d, "w1", screen(), { reconnectMs: 250, retryMs: 20 });
+      await until(() => s.text().includes("first answer"));
+      d.down();
+      const started = Date.now();
+      expect(await v.done).toBe(1);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+      expect(s.text()).toContain("could not reconnect");
+      expect(s.text()).toContain("\x1b[?1049l");
+    });
+
+    test("Ctrl-D while reconnecting leaves the view cleanly", async () => {
+      const d = fakeDaemon({ history });
+      const { v, s } = await open(d, "w1", screen(), { retryMs: 20 });
+      await until(() => s.text().includes("first answer"));
+      d.down();
+      await until(() => s.text().includes("reconnecting"));
+      v.key("\x04");
+      expect(await v.done).toBe(0);
+      expect(s.text()).toContain("\x1b[?1049l");
+    });
   });
 
   test("parseViewArgs", () => {
