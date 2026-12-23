@@ -43,6 +43,34 @@ export interface AgentStatus {
   worktree?: string;
   /** User inputs and bus messages waiting for the next turn edge. */
   pending: number;
+  /** ISO time of the agent's last event (turn start, model output, tool call or result, turn end). */
+  lastActivity?: string;
+}
+
+/** Health of one backend login (from the check at start and each hour). */
+export interface BackendHealth {
+  backend: "codex" | "claude" | "opencode";
+  provider: string;
+  ok: boolean;
+  /** Why not ok: rate_limit, quota, out_of_credits, auth, crash, timeout, refused, other. */
+  reason?: string;
+  detail?: string;
+  /** When the limit resets, if the backend says (ISO). */
+  resetsAt?: string;
+  /** Quota left, if the backend says. */
+  remaining?: number;
+  /** ISO time of the check. */
+  checkedAt: string;
+}
+
+/** A model the router does not use now, and until when. */
+export interface Cooldown {
+  model: string;
+  provider: string;
+  /** ISO time. "" when it has no end time (unhealthy until the next health check says ok). */
+  until: string;
+  /** rate_limit, quota, auth, crash, timeout, bad_tool_calls, unhealthy, ... */
+  reason: string;
 }
 
 /** A question to the user (from `ask_user`, or from the outward-action guard). Shown as options 1/2/3. */
@@ -122,7 +150,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[] }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[] }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */

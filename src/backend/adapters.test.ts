@@ -6,6 +6,7 @@ import { ClaudeBackend } from "./claude";
 import { CodexBackend } from "./codex";
 import { OpencodeBackend } from "./opencode";
 import { FakeBackend } from "./fake";
+import type { WorkerAccess } from "./process";
 import type { Backend, ModelSpec, SessionOptions } from "./types";
 
 const cwd = mkdtempSync(join(tmpdir(), "backend-"));
@@ -105,6 +106,46 @@ test("workers keep CLI tools and reviewers have read-only tools", async () => {
         if (b.spec.backend === "codex") expect(events[0]).toMatchObject({ willRetry: true });
       } finally { await b.stop(); }
     }
+  }
+});
+
+test("workers may write the git common dir and reach the git host, in every sandbox", async () => {
+  const gitDir = mkdtempSync(join(tmpdir(), "gitdir-"));
+  const env = { ...opts.env, TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify([gitDir]) };
+  try {
+    for (const b of [new ClaudeBackend(claude, { writable: [gitDir] }), new CodexBackend(spec, "workspace-write", { writable: [gitDir] })]) {
+      try {
+        await b.start({ ...opts, role: "worker", env });
+        expect((await collect(b, "ok")).length).toBeGreaterThan(0);
+      } finally { await b.stop(); }
+    }
+    const dropped = new CodexBackend(spec, "workspace-write", { writable: [gitDir] });
+    expect(dropped.start({ ...opts, role: "worker", env: { ...env, TEST_DROP: "1" } })).rejects.toThrow("writable folders");
+  } finally { rmSync(gitDir, { recursive: true, force: true }); }
+});
+
+test("worker sandbox modes: Codex workers run with full access; Claude fenced or off", async () => {
+  const { defaultBackend } = await import("../daemon/daemon");
+  const env = { ...opts.env, TEST_ROLE: "worker" };
+  // Codex worker from the daemon's factory: danger-full-access (its sandbox keeps .git read-only).
+  const codex = defaultBackend(spec, "worker", { writable: ["/nowhere"] });
+  try {
+    await codex.start({ ...opts, role: "worker", env });
+  } finally { await codex.stop(); }
+  // Codex reviewer from the same factory stays read-only (the fixture checks it).
+  const reviewer = defaultBackend(spec, "reviewer", {});
+  try {
+    await reviewer.start({ ...opts, role: "reviewer", env: { ...opts.env, TEST_ROLE: "reviewer" } });
+  } finally { await reviewer.stop(); }
+  for (const [access, extra] of <[WorkerAccess, Record<string, string>][]>[
+    [{ sandbox: "fenced", hosts: ["registry.example.com"] }, { TEST_HOSTS: JSON.stringify(["registry.example.com"]) }],
+    [{ sandbox: "off" }, { TEST_SANDBOX: "off" }],
+  ]) {
+    const b = new ClaudeBackend(claude, access);
+    try {
+      await b.start({ ...opts, role: "worker", env: { ...env, ...extra } });
+      expect((await collect(b, "ok"))[0]?.type).toBe("warning");
+    } finally { await b.stop(); }
   }
 });
 

@@ -138,6 +138,19 @@ export class Router {
     return undefined;
   }
 
+  /** Models that are cooling down or unhealthy now, with the time they come back (unhealthy with no time: none). */
+  activeCooldowns(): { model: string; provider: string; until?: number; reason: SwitchReason | FailReason }[] {
+    const now = this.now();
+    const out: { model: string; provider: string; until?: number; reason: SwitchReason | FailReason }[] = [];
+    const split = (t: string) => {
+      const at = t.lastIndexOf("@");
+      return { model: t.slice(0, at), provider: t.slice(at + 1) };
+    };
+    for (const [t, b] of this.cooldowns) if (b.until > now) out.push({ ...split(t), until: b.until, reason: b.reason });
+    for (const [t, s] of this.unhealthy) if (s.until === undefined || s.until > now) out.push({ ...split(t), ...(s.until !== undefined ? { until: s.until } : {}), reason: s.reason });
+    return out;
+  }
+
   /** The model to use now, without touching any agent. */
   pick(a: Assignment): Candidate | undefined {
     return this.candidates(a).find((c) => !this.blocked(c));

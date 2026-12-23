@@ -28,11 +28,20 @@ for await (const line of console) {
   const reply = (result: object) => send({ id, result });
   if (type === "user") {
     if (process.env.TEST_ROLE === "worker") {
-      assert(!args.includes("--permission-mode"));
       assert(!args.includes("--tools"));
-      assert.deepEqual(JSON.parse(flag("--settings")).sandbox, {
-        enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
-      });
+      if (process.env.TEST_SANDBOX === "off") {
+        assert.equal(flag("--permission-mode"), "bypassPermissions");
+        assert(!args.includes("--settings"));
+      } else {
+        assert.equal(flag("--permission-mode"), "acceptEdits");
+        const sandbox = JSON.parse(flag("--settings")).sandbox;
+        assert.deepEqual({ ...sandbox, network: undefined }, {
+          enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+          filesystem: { allowWrite: JSON.parse(process.env.TEST_WRITABLE ?? "[]") }, network: undefined,
+        });
+        for (const host of ["github.com", "registry.npmjs.org", "pypi.org", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
+          assert(sandbox.network.allowedDomains.includes(host), host);
+      }
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert.equal(flag("--tools"), "Read,Glob,Grep");
     } else {
@@ -70,10 +79,20 @@ for await (const line of console) {
     case "thread/resume":
     case "thread/start":
       assert.equal(p.threadId, method === "thread/resume" ? sessionId : undefined);
+      if (process.env.TEST_ROLE === "worker" && p.sandbox === "danger-full-access") {
+        assert(!args.includes("shell_tool"));
+        assert.equal(p.config.sandbox_workspace_write, undefined);
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "dangerFullAccess" } });
+        break;
+      }
       if (process.env.TEST_ROLE === "worker") {
         assert.equal(p.sandbox, "workspace-write");
         assert(!args.includes("shell_tool"));
-        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "workspaceWrite" } });
+        const roots = JSON.parse(process.env.TEST_WRITABLE ?? "[]");
+        assert.deepEqual(p.config.sandbox_workspace_write, { writable_roots: roots, network_access: true });
+        // TEST_DROP: a Codex that ignores the extra folder must be refused by the adapter.
+        const writableRoots = process.env.TEST_DROP ? [p.cwd] : [p.cwd, ...roots];
+        reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "workspaceWrite", writableRoots, networkAccess: true } });
         break;
       }
       assert.equal(p.approvalPolicy, "on-request");

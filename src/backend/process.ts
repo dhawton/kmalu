@@ -1,6 +1,34 @@
 import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from "./types";
 
 export type Failure = Extract<BackendEvent, { type: "error" }>;
+
+/**
+ * Extra sandbox access for a worker. Not part of the Backend contract: the daemon passes it to the adapter's
+ * constructor. `writable`: absolute folders outside the worktree the worker may write, e.g. the repo's git common dir
+ * (a worktree's `.git` points into `<repo>/.git/worktrees/<id>`, so `git commit` needs it). Workers also get network
+ * for `git push`.
+ */
+export interface WorkerAccess {
+  writable?: string[];
+  /** "fenced" (default): the CLI's OS sandbox limits writes. "off": no OS sandbox (Claude). */
+  sandbox?: "fenced" | "off";
+  /** More hosts a fenced Claude worker may reach. */
+  hosts?: string[];
+}
+
+/**
+ * Hosts a fenced Claude worker may reach: git hosts and the common package registries. Claude's sandbox has no
+ * documented "any host" setting; a host not on the list is denied in `claude -p`. `[workers] hosts` adds more.
+ */
+export const WORKER_HOSTS = [
+  "github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "raw.githubusercontent.com",
+  "registry.npmjs.org", "registry.yarnpkg.com", "bun.sh",
+  "pypi.org", "files.pythonhosted.org",
+  "proxy.golang.org", "sum.golang.org",
+  "crates.io", "index.crates.io", "static.crates.io",
+  "rubygems.org", "packagist.org", "repo.packagist.org",
+  "api.nuget.org", "repo.maven.apache.org", "plugins.gradle.org", "services.gradle.org", "pub.dev",
+];
 export const crash = (): Failure => ({ type: "error", reason: "crash", message: "Backend process or protocol failed" });
 export const output = (value: unknown): string => typeof value === "string" ? value : JSON.stringify(value ?? "");
 

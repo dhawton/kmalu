@@ -148,10 +148,17 @@ describe("messages through the tools", () => {
     expect((await w1.call("release")).text).toContain("all");
   });
 
-  test("report done wakes the orchestrator; reviewers can report", async () => {
+  test("report done wakes the orchestrator", async () => {
+    const w1 = await connect("worker", "w1");
+    await w1.call("report", { kind: "done", text: "finished" });
+    expect(events).toContainEqual({ type: "wake", agent: "orch", reason: "done" });
+  });
+
+  test("a reviewer's report is an event for the daemon, not a wake for the orchestrator", async () => {
     const r1 = await connect("reviewer", "r1");
     await r1.call("report", { kind: "done", text: "2 findings" });
-    expect(events).toContainEqual({ type: "wake", agent: "orch", reason: "done" });
+    expect(events.some((e) => e.type === "report" && e.message.from === "r1")).toBe(true);
+    expect(events.some((e) => e.type === "wake")).toBe(false);
   });
 
   test("ask_user takes 3 options at most; the log tool verifies", async () => {

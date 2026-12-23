@@ -1,0 +1,388 @@
+// The daemon's `Host`: what the orchestrator's and workers' tools do outside the bus.
+// task_start makes a git worktree on `kmalu/<id>`, a herdr pane with `kmalu view <id>`, and the worker agent.
+// task_close removes only what kmalu made. review_run starts the fixed review models as reviewer agents.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { ORCH, type Message } from "../bus";
+import { expandPath } from "../config";
+import type { Candidate } from "../router";
+import type { GhReadInput, Host, ReviewRunInput, TaskStartInput } from "../tools";
+import type { Daemon } from "./daemon";
+import type { Herd } from "./herdr";
+
+export type Exec = (cmd: string[], cwd: string) => Promise<{ code: number; out: string; err: string }>;
+
+export const realExec: Exec = async (cmd, cwd) => {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: 120_000 });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, out, err };
+};
+
+/** A task: one worker in one worktree. Saved in the daemon state. */
+export interface TaskRec {
+  id: string;
+  project: string;
+  brief: string;
+  type?: string;
+  model?: string;
+  readOnly: boolean;
+  repo: string;
+  worktree: string;
+  branch: string;
+  base: string;
+  /** What kmalu made, so task_close removes only that. */
+  created: { worktree: boolean; branch: boolean };
+  pane?: string;
+  at: string;
+}
+
+interface Finding {
+  severity?: string;
+  file?: string;
+  line?: number;
+  title?: string;
+  detail?: string;
+  suggestion?: string;
+}
+
+interface ReviewRec {
+  id: string;
+  caller: string;
+  label: string;
+  reviewers: Map<string, { name: string; result?: string; error?: string }>;
+  panes: string[];
+  skipped: string[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const MAX_OUT = 100_000;
+const TASK_ID = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+const clip = (s: string) => (s.length > MAX_OUT ? `${s.slice(0, MAX_OUT)}\n[output cut]` : s);
+
+export class DaemonHost implements Host {
+  private reviews = new Map<string, ReviewRec>();
+
+  constructor(private d: Daemon, private exec: Exec, private herd: Herd | null) {}
+
+  private viewCommand(agent: string) {
+    return this.d.opts.viewCommand?.(agent) ?? [process.execPath, join(import.meta.dir, "..", "cli.ts"), "view", agent, "--dir", this.d.config.dir];
+  }
+
+  private tab(kind: "work_tab" | "reviewer_tab", project: string) {
+    const t = this.d.config.workspace.herdr?.[kind] ?? (kind === "work_tab" ? "{project} Work" : "{project} Reviewer");
+    return t.replaceAll("{project}", project);
+  }
+
+  private async git(cwd: string, ...args: string[]) {
+    return this.exec(["git", ...args], cwd);
+  }
+
+  private async openPane(tab: string, cwd: string, agent: string): Promise<string | undefined> {
+    if (!this.herd) return undefined;
+    try {
+      return await this.herd.openPane(tab, cwd, this.viewCommand(agent));
+    } catch (e) {
+      this.d.notice(`kmalu: no pane for ${agent}: ${(e as Error).message}`);
+      return undefined;
+    }
+  }
+
+  // ---- tasks --------------------------------------------------------------------------------------------------------
+
+  async taskStart(i: TaskStartInput): Promise<string> {
+    const cfg = this.d.config.workspace.projects[i.project];
+    if (!cfg) return `unknown project "${i.project}". Projects: ${Object.keys(this.d.config.workspace.projects).join(", ") || "(none)"}`;
+    const id = (i.id ?? `${i.project.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${crypto.randomUUID().slice(0, 4)}`).toLowerCase();
+    if (!TASK_ID.test(id)) return `bad task id "${id}": use lower-case letters, digits, ".", "_" and "-"`;
+    if (this.d.runners.has(id) || this.d.tasks.has(id)) return `task ${id} exists already`;
+    const assignment = { chain: i.type ?? "build", project: i.project, ...(i.model ? { model: i.model } : {}) } as const;
+    let pick: Candidate | undefined;
+    try {
+      pick = this.d.router.pick(assignment);
+    } catch (e) {
+      return `cannot start ${id}: ${(e as Error).message}`;
+    }
+    if (!pick) return `cannot start ${id}: no model of ${i.model ? `"${i.model}"` : `chain "${assignment.chain}"`} is usable now`;
+
+    const repo = expandPath(cfg.folder, this.d.config.dir);
+    const worktree = expandPath((cfg.worktrees ?? join(cfg.folder, ".worktrees", "{id}")).replaceAll("{id}", id), this.d.config.dir);
+    const branch = `kmalu/${id}`;
+    if (existsSync(worktree)) return `cannot start ${id}: ${worktree} exists already`;
+    const head = await this.git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
+    const base = head.code === 0 && head.out.trim() ? head.out.trim() : "HEAD";
+    const hasBranch = (await this.git(repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`)).code === 0;
+    const add = hasBranch
+      ? await this.git(repo, "worktree", "add", worktree, branch)
+      : await this.git(repo, "worktree", "add", "-b", branch, worktree, base);
+    if (add.code !== 0) return `cannot start ${id}: git worktree add failed: ${(add.err || add.out).trim()}`;
+
+    const readOnly = i.readOnly ?? cfg.read_only;
+    const task: TaskRec = {
+      id, project: i.project, brief: i.brief, ...(i.type ? { type: i.type } : {}), ...(i.model ? { model: i.model } : {}),
+      readOnly, repo, worktree, branch, base, created: { worktree: true, branch: !hasBranch }, at: new Date().toISOString(),
+    };
+    this.d.tasks.set(id, task);
+    task.pane = await this.openPane(this.tab("work_tab", i.project), worktree, id);
+    const runner = this.d.addAgent({ id, role: "worker", cwd: worktree, assignment, task });
+    runner.input(this.briefText(task), "kmalu");
+    return [
+      `started ${id}: ${pick.name}${pick.spec.effort ? ` (${pick.spec.effort})` : ""}, ${i.model ? `model "${i.model}"` : `chain ${assignment.chain}`}`,
+      `worktree ${worktree}, branch ${branch} from ${base}${hasBranch ? " (branch existed: kept)" : ""}`,
+      task.pane ? `pane ${task.pane} in "${this.tab("work_tab", i.project)}"` : "no pane (not inside herdr)",
+      readOnly ? "read-only task" : "",
+    ].filter(Boolean).join("\n");
+  }
+
+  private briefText(t: TaskRec) {
+    return [
+      `[kmalu task ${t.id}]`,
+      `Project: ${t.project}`,
+      `Worktree (your folder): ${t.worktree}`,
+      `Branch: ${t.branch} (base ${t.base})`,
+      t.readOnly ? "This task is READ-ONLY: change no repo, open no PR. Put what you find in your `report`." : "",
+      "",
+      "## Brief",
+      t.brief,
+    ].filter((l, i) => l !== "" || i > 0).join("\n");
+  }
+
+  async taskClose(i: { id: string; force?: boolean }): Promise<string> {
+    const t = this.d.tasks.get(i.id);
+    if (!t) return `unknown task ${i.id}`;
+    const out: string[] = [];
+    if (t.created.worktree && existsSync(t.worktree)) {
+      const dirty = (await this.git(t.worktree, "status", "--porcelain")).out.trim();
+      if (dirty && !i.force) return `task ${i.id} has uncommitted changes in ${t.worktree}. Close with force: true to drop them.`;
+    }
+    await this.d.removeAgent(i.id);
+    if (t.pane && this.herd) await this.herd.closePane(t.pane);
+    if (t.created.worktree && existsSync(t.worktree)) {
+      const r = await this.git(t.repo, "worktree", "remove", ...(i.force ? ["--force"] : []), t.worktree);
+      out.push(r.code === 0 ? `removed worktree ${t.worktree}` : `worktree kept: ${(r.err || r.out).trim()}`);
+    }
+    if (t.created.branch) {
+      // -d refuses a branch with work that is not merged: that work stays.
+      const r = await this.git(t.repo, "branch", "-d", t.branch);
+      out.push(r.code === 0 ? `deleted branch ${t.branch}` : `branch ${t.branch} kept (not merged)`);
+    }
+    this.d.tasks.delete(i.id);
+    this.d.save();
+    return [`closed ${i.id}`, ...out].join("\n");
+  }
+
+  async taskStatus(i: { id?: string }): Promise<string> {
+    const all = this.d.status().filter((a) => a.role === "worker" && (!i.id || a.id === i.id));
+    if (i.id && !all.length) return `unknown task ${i.id}`;
+    if (!all.length) return "no tasks";
+    const asks = this.d.bus.openAsks();
+    const peers = new Map(this.d.bus.peers().map((p) => [p.id, p]));
+    return all
+      .map((a) => {
+        const p = peers.get(a.id);
+        const open = asks.filter((x) => x.from === a.id).map((x) => `  open ask ${x.id} (${x.kind}): ${x.text.split("\n")[0]}`);
+        return [
+          `${a.id}: ${a.state}${a.detail ? ` (${a.detail})` : ""}, ${a.model ? a.model.name : "no model yet"}, ${a.project}, ${a.branch}`,
+          `  ${a.task}`,
+          p?.lastProgress ? `  last progress ${p.lastProgress.at}: ${p.lastProgress.text.split("\n")[0]}` : "",
+          ...open,
+        ].filter(Boolean).join("\n");
+      })
+      .join("\n");
+  }
+
+  // ---- GitHub -------------------------------------------------------------------------------------------------------
+
+  async ghRead(i: GhReadInput): Promise<string> {
+    const n = i.number === undefined ? [] : [String(i.number)];
+    let args: string[];
+    if (i.action === "diff") {
+      if (i.kind !== "pr" || !n.length) return "diff needs kind pr and a number";
+      args = ["pr", "diff", ...n];
+    } else if (i.kind === "checks") {
+      if (!n.length) return "checks needs a PR number";
+      args = ["pr", "checks", ...n];
+    } else {
+      if (i.action === "view" && !n.length) return `view needs a number`;
+      args = [i.kind, i.action, ...n];
+    }
+    if (i.repo) args.push("--repo", i.repo);
+    const r = await this.exec(["gh", ...args], this.d.config.dir);
+    // `gh pr checks` exits 8 while checks are pending: that is still an answer.
+    if (r.code !== 0 && !(args[1] === "checks" && r.out)) return `gh ${args.join(" ")} failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
+    return clip(r.out.trim() || "(no output)");
+  }
+
+  async prApproved(pr: number, repo?: string): Promise<boolean> {
+    return this.d.approvedPrs.has(String(pr)) || (!!repo && this.d.approvedPrs.has(`${repo}#${pr}`));
+  }
+
+  /**
+   * The project's `lgtm` action: "comment" posts "/lgtm" (the review-bot convention, default), "merge" squash-merges,
+   * "off" refuses. Without `project`, a workspace with one project uses it; with several, all must agree.
+   * An outward action: the guard may hold it. gh runs in the project folder, so it finds the repo without `repo`.
+   */
+  async lgtm(i: { pr: number; repo?: string; project?: string }): Promise<string> {
+    const projects = this.d.config.workspace.projects;
+    if (i.project && !projects[i.project]) return `unknown project "${i.project}"`;
+    const names = i.project ? [i.project] : Object.keys(projects);
+    const modes = new Set(names.map((n) => projects[n]!.lgtm));
+    if (modes.size > 1) return `projects differ in their lgtm rule: give project (one of ${names.join(", ")})`;
+    const mode = [...modes][0] ?? "comment";
+    const where = i.project ?? (names.length === 1 ? names[0] : undefined);
+    if (mode === "off") return `lgtm is off for ${where ? `project ${where}` : "this workspace"}. Tell ${this.d.owner} to merge or approve by hand.`;
+    const wait = this.d.guard.check("lgtm", i);
+    if (wait) return wait;
+    const cwd = where ? expandPath(projects[where]!.folder, this.d.config.dir) : this.d.config.dir;
+    const repo = i.repo ? ["--repo", i.repo] : [];
+    const cmd = mode === "merge" ? ["gh", "pr", "merge", String(i.pr), "--squash", ...repo] : ["gh", "pr", "comment", String(i.pr), "--body", "/lgtm", ...repo];
+    const r = await this.exec(cmd, cwd);
+    if (r.code !== 0) return `${cmd.slice(0, 3).join(" ")} failed: ${(r.err || r.out).trim().slice(0, 2000)}`;
+    this.d.approvedPrs.delete(String(i.pr));
+    if (i.repo) this.d.approvedPrs.delete(`${i.repo}#${i.pr}`);
+    this.d.save();
+    return `${mode === "merge" ? "squash-merged" : "commented /lgtm on"} PR ${i.pr}${i.repo ? ` in ${i.repo}` : ""}`;
+  }
+
+  // ---- review -------------------------------------------------------------------------------------------------------
+
+  async reviewRun(i: ReviewRunInput): Promise<string> {
+    const taskId = i.task ?? (i.role === "worker" ? i.caller : undefined);
+    const task = taskId ? this.d.tasks.get(taskId) : undefined;
+    if (taskId && !task) return `unknown task ${taskId}`;
+    if (!task && i.pr === undefined) return "give a task id or a PR number";
+    for (const r of this.reviews.values()) if (r.label === (task?.id ?? `pr-${i.pr}`)) return `a review of ${r.label} runs already (${r.id})`;
+
+    const project = task?.project;
+    const all = this.d.router.candidates({ chain: "review", project });
+    const usable = all.filter((c) => !this.d.router.blocked(c));
+    const skipped = all.filter((c) => this.d.router.blocked(c)).map((c) => `${c.name} (${this.d.router.blocked(c)})`);
+    if (!usable.length) return `no review model is usable now${skipped.length ? `: ${skipped.join(", ")}` : ""}`;
+
+    const label = task?.id ?? `pr-${i.pr}`;
+    const id = `rv-${label}-${crypto.randomUUID().slice(0, 4)}`.slice(0, 48);
+    const rec: ReviewRec = { id, caller: i.caller, label, reviewers: new Map(), panes: [], skipped };
+    this.reviews.set(id, rec);
+    const cwd = task?.worktree ?? this.d.config.dir;
+    const request = [
+      `[kmalu review ${id}]`,
+      task
+        ? [
+            `Task ${task.id} in project ${task.project}.`,
+            `Worktree: ${task.worktree}`,
+            `Branch ${task.branch}, base ${task.base}.`,
+            `Committed change: git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} HEAD)..HEAD`,
+            `Uncommitted change: git -C ${task.worktree} diff HEAD`,
+            "",
+            "## Task brief",
+            task.brief,
+          ].join("\n")
+        : `Review pull request #${i.pr}. Read it with: gh pr view ${i.pr} and gh pr diff ${i.pr}.`,
+      i.pr !== undefined && task ? `Pull request: #${i.pr}` : "",
+      i.notes ? `## Notes from ${i.caller}\n${i.notes}` : "",
+    ].filter(Boolean).join("\n");
+
+    for (const c of usable) {
+      const agent = `${id}-${c.spec.key}`.replace(/[^A-Za-z0-9._-]/g, "-");
+      rec.reviewers.set(agent, { name: c.name });
+      const pane = await this.openPane(this.tab("reviewer_tab", project ?? this.d.config.workspace.name), cwd, agent);
+      if (pane) rec.panes.push(pane);
+      const model = c.spec.effort ? `${c.spec.key}:${c.spec.effort}` : c.spec.key;
+      const runner = this.d.addAgent({ id: agent, role: "reviewer", cwd, assignment: { chain: "review", project, model } });
+      runner.input(request, "kmalu");
+    }
+    const ms = this.d.opts.reviewTimeoutMs ?? 30 * 60_000;
+    rec.timer = setTimeout(() => {
+      for (const r of rec.reviewers.values()) if (!r.result && !r.error) r.error = `no report after ${Math.round(ms / 60_000)} min`;
+      void this.finishReview(rec);
+    }, ms);
+    const names = [...rec.reviewers.values()].map((r) => r.name).join(", ");
+    return `review ${id} started with ${names}${skipped.length ? `; without ${skipped.join(", ")}` : ""}. The result comes as a message.`;
+  }
+
+  /** A reviewer reported (bus `report` event). */
+  onReport(m: Message & { type: "report" }) {
+    if (m.kind !== "done") return;
+    for (const rec of this.reviews.values()) {
+      const r = rec.reviewers.get(m.from);
+      if (!r) continue;
+      r.result = m.text;
+      if ([...rec.reviewers.values()].every((x) => x.result || x.error)) void this.finishReview(rec);
+    }
+  }
+
+  /** An agent has no model left. A reviewer counts as failed. */
+  agentFailed(id: string) {
+    for (const rec of this.reviews.values()) {
+      const r = rec.reviewers.get(id);
+      if (!r || r.result) continue;
+      r.error = "the model failed";
+      void this.d.removeAgent(id);
+      if ([...rec.reviewers.values()].every((x) => x.result || x.error)) void this.finishReview(rec);
+    }
+  }
+
+  private async finishReview(rec: ReviewRec) {
+    if (!this.reviews.delete(rec.id)) return;
+    clearTimeout(rec.timer);
+    for (const agent of rec.reviewers.keys()) await this.d.removeAgent(agent);
+    if (this.herd) for (const p of rec.panes) await this.herd.closePane(p);
+    const text = summarizeReview(rec);
+    if (this.d.bus.has(rec.caller)) this.d.bus.notice(rec.caller, text);
+    if (rec.caller !== ORCH && this.d.bus.has(ORCH)) {
+      const head = text.split("\n").slice(0, 2).join("\n");
+      this.d.bus.notice(ORCH, `${head}\n(full result sent to ${rec.caller})`);
+    }
+  }
+
+  /** Daemon stop: cancel review timers. Reviewer agents stop with the others. */
+  stopAll() {
+    for (const r of this.reviews.values()) clearTimeout(r.timer);
+  }
+}
+
+function parseResult(text: string): { verdict?: string; summary?: string; findings: Finding[] } | undefined {
+  const raw = text.trim().replace(/^```(?:json)?\s*|\s*```\s*$/g, "");
+  try {
+    const j = JSON.parse(raw);
+    return { verdict: j.verdict, summary: j.summary, findings: Array.isArray(j.findings) ? j.findings : [] };
+  } catch {
+    return undefined;
+  }
+}
+
+export function summarizeReview(rec: Pick<ReviewRec, "id" | "label" | "reviewers" | "skipped">): string {
+  const lines: string[] = [];
+  let approved = 0;
+  let total = 0;
+  const body: string[] = [];
+  for (const [agent, r] of rec.reviewers) {
+    total++;
+    if (r.error) {
+      lines.push(`- ${r.name}: ERROR (${r.error})`);
+      continue;
+    }
+    const p = parseResult(r.result ?? "");
+    if (!p) {
+      lines.push(`- ${r.name}: report (not JSON)`);
+      body.push(`## ${r.name}\n${r.result}`);
+      continue;
+    }
+    const serious = p.findings.some((f) => f.severity === "blocker" || f.severity === "major");
+    const ok = p.verdict === "approve" && !serious;
+    if (ok) approved++;
+    lines.push(`- ${r.name}: ${ok ? "APPROVED" : "CHANGES REQUESTED"}${p.summary ? `: ${p.summary}` : ""}`);
+    if (p.findings.length) {
+      body.push(
+        `## ${r.name}\n${p.findings
+          .map((f, i) => {
+            const where = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
+            return `- ${agent.split("-").at(-1)}-${i + 1} [${f.severity ?? "?"}] ${f.title ?? ""}${where}${f.detail ? `\n  ${f.detail}` : ""}${f.suggestion ? `\n  Fix: ${f.suggestion}` : ""}`;
+          })
+          .join("\n")}`,
+      );
+    }
+  }
+  const verdict = approved === total ? "ALL APPROVED" : "CHANGES REQUESTED or ERRORS";
+  const without = rec.skipped.length ? ` Ran without ${rec.skipped.join(", ")}.` : "";
+  return [`[review ${rec.id} of ${rec.label}] ${verdict}: ${approved}/${total} approved.${without}`, ...lines, "", ...body].join("\n").trim();
+}

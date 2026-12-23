@@ -48,12 +48,13 @@ const warn = (w: string[]) => (w.length ? `\n${w.join("\n")}` : "");
 export function builtinTools(ctx: ToolContext): ToolDef[] {
   const { bus, host, agentId } = ctx;
   const orch = bus.orchestratorId;
+  const owner = ctx.ownerName ?? "the user";
 
   const all: ToolDef[] = [
     // ---- orchestrator ---------------------------------------------------------------------------------------
     define(
       "task_start",
-      "Start a task: a worker in its own worktree. Set `type` to pick the model chain, or `model` when the user names one.",
+      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one.`,
       z.object({
         project: text,
         brief: text,
@@ -79,11 +80,11 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "ask_user",
-      "Ask the user. Give up to 3 options. The reply comes back to you as a message, never to a worker.",
+      `Ask ${owner}. Give up to 3 options. The reply comes back to you as a message, never to a worker.`,
       z.object({ question: text, options: z.array(text).max(3).optional() }),
       async (i) => {
         const r = bus.post({ type: "ask_user", from: agentId, to: USER, text: i.question, options: i.options ?? [] });
-        return `asked the user as ${r.message.id}. The reply arrives as a message.`;
+        return `asked ${owner} as ${r.message.id}. The reply arrives as a message.`;
       },
     ),
     define(
@@ -129,11 +130,11 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "lgtm",
-      'Approve a PR. Works only after the user said "lgtm <PR#>" for this exact number.',
-      z.object({ pr: z.number().int().positive(), repo: z.string().optional() }),
+      `Approve a PR the project's way (a "/lgtm" comment or a squash merge, set per project). Works only after ${owner} said "lgtm <PR#>" for this exact number. Give \`project\` so kmalu knows the project's rule and repo.`,
+      z.object({ pr: z.number().int().positive(), repo: z.string().optional(), project: z.string().optional() }),
       async (i) => {
         if (!(await host.prApproved(i.pr, i.repo))) {
-          return { text: `The user has not said "lgtm ${i.pr}". Ask with ask_user.`, isError: true };
+          return { text: `${owner} has not said "lgtm ${i.pr}". Ask with ask_user.`, isError: true };
         }
         return host.lgtm(i);
       },

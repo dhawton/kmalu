@@ -1,4 +1,5 @@
-import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure } from "./process";
+import { realpathSync } from "node:fs";
+import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
 
 function failure(error: any): Failure {
@@ -12,6 +13,15 @@ function failure(error: any): Failure {
   return { type: "error", reason, message: error?.message ?? "Codex turn failed" };
 }
 
+/** A path and its real path (macOS /var is /private/var). */
+const real = (p: string): string[] => {
+  try {
+    return [p, realpathSync(p)];
+  } catch {
+    return [p];
+  }
+};
+
 export class CodexBackend extends CliBackend {
   private turnId?: string;
   private cancelling = false;
@@ -19,7 +29,11 @@ export class CodexBackend extends CliBackend {
   private usage?: { inputTokens: number; outputTokens: number };
   private error?: Failure;
 
-  constructor(spec: ModelSpec, private workerSandbox: "workspace-write" | "danger-full-access" = "workspace-write") {
+  constructor(
+    spec: ModelSpec,
+    private workerSandbox: "workspace-write" | "danger-full-access" = "workspace-write",
+    private access: WorkerAccess = {},
+  ) {
     super(spec);
   }
 
@@ -46,17 +60,26 @@ export class CodexBackend extends CliBackend {
     await this.initialize(wire);
     const worker = opts.role === "worker";
     const sandbox = worker ? this.workerSandbox : "read-only";
+    const writable = worker ? this.access.writable ?? [] : [];
     const mcp_servers = Object.fromEntries(Object.entries(servers(opts)).map(([name, server]) =>
       [name, { ...server, required: true, default_tools_approval_mode: "approve" }]));
     const result = await wire.call(opts.resumeId ? "thread/resume" : "thread/start", {
       threadId: opts.resumeId, cwd: opts.cwd, model: this.spec.model, sandbox,
       approvalPolicy: worker ? "never" : "on-request",
       developerInstructions: opts.systemPrompt,
-      config: { mcp_servers, web_search: "disabled", model_reasoning_effort: this.spec.effort },
+      config: {
+        mcp_servers, web_search: "disabled", model_reasoning_effort: this.spec.effort,
+        ...(sandbox === "workspace-write" ? { sandbox_workspace_write: { writable_roots: writable, network_access: true } } : {}),
+      },
     });
     const expected = { "workspace-write": "workspaceWrite", "read-only": "readOnly", "danger-full-access": "dangerFullAccess" };
     if (result.model !== this.spec.model || result.sandbox?.type !== expected[sandbox])
       throw Error("Unexpected Codex model or sandbox");
+    if (sandbox === "workspace-write") {
+      const roots = new Set((result.sandbox.writableRoots ?? []).flatMap(real));
+      if (result.sandbox.networkAccess !== true || writable.some((w) => !real(w).some((p) => roots.has(p))))
+        throw Error("Codex sandbox lacks the worker's writable folders or network");
+    }
     return result.thread.id;
   }
 

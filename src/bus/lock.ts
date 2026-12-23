@@ -29,3 +29,24 @@ export function withLock<T>(path: string, fn: () => T, timeoutMs = 10_000): T {
     closeSync(fd);
   }
 }
+
+/**
+ * Take an exclusive lock and keep it until `release()` or the process ends (the profile lock: one daemon per
+ * workspace). Returns null at once when another process holds it.
+ */
+export function holdLock(path: string): { release(): void } | null {
+  mkdirSync(dirname(path), { recursive: true });
+  const fd = openSync(path, "a+");
+  if (libc.flock(fd, LOCK_EX_NB) !== 0) {
+    closeSync(fd);
+    return null;
+  }
+  let open = true;
+  return {
+    release() {
+      if (!open) return;
+      open = false;
+      closeSync(fd);
+    },
+  };
+}

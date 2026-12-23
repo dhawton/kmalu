@@ -1,7 +1,11 @@
-import { childEnv, CliBackend, output, servers, Wire, type Failure } from "./process";
-import type { Health, SessionOptions } from "./types";
+import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
+import type { Health, ModelSpec, SessionOptions } from "./types";
 
 export class ClaudeBackend extends CliBackend {
+  constructor(spec: ModelSpec, private access: WorkerAccess = {}) {
+    super(spec);
+  }
+
   private error?: Failure;
   private cancelId?: string;
   private cancelled = false;
@@ -14,7 +18,18 @@ export class ClaudeBackend extends CliBackend {
     const tools = opts.role === "reviewer" ? ["Read", "Glob", "Grep"] : [];
     const mcp = opts.mcpServers.map(s => "mcp__" + s.name);
     const allowed = [...tools, ...mcp];
-    const settings = { sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false } };
+    // Workers. "fenced": the OS sandbox lets Bash write only the worktree (cwd) and `access.writable` (git common
+    // dir) and reach the listed hosts; acceptEdits lets the edit tools work in the worktree (in `-p` nobody can answer
+    // a prompt, so default mode would deny every edit). "off": no OS sandbox, no prompts (bypassPermissions).
+    const fenced = this.access.sandbox !== "off";
+    const settings = { sandbox: {
+      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+      filesystem: { allowWrite: this.access.writable ?? [] },
+      network: { allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])] },
+    } };
+    const workerFlags = fenced
+      ? ["--settings", JSON.stringify(settings), "--permission-mode", "acceptEdits"]
+      : ["--permission-mode", "bypassPermissions"];
     this.wire = new Wire([
       "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
       "--verbose", "--include-partial-messages", "--model", this.spec.model,
@@ -22,7 +37,7 @@ export class ClaudeBackend extends CliBackend {
       opts.resumeId ? "--resume" : "--session-id", sessionId,
       ...(opts.systemPrompt ? ["--append-system-prompt", opts.systemPrompt] : []),
       ...(this.spec.effort ? ["--effort", this.spec.effort] : []),
-      ...(worker ? ["--settings", JSON.stringify(settings)] : ["--tools", tools.join(","), "--permission-mode", "dontAsk"]),
+      ...(worker ? workerFlags : ["--tools", tools.join(","), "--permission-mode", "dontAsk"]),
       ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
     ], opts.cwd, childEnv(this.spec, opts.env));
     this.wire.onFrame = frame => {
