@@ -125,9 +125,13 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await handle?.stop();
+  // stop() waits for the relay's in-flight events, status and ack requests, which do not take the abort signal
+  // (each has a 20 s timeout). Close the fake's connections right after stop() starts, so such a request fails at
+  // once and the hook cannot outlast the 5 s hook limit.
+  const stopping = handle?.stop();
   handle = null;
   fake.server.stop(true);
+  await stopping;
 });
 
 const ask = (text = "Which db?", kind: "question" | "blocked" | "escalation" = "question") =>
