@@ -22,3 +22,5 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test src
       - run: bun run typecheck
+      - name: Smoke test the standalone binary
+        run: bun scripts/smoke-compiled.ts

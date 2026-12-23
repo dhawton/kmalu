@@ -1,3 +1,4 @@
+import { selfCommand } from "../self";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -83,9 +84,7 @@ WantedBy=default.target
 }
 
 function daemonCommand(dir: string): string[] {
-  // Bun uses /$bunfs/... (or B:/~BUN/... on Windows) for a compiled entry point.
-  const source = import.meta.path.startsWith("/$bunfs/") ? [] : [resolve(process.argv[1]!)];
-  return [process.execPath, ...source, "daemon", dir];
+  return selfCommand("daemon", dir);
 }
 
 function launchctl(args: string[]) {

@@ -6,7 +6,7 @@ export interface VersionInfo {
 
 function git(...args: string[]): string | undefined {
   try {
-    const result = Bun.spawnSync(["git", ...args], { cwd: import.meta.dir, stderr: "ignore" });
+    const result = Bun.spawnSync(["git", ...args], { cwd: import.meta.path.startsWith("/$bunfs/") ? process.cwd() : import.meta.dir, stderr: "ignore" });
     if (result.success) return result.stdout.toString().trim() || undefined;
   } catch {
     // Git may be unavailable when running outside a checkout.

@@ -1,3 +1,4 @@
+import { selfCommand } from "../self";
 // The daemon's `Host`: what the orchestrator's and workers' tools do outside the bus.
 // task_start makes a git worktree on `kmalu/<id>`, a herdr pane with `kmalu view <id>`, and the worker agent.
 // task_close removes only what kmalu made. review_run starts the fixed review models as reviewer agents.
@@ -65,7 +66,7 @@ export class DaemonHost implements Host {
   constructor(private d: Daemon, private exec: Exec, private herd: Herd | null) {}
 
   private viewCommand(agent: string) {
-    return this.d.opts.viewCommand?.(agent) ?? [process.execPath, join(import.meta.dir, "..", "cli.ts"), "view", agent, "--dir", this.d.config.dir];
+    return this.d.opts.viewCommand?.(agent) ?? selfCommand("view", agent, "--dir", this.d.config.dir);
   }
 
   private tab(kind: "work_tab" | "reviewer_tab", project: string) {

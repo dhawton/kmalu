@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import summaryPrompt from "./summary-prompt.md" with { type: "text" };
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Backend, ModelSpec } from "../backend/types";
@@ -12,7 +12,7 @@ import type { Entry, SessionStore, StoredSummary } from "./store";
 /** The fixed headings of every summary, in order. */
 export const SUMMARY_SECTIONS = ["Goal", "Decisions", "Open questions", "Files touched", "Pending messages", "Next step"] as const;
 
-export const SUMMARY_PROMPT = readFileSync(join(import.meta.dir, "summary-prompt.md"), "utf8");
+export const SUMMARY_PROMPT: string = summaryPrompt;
 
 /** Summarize when a transcript passes this many estimated tokens and the roster gives the model no limit of its own. */
 export const DEFAULT_SUMMARY_AT_TOKENS = 60_000;
