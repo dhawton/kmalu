@@ -41,12 +41,14 @@ function inline(raw: string, base: string): Span[] {
 function layout(spans: Span[], width: number, color: boolean): string[] {
   const rows: string[] = [];
   let row = "", gap = "", used = 0;
-  function flush() {
-    rows.push(row);
-    row = gap = "";
-    used = 0;
-  }
   for (const { text, style, atomic } of spans) {
+    // Paint each span once per row so its internal spaces share the style.
+    let run = "";
+    function flush() {
+      rows.push(row + paint(run, style, color));
+      row = run = gap = "";
+      used = 0;
+    }
     for (const word of atomic ? [text] : text.split(/( +)/)) {
       if (!word) continue;
       if (!atomic && word.startsWith(" ")) {
@@ -55,23 +57,25 @@ function layout(spans: Span[], width: number, color: boolean): string[] {
       }
       const size = Bun.stringWidth(word);
       if (used && used + gap.length + size > width) flush();
-      const spaces = Math.min(gap.length, Math.max(0, width - used - size));
-      row += " ".repeat(spaces);
-      used += spaces;
+      const spaces = gap.slice(0, Math.max(0, width - used - size));
+      if (run) run += spaces;
+      else row += spaces;
+      used += spaces.length;
       gap = "";
       if (size <= width) {
-        row += paint(word, style, color);
+        run += word;
         used += size;
       } else {
         for (const { segment } of segments.segment(word)) {
           const glyph = Bun.stringWidth(segment) > width ? "…" : segment;
           const n = Bun.stringWidth(glyph);
           if (used + n > width) flush();
-          row += paint(glyph, style, color);
+          run += glyph;
           used += n;
         }
       }
     }
+    row += paint(run, style, color);
   }
   return [...rows, row];
 }
