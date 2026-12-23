@@ -1,8 +1,7 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`screen at 80x24 1`] = `
-"orch | orchestrator | model-a | idle | 2 open
-kmalu dev
+"kmalu dev
 Plan
 • Review the first change and run bun test before continuing with the next
   change.
@@ -23,13 +22,13 @@ Plan
 | Press 1-2, or type your own answer and Enter.                                |
 | (1 more question waiting)                                                    |
 +------------------------------------------------------------------------------+
+orch | orchestrator | model-a | idle | 2 open
 answer> Check
 again"
 `;
 
 exports[`screen at 120x40 1`] = `
-"orch | orchestrator | model-a | idle | 2 open
-kmalu dev
+"kmalu dev
 Plan
 • Review the first change and run bun test before continuing with the next change.
 > list xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…
@@ -66,6 +65,7 @@ Plan
 | Press 1-2, or type your own answer and Enter.                                                                        |
 | (1 more question waiting)                                                                                            |
 +----------------------------------------------------------------------------------------------------------------------+
+orch | orchestrator | model-a | idle | 2 open
 answer> Check
 again"
 `;

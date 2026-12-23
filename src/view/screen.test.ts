@@ -71,24 +71,46 @@ test("page movement, frozen scrollback, incoming lines and return to live", () =
   const screen = new Screen(out);
   screen.update(panel);
   screen.print(Array.from({ length: 60 }, (_, i) => ({ style: "text", text: String(i) })));
-  expect(screen.frame()[1]).toBe("38");
+  expect(screen.frame()[0]).toBe("38");
   screen.scroll(-1);
-  expect(screen.frame()[1]).toBe("17");
+  expect(screen.frame()[0]).toBe("17");
   screen.print([{ style: "text", text: "60" }, { style: "text", text: "61" }]);
-  expect(screen.frame()[1]).toBe("17");
-  expect(screen.frame().at(-2)).toContain("2 new lines below");
+  expect(screen.frame()[0]).toBe("17");
+  expect(screen.frame().at(-3)).toContain("2 new lines below");
   screen.scroll(-1);
-  expect(screen.frame()[1]).toBe("0");
+  expect(screen.frame()[0]).toBe("0");
   screen.scroll(1);
-  expect(screen.frame()[1]).toBe("20");
+  expect(screen.frame()[0]).toBe("20");
   screen.scroll(1);
-  expect(screen.frame().at(-2)).toBe("61");
+  expect(screen.frame().at(-3)).toBe("61");
   screen.scroll(-1);
   screen.scroll(0);
-  expect(screen.frame().at(-2)).toBe("61");
+  expect(screen.frame().at(-3)).toBe("61");
   out.columns = 120;
   out.rows = 40;
-  expect(screen.frame()[1]).toBe("24");
+  expect(screen.frame()[0]).toBe("24");
+  screen.close();
+});
+
+test("scroll notice and question stay above the status line as the pane shrinks", () => {
+  const out = { columns: 80, rows: 10, color: true, write() {} };
+  const screen = new Screen(out);
+  screen.print(Array.from({ length: 10 }, (_, i) => ({ style: "text", text: String(i) })));
+  screen.update({ ...panel, question: { more: 0, q: { id: "q", text: "Continue?", options: [], approval: true } } });
+  screen.scroll(-1);
+  const status = "\x1b[7morch | orchestrator | model-a | idle | 1 open\x1b[0m";
+  const frame = screen.frame();
+  expect(frame).toHaveLength(10);
+  expect(frame[2]).toContain("Scrolled back");
+  expect(frame[4]).toContain("Continue?");
+  expect(frame[7]).toStartWith("+---");
+  expect(frame.slice(-2)).toEqual([status, "y/n> "]);
+
+  screen.scroll(0);
+  out.rows = 9;
+  const smaller = screen.frame();
+  expect(smaller).toHaveLength(9);
+  expect(smaller.slice(-3)).toEqual(["↑ Full question above · Page Up to read", status, "y/n> "]);
   screen.close();
 });
 
@@ -107,7 +129,7 @@ test("only changed lines written, one write per frame, cleanup cancels pending f
   screen.update({ ...panel, partial: "h" });
   screen.update({ ...panel, partial: "hello" });
   await Bun.sleep(55);
-  expect(writes[2]).toBe("\x1b[?2026h\x1b[?25l\x1b[2;1H\x1b[2Khello\x1b[24;6H\x1b[?25h\x1b[?2026l");
+  expect(writes[2]).toBe("\x1b[?2026h\x1b[?25l\x1b[1;1H\x1b[2Khello\x1b[24;6H\x1b[?25h\x1b[?2026l");
   screen.update(panel);
   screen.close();
   await Bun.sleep(55);
@@ -129,6 +151,14 @@ for (const [columns, rows] of [[80, 24], [120, 40]] as const) {
     expect(frame).toHaveLength(rows);
     expect(frame.every(l => Bun.stringWidth(l) <= columns)).toBe(true);
     expect(frame.join("\n")).toMatchSnapshot();
+
+    screen.print(Array.from({ length: rows }, (_, i) => ({ style: "text", text: String(i) })));
+    screen.scroll(-1);
+    const scrolled = screen.frame();
+    const boxStart = frame.findIndex(line => line.startsWith("+---"));
+    expect(scrolled).toHaveLength(rows);
+    expect(scrolled[boxStart - 1]).toBe("Scrolled back · 0 new lines below · End to resume");
+    expect(scrolled.slice(boxStart)).toEqual(frame.slice(boxStart));
     screen.close();
   });
 }
@@ -148,8 +178,8 @@ test("first frame and resize repaint every row even after layout or an unchanged
     const frame = writes.pop()!;
     expect(frame).toContain("\x1b[2J\x1b[H");
     expect(frame.match(/\x1b\[2K/g)).toHaveLength(24);
-    expect(frame).toContain("orch | orchestrator");
-    expect(frame).toContain("First answer");
+    expect(frame).toContain("\x1b[23;1H\x1b[2Korch | orchestrator");
+    expect(frame).toContain("\x1b[1;1H\x1b[2KFirst answer");
     expect(frame).toContain("\x1b[24;1H\x1b[2Kyou> ");
     expect(frame).not.toContain("?1049h");
   }

@@ -129,9 +129,11 @@ export class Screen {
     const prompt = question ? (question.q.approval ? "y/n> " : "answer> ") : "you> ";
     const bottom = Bun.wrapAnsi(prompt + clean(input), w - 1, { hard: true, trim: false, wordWrap: false })
       .split("\n").slice(-Math.floor(h / 3));
+    bottom.unshift(paint(title, "7", color));
     if (question) {
       const box = questionBox(question.q, w, question.more);
-      const room = h - bottom.length - 4;
+      // The status and input are in bottom. Reserve two history rows and space for the scroll notice.
+      const room = h - bottom.length - 3;
       if (box.length > room) {
         // Keep oversized questions readable in scrollback.
         tail.push(...box);
@@ -139,7 +141,7 @@ export class Screen {
         bottom.unshift(clip("↑ Full question above · Page Up to read", w));
       } else bottom.unshift(...box);
     }
-    this.page = h - bottom.length - 1;
+    this.page = h - bottom.length;
     this.liveStart = Math.max(0, this.total - this.page);
     if (!this.liveStart) this.top = null;
     if (this.top !== null) {
@@ -153,7 +155,7 @@ export class Screen {
     const body = this.rows.slice(start, start + this.page);
     body.push(...tail.slice(Math.max(0, start - this.rows.length), Math.max(0, start + this.page - this.rows.length)));
     while (body.length < this.page) body.push("");
-    return [paint(title, "7", color), ...body, ...bottom];
+    return [...body, ...bottom];
   }
 
   private draw() {
