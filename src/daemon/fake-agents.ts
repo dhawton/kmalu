@@ -16,6 +16,8 @@ export interface Turn {
   /** Call a kmalu tool as this agent. Emits tool_call and tool_result events. */
   call(name: string, args?: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
   say(text: string): void;
+  /** Ask permission for a native tool like a CLI would (a can_use_tool prompt). Resolves with kmalu's answer. */
+  permission(tool: string, input?: unknown, reason?: string): Promise<{ allow: boolean; message?: string }>;
   /** End the turn with a backend error. */
   fail(reason: FailReason, message?: string): never;
   /** Aborted when the turn is interrupted. */
@@ -69,6 +71,12 @@ export class ScriptBackend implements Backend {
   private turns = 0;
   private abort?: AbortController;
   private seq = 0;
+  private asks = new Map<string, (r: { allow: boolean; message?: string }) => void>();
+
+  answerPermission(id: string, allow: boolean, message?: string) {
+    this.asks.get(id)?.({ allow, ...(message ? { message } : {}) });
+    this.asks.delete(id);
+  }
 
   constructor(readonly spec: ModelSpec, readonly role: Role, private fakes: FakeAgents, readonly access: WorkerAccess = {}) {}
 
@@ -110,6 +118,14 @@ export class ScriptBackend implements Backend {
       n,
       signal: ac.signal,
       say: (text) => push({ type: "text", text }),
+      permission: (tool, input = {}, reason) => {
+        const id = `p${++this.seq}`;
+        push({ type: "tool_call", id: `u${id}`, name: tool, input });
+        return new Promise((resolve) => {
+          this.asks.set(id, resolve);
+          push({ type: "permission", id, tool, input, toolUseId: `u${id}`, ...(reason ? { reason } : {}) });
+        });
+      },
       fail: (reason) => {
         throw new Failed(reason);
       },

@@ -54,6 +54,11 @@ export type BackendEvent =
   | { type: "tool_call"; id: string; name: string; input: unknown }
   | { type: "tool_result"; id: string; output: string; isError?: boolean }
   | { type: "warning"; message: string }
+  /**
+   * The CLI asks before it runs a tool (for example an organization rule that requires approval). The turn waits
+   * until `answerPermission(id, ...)`.
+   */
+  | { type: "permission"; id: string; tool: string; input: unknown; reason?: string; toolUseId?: string }
   | { type: "turn_end"; stopReason: "done" | "interrupted"; usage?: { inputTokens?: number; outputTokens?: number } }
   | { type: "error"; reason: FailReason; message: string; retryAfterMs?: number; willRetry?: boolean };
 
@@ -75,5 +80,7 @@ export interface Backend {
   interrupt(): Promise<void>;
   /** Close the session and the process. */
   stop(): Promise<void>;
+  /** Answer a "permission" event. Only backends that emit that event have it. */
+  answerPermission?(id: string, allow: boolean, message?: string): void;
   health(): Promise<Health>;
 }

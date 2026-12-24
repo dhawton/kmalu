@@ -351,6 +351,8 @@ export class Daemon {
       },
       toolTimeoutMs: this.opts.toolTimeoutMs ?? this.config.workspace.daemon.tool_timeout_minutes * 60_000,
       retry: this.opts.retry,
+      askPermission: (r, e) => this.askPermission(r.id, e.tool, e.input, e.reason),
+      dropPermissions: (id) => this.dropPermissions(id),
       summarizer: (r) => {
         const project = this.tasks.get(r.id)?.project ?? r.assignment.project;
         const key = project ?? "";
@@ -425,9 +427,44 @@ export class Daemon {
     r.input(text, "user", id);
   }
 
+  // Permission prompts from a CLI (a tool that needs approval). They show as yes/no questions and never reach the bus:
+  // the answer goes back to the waiting tool call, not to the orchestrator as a message.
+  private permissions = new Map<string, { agent: string; at: string; text: string; resolve: (r: { allow: boolean; message?: string }) => void }>();
+
+  private askPermission(agent: string, tool: string, input: unknown, reason?: string) {
+    return new Promise<{ allow: boolean; message?: string }>((resolve) => {
+      const id = `perm-${crypto.randomUUID()}`;
+      let shown = JSON.stringify(input, null, 2) ?? "";
+      if (shown.length > 4000) shown = `${shown.slice(0, 4000)}…`;
+      const text = `Allow ${agent} to run "${tool}"?${reason ? `\n${reason}` : ""}\nInput: ${shown}`;
+      this.permissions.set(id, { agent, at: new Date().toISOString(), text, resolve });
+      this.notice(`kmalu: ${agent} waits for your approval to run ${tool}`);
+      this.pushQuestions();
+    });
+  }
+
+  private dropPermissions(agent: string) {
+    let changed = false;
+    for (const [id, p] of this.permissions) {
+      if (p.agent !== agent) continue;
+      this.permissions.delete(id);
+      p.resolve({ allow: false, message: "The turn ended before the user answered." });
+      changed = true;
+    }
+    if (changed) this.pushQuestions();
+  }
+
   /** The user answered an open question. */
   userReply(re: string, text: string) {
     const answer = text.trim().toLowerCase();
+    const perm = this.permissions.get(re);
+    if (perm) {
+      this.permissions.delete(re);
+      const allow = /^(1|yes|y)$/.test(answer);
+      perm.resolve(allow ? { allow } : { allow, message: "The user said no." });
+      this.pushQuestions();
+      return;
+    }
     if (this.guard.mode === "ask" && /^(1|yes|y)$/.test(answer) && this.guard.approve(re)) {
       // fall through: the orchestrator also gets the reply
     } else if (this.guard.mode === "ask" && /^(2|no|n)$/.test(answer)) {
@@ -611,7 +648,10 @@ export class Daemon {
   }
 
   questions(): OpenQuestion[] {
-    return this.bus.openQuestions().map((q) => ({ id: q.id, from: q.from, at: q.at, text: q.text, options: q.options }));
+    return [
+      ...this.bus.openQuestions().map((q) => ({ id: q.id, from: q.from, at: q.at, text: q.text, options: q.options })),
+      ...[...this.permissions].map(([id, p]) => ({ id, from: p.agent, at: p.at, text: p.text, options: ["yes", "no"] })),
+    ];
   }
 
   // ---- socket -----------------------------------------------------------------------------------------------------

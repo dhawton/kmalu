@@ -555,6 +555,44 @@ describe("daemon", () => {
     await until(() => ghCalls.some((c) => c.join(" ") === "gh pr comment 7 --body /lgtm"), "lgtm comment");
   });
 
+  test("a CLI permission prompt shows as a yes/no question and the answer goes back to the tool, not the bus", async () => {
+    const config = workspace();
+    const answers: { allow: boolean; message?: string }[] = [];
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        if (t.input.includes("send")) answers.push(await t.permission("mail_reply", { body: "hi" }, "Your organization requires approval for this tool"));
+      },
+    });
+    const { d } = await start(config, fakes);
+    d.userInput(ORCH, "send it");
+    await until(() => d.questions().length === 1);
+    const q = d.questions()[0]!;
+    expect(q.options).toEqual(["yes", "no"]);
+    expect(q.text).toContain('run "mail_reply"');
+    expect(q.text).toContain("Your organization requires approval for this tool");
+    expect(q.text).toContain('"body": "hi"');
+    d.userReply(q.id, "yes");
+    await until(() => answers.length === 1);
+    expect(answers[0]).toEqual({ allow: true });
+    expect(d.questions()).toEqual([]);
+
+    d.userInput(ORCH, "send again");
+    await until(() => d.questions().length === 1);
+    d.userReply(d.questions()[0]!.id, "no");
+    await until(() => answers.length === 2);
+    expect(answers[1]).toEqual({ allow: false, message: "The user said no." });
+    await d.runners.get(ORCH)!.whenIdle();
+    // The answers went to the waiting tool calls; the orchestrator got no reply message.
+    expect(fakes.inputs(ORCH).some((i) => i.includes("reply"))).toBe(false);
+
+    // An interrupted turn closes its open prompt with a no.
+    d.userInput(ORCH, "send once more");
+    await until(() => d.questions().length === 1);
+    await d.runners.get(ORCH)!.interrupt();
+    await until(() => d.questions().length === 0);
+    expect(answers.at(-1)?.allow ?? false).toBe(false);
+  });
+
   test("[workers] sandbox and hosts reach every worker backend", async () => {
     const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"] } });
     const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "x" })) });
