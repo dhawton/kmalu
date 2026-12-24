@@ -39,14 +39,16 @@ test("automatic checks use gh's shared cache and terminate a stalled lookup", ()
 [ "$HANG" = 1 ] && exec /bin/sleep 20
 printf '"%s"' "$*"
 `, { mode: 0o700 });
-    const check = (hang: string) => Bun.spawnSync([process.execPath, "-e", `
+    // The lookup that answers gets a long limit: on a busy machine (the full suite) starting the fake gh can take
+    // longer than the short limit the stalled lookup needs.
+    const check = (hang: string, ms: number) => Bun.spawnSync([process.execPath, "-e", `
       import { fetchRelease } from "./upgrade-check";
       try {
-        console.log(await fetchRelease(new AbortController().signal, 200));
+        console.log(await fetchRelease(new AbortController().signal, ${ms}));
       } catch (e) { console.log(e.message); }
-    `], { cwd: import.meta.dir, env: { PATH: dir, HANG: hang }, timeout: 3000, stdout: "pipe" });
-    expect(check("0").stdout.toString().trim()).toBe("api --hostname github.com repos/dhawton/kmalu/releases/latest --cache 6h");
-    expect(check("1").stdout.toString()).toContain("timed out");
+    `], { cwd: import.meta.dir, env: { PATH: dir, HANG: hang }, timeout: 15000, stdout: "pipe" });
+    expect(check("0", 10000).stdout.toString().trim()).toBe("api --hostname github.com repos/dhawton/kmalu/releases/latest --cache 6h");
+    expect(check("1", 200).stdout.toString()).toContain("timed out");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
