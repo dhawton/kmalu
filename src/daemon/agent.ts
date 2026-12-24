@@ -1,6 +1,5 @@
 // One agent's loop: pick the model at each turn edge, keep one backend session, run turns with same-model retry,
 // write the transcript, hand over to a new model when the router switches, and deliver bus messages at turn edges.
-import { isBadCall } from "../router/bad-calls";
 import type { WorkerAccess } from "../backend/process";
 import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import { workerPolicy, type Grant } from "../grants/policy";
@@ -22,7 +21,7 @@ export interface RunnerHost {
   notice(text: string): void;
   /** Save the daemon state (session ids changed). */
   save(): void;
-  /** A worker is stuck (no model left, bad tool calls). The daemon may move it to the covered-escalation model. */
+  /** A worker is stuck (no model left). The daemon may move it to the covered-escalation model. */
   stuck(runner: AgentRunner): boolean;
   /** The agent has no model left and failed. */
   failed(runner: AgentRunner, why: string): void;
@@ -261,7 +260,6 @@ export class AgentRunner {
 
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     let failure: Extract<BackendEvent, { type: "error" }> | undefined;
-    let badCalls = false;
     const restart = async () => {
       await backend.stop().catch(() => {});
       // Do not relaunch a crashed backend with a policy withdrawn during this turn.
@@ -294,11 +292,8 @@ export class AgentRunner {
         if (e.type === "tool_result") {
           clearTimeout(timers.get(e.id));
           timers.delete(e.id);
-          // Only malformed calls count; a tool that ran and failed counts as neither good nor bad.
-          if (!e.isError ? router.toolResult(this.id, false) : isBadCall(e.output) && router.toolResult(this.id, true)) {
-            badCalls = true;
-            await backend.interrupt().catch(() => {});
-          }
+          // A failed or malformed tool call is normal (the model reads the error and tries again): it never
+          // switches the model.
         }
         if (e.type === "error") {
           failure = e;
@@ -312,7 +307,6 @@ export class AgentRunner {
       for (const t of timers.values()) clearTimeout(t);
       this.host.dropPermissions?.(this.id);
     }
-    if (badCalls && this.role === "worker") this.host.stuck(this);
     return failure;
   }
 

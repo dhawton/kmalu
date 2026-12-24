@@ -72,7 +72,7 @@ export interface Cooldown {
   provider: string;
   /** ISO time. "" when it has no end time (unhealthy until the next health check says ok). */
   until: string;
-  /** rate_limit, quota, auth, crash, timeout, bad_tool_calls, unhealthy, ... */
+  /** rate_limit, quota, auth, crash, timeout, unhealthy, ... */
   reason: string;
 }
 

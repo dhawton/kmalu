@@ -61,7 +61,7 @@ on a 429.
 | No silence timeout | `silenceMs` (default 300 000). No event for that long: `interrupt()`, then a `timeout` error. One carry-on retry with a "continue" message. If the stream does not end after the interrupt (5 s), it needs `restart`. The watch is off while a tool call has no result yet, because the CLI runs the tool and the model is waiting, not silent. `0` turns it off. |
 | Mid-stream errors | If any text or tool event came before the error, the retry sends a "carry on, do not repeat" message and not the first input. Tool work already done is not run again. |
 | Words before status | The opencode adapter now maps "usage limit", "insufficient quota", "spend limit" to `quota` before it looks at the status. 5xx, 408, 529 and "overloaded" map to `rate_limit` (a passing failure). Claude `server_error` and `overloaded` and Codex `serverOverloaded` do the same. Codex connection and disconnect codes map to `crash`. |
-| Bad tool calls | `router.toolResult(agent, isError)`. Only malformed calls count (`isBadCall`: unknown tool, input the tool refused); a tool that ran and failed, such as a shell command with a non-zero exit, counts as neither good nor bad. 3 bad calls in a row (a good result resets it, and so does a model switch) mark the model failed with the label `bad_tool_calls`. It returns `true` at that moment so the daemon can interrupt the turn. The switch still happens at the next turn edge. Notice: `kmalu: w1 Sonnet kept sending bad tool calls, now Sol`. |
+| Bad tool calls | Not counted. A failed or malformed tool call is normal (models, Claude most of all, send many and recover from the error). It was counted until 2026.12.23, and it moved good agents to worse models or stopped them. |
 | Notices | A same-model retry gives one `warning` event: `kmalu: w1 Sonnet rate-limit, retrying in 2s (1/3)`. A switch still gives its one line. |
 
 Rules that did not change: switch only between turns; 15 minute cooldown; back to the first model after it; every
@@ -72,8 +72,6 @@ switch is logged with one line.
 ```ts
 const plan = router.beforeTurn(agent);                 // turn edge: pick the model
 for await (const e of runTurn(backend, input, { label: "w1 Sonnet", restart })) {
-  if (e.type === "tool_result" && !e.isError) router.toolResult(agent, false);
-  else if (e.type === "tool_result" && isBadCall(e.output) && router.toolResult(agent, true)) await backend.interrupt();
   if (e.type === "error") router.fail(agent, e);       // only the final error arrives here
   show(e);
 }

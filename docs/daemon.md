@@ -31,8 +31,8 @@ Each agent has one loop (`src/daemon/agent.ts`):
 2. Same model: the backend session goes on. Another model: the old backend stops, a new session starts and its first
    input is a hand-over (system prompt, stored summary, last turns from kmalu's transcript).
 3. The turn runs through `runTurn` (same-model retry). Every event goes to the transcript and to the views.
-4. `router.toolResult` counts bad tool calls; at the limit the turn is interrupted and the model switches at the
-   next edge. Only the final error goes to `router.fail`.
+4. Only the final error goes to `router.fail`. A failed or malformed tool call never switches the model: the model
+   reads the error and tries again.
 5. A backend tool call with no result after `daemon.tool_timeout_minutes` (default 20) stops the turn. kmalu's own
    `ask` is not counted: it waits for the orchestrator on purpose.
 6. A request that finds no model left is held. The agent is marked failed and the orchestrator is told. When a model
@@ -172,6 +172,6 @@ After 30 seconds the view restores the terminal and exits.
 
 Each backend login is checked at start and every `daemon.health_minutes` (default 60); the result goes to the router
 and to `kmalu status`. A worker on a model in `models.covered_escalation.from` (default GLM-5.3 Flash and DeepSeek
-V4.1 Flash) that is stuck (asks `blocked` or `escalation`, keeps sending bad tool calls, or has no model left) while
+V4.1 Flash) that is stuck (asks `blocked` or `escalation`, or has no model left) while
 every OpenAI and Anthropic model of its chain is out moves once to `covered_escalation.to` (default Grok 4.7 high).
 The orchestrator is told.

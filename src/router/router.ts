@@ -11,7 +11,7 @@ export interface Assignment {
   model?: string;
 }
 
-export type SwitchReason = FailReason | "cooldown_over" | "unhealthy" | "window_full" | "route" | "bad_tool_calls";
+export type SwitchReason = FailReason | "cooldown_over" | "unhealthy" | "window_full" | "route";
 
 /** One log record per switch. `text` is the one line shown to the user. */
 export interface SwitchRecord {
@@ -33,7 +33,7 @@ export interface FailInfo {
   message?: string;
   retryAfterMs?: number;
   willRetry?: boolean;
-  /** Shown in the notice instead of the reason (e.g. "bad_tool_calls"). */
+  /** Shown in the notice instead of the reason. */
   label?: SwitchReason;
   /** When the vendor says the limit resets. */
   resetsAt?: Date;
@@ -43,8 +43,6 @@ export interface RouterOptions {
   state?: StateStore;
   now?: () => number;
   log?: (record: SwitchRecord) => void;
-  /** Bad tool calls in a row before the model is marked failed. Default 3. */
-  badToolCalls?: number;
 }
 
 const REASON_TEXT: Record<SwitchReason, string> = {
@@ -60,7 +58,6 @@ const REASON_TEXT: Record<SwitchReason, string> = {
   unhealthy: "unhealthy",
   window_full: "request window full",
   route: "route changed",
-  bad_tool_calls: "kept sending bad tool calls",
 };
 
 interface Block {
@@ -72,7 +69,6 @@ interface AgentState {
   assignment: Assignment;
   current?: Candidate;
   /** Tool calls in a row that came back as errors. */
-  badCalls: number;
 }
 
 /** Key for per-model state: the same roster model on another provider is a different target. */
@@ -91,7 +87,6 @@ export class Router {
   private state: RouterState;
   private readonly now: () => number;
   private readonly log: (r: SwitchRecord) => void;
-  private readonly badToolCalls: number;
   private readonly cooldowns = new Map<string, Block>();
   private readonly unhealthy = new Map<string, { until?: number; reason: FailReason }>();
   private readonly agents = new Map<string, AgentState>();
@@ -101,7 +96,6 @@ export class Router {
     this.state = this.store.load();
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? (() => {});
-    this.badToolCalls = opts.badToolCalls ?? 3;
   }
 
   get cooldownMs() {
@@ -158,7 +152,7 @@ export class Router {
 
   /** Register an agent. Its first `beforeTurn` picks the model. */
   assign(agent: string, a: Assignment) {
-    this.agents.set(agent, { assignment: a, badCalls: 0 });
+    this.agents.set(agent, { assignment: a });
   }
 
   current(agent: string): Candidate | undefined {
@@ -187,7 +181,6 @@ export class Router {
     }
 
     st.current = next;
-    if (prev && target(prev.spec) !== target(next.spec)) st.badCalls = 0;
     if (!prev || (target(prev.spec) === target(next.spec) && prev.spec.effort === next.spec.effort)) {
       return { ok: true, candidate: next };
     }
@@ -205,25 +198,6 @@ export class Router {
     const cur = this.agents.get(agent)?.current;
     if (!cur) return [];
     return this.markFailed(cur.spec, info);
-  }
-
-  /**
-   * Report one tool result of the agent's current model: `isError` true for a malformed call (see `isBadCall`), false
-   * for a good result. After `badToolCalls` errors in a row the model is
-   * marked failed (the agent switches at its next turn edge). Returns true when that just happened, so the
-   * daemon can interrupt the turn. A good result, or a model switch, resets the count.
-   */
-  toolResult(agent: string, isError: boolean): boolean {
-    const st = this.agents.get(agent);
-    if (!st?.current) return false;
-    if (!isError) {
-      st.badCalls = 0;
-      return false;
-    }
-    if (++st.badCalls < this.badToolCalls) return false;
-    st.badCalls = 0;
-    this.markFailed(st.current.spec, { reason: "other", label: "bad_tool_calls", message: "bad tool calls in a row" });
-    return true;
   }
 
   /** Mark a model as failed, from a backend error or a health check. */
