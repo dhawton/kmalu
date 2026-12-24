@@ -47,7 +47,8 @@ Text typed in `kmalu view` while the agent works waits for the turn edge. The vi
 The view's input line edits like a shell: Left, Right, Home, End, Delete, Ctrl-A/E/K/U/W, and Alt or Ctrl with Left
 or Right to move by word. Up and Down move between the lines of the input, then through what you sent. Enter on a
 recalled input that still waits changes it in the queue (`input` with its `id` and `replace`). If it already ran,
-Enter sends the text as a new input.
+Enter sends the text as a new input. The cursor is a steady block while the view is open; the view sets the
+terminal's own cursor shape back when it closes.
 
 ## Tools
 

@@ -277,7 +277,7 @@ test("only changed lines written, one write per frame, cleanup cancels pending f
   const screen = new Screen({ write: s => writes.push(s), columns: 80, color: false });
   screen.update(panel);
   await Bun.sleep(55);
-  expect(writes[0]).toStartWith("\x1b[?1049h\x1b[2J\x1b[H");
+  expect(writes[0]).toStartWith("\x1b[?1049h\x1b[2J\x1b[H\x1b[2 q");
   expect(writes[0]).not.toContain("you>");
   expect(writes[1]).toContain("kmalu | orchestrator");
   expect(writes[1]).toContain("you>");
@@ -290,7 +290,7 @@ test("only changed lines written, one write per frame, cleanup cancels pending f
   screen.close();
   await Bun.sleep(55);
   expect(writes).toHaveLength(4);
-  expect(writes[3]).toEndWith("\x1b[?25h\x1b[?1049l");
+  expect(writes[3]).toEndWith("\x1b[0 q\x1b[?25h\x1b[?1049l");
 });
 
 for (const [columns, rows] of [[80, 24], [120, 40]] as const) {

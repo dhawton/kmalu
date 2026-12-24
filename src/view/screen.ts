@@ -117,7 +117,8 @@ export class Screen {
       // Switch buffers before queuing the first frame. A pane may still be
       // initializing its alternate buffer while processing the mode change.
       this.entered = true;
-      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}?2026$p${this.mouse ? `${ESC}?1000h${ESC}?1006h` : ""}`);
+      // `2 q`: a steady (not blinking) block cursor. close() sets the terminal's default back with `0 q`.
+      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}2 q${ESC}?2026$p${this.mouse ? `${ESC}?1000h${ESC}?1006h` : ""}`);
     }
     this.schedule();
   }
@@ -254,6 +255,6 @@ export class Screen {
     this.closed = true;
     clearTimeout(this.timer);
     this.stopIdle();
-    if (this.entered) this.out.write(`${this.mouse ? `${ESC}?1006l${ESC}?1000l` : ""}${ESC}0m${ESC}?25h${ESC}?1049l`);
+    if (this.entered) this.out.write(`${this.mouse ? `${ESC}?1006l${ESC}?1000l` : ""}${ESC}0m${ESC}0 q${ESC}?25h${ESC}?1049l`);
   }
 }
