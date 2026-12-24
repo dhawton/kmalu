@@ -3,7 +3,8 @@ import { clean, clip, markdown, paint, wrap } from "./markdown";
 import { headerLine, idleFrames, questionBox } from "./render";
 
 const ESC = "\x1b[";
-const styles = { tool: "2", notice: "33", error: "31", user: "36", dim: "2" };
+// "queued" is a plain gray (not faint), so waiting input stands out from tool and bus lines.
+const styles = { tool: "2", notice: "33", error: "31", user: "36", dim: "2", queued: "90" };
 
 export interface ScreenOut {
   write(s: string): void;

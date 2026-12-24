@@ -5,7 +5,7 @@ import { watchUpdates, type UpdateCheck } from "../upgrade-check";
 import { encode, LineDecoder, PROTOCOL_VERSION, SOCKET_NAME, type ClientMessage, type DaemonMessage } from "../daemon/protocol";
 import { agentEvents, entryEvents, findAgent, headerEvent, isOrchestrator, questionEvent } from "./adapter";
 import { LineEditor } from "./input";
-import { initialState, reduce, type ViewEvent, type ViewState } from "./model";
+import { initialState, oneLine, reduce, type ViewEvent, type ViewState } from "./model";
 import { Screen, type ScreenOut } from "./screen";
 
 export interface ViewOptions {
@@ -60,6 +60,8 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   /** When the last transcript data arrived. After a reconnect only newer entries are shown. */
   let lastReceived = "";
   let cutoff: string | null = null;
+  /** Inputs sent while the agent worked that have not started a turn yet. */
+  let queued = 0;
 
   const send = (m: ClientMessage) => sock?.write(encode(m));
   const finish = (code: number, line?: string) => {
@@ -91,6 +93,8 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   };
   const apply = (evs: ViewEvent[]) => {
     for (const ev of evs) {
+      // A user turn starts with every waiting input; an idle agent has nothing waiting.
+      if (ev.kind === "user_input" || (ev.kind === "state" && ev.state === "idle")) queued = 0;
       const r = reduce(state, ev);
       state = r.state;
       screen.print(r.lines);
@@ -258,7 +262,12 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       return;
     }
     send({ type: "input", agent: agentId, text });
-    if (state.header.state === "working") apply([{ kind: "info", text: "(queued for the next turn edge)" }]);
+    if (state.header.state !== "working") return;
+    const first = queued++ === 0;
+    apply([
+      { kind: "queued", text: oneLine(text, 300) },
+      ...(first ? [{ kind: "info" as const, text: "(runs when this turn ends; Ctrl-C stops the turn and sends it now)" }] : []),
+    ]);
   };
 
   return {
@@ -286,7 +295,12 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
             continue;
           }
           send({ type: "interrupt", agent: agentId });
-          apply([{ kind: "info", text: "(interrupt sent; Ctrl-D leaves the view, the agent keeps running)" }]);
+          apply([{
+            kind: "info",
+            text: queued
+              ? "(interrupt sent; your queued input runs next)"
+              : "(interrupt sent; Ctrl-D leaves the view, the agent keeps running)",
+          }]);
         } else if (a.kind === "quit") finish(0, "kmalu: view closed. The agent keeps running.");
       }
       refresh();

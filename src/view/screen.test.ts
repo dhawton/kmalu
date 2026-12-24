@@ -360,3 +360,12 @@ test("mouse reporting stays off unless KMALU_MOUSE=1, so text can be selected", 
   expect(run("1")).toContain("\x1b[?1000h");
   expect(run("1")).toContain("\x1b[?1000l");
 });
+
+test("queued input is gray, not faint like tool lines", () => {
+  const screen = new Screen({ columns: 80, rows: 10, color: true, write() {} });
+  screen.update(panel);
+  screen.print([{ text: "queued you> hi", style: "queued" }, { text: "> tool", style: "tool" }]);
+  const rows = screen.frame();
+  expect(rows).toContain("\x1b[90mqueued you> hi\x1b[0m");
+  expect(rows).toContain("\x1b[2m> tool\x1b[0m");
+});
