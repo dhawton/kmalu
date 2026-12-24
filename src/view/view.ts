@@ -267,7 +267,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         return;
       }
       send({ type: "user_reply", re: q.id, text });
-      apply([{ kind: "user_input", text: `(answer) ${text}` }, { kind: "question_closed", id: q.id }]);
+      apply([{ kind: "answered", question: q.text, answer: text }, { kind: "question_closed", id: q.id }]);
       return;
     }
     send({ type: "input", agent: agentId, text, ...(id ? { id } : {}), ...(replace ? { replace } : {}) });

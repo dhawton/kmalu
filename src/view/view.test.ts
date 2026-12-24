@@ -21,6 +21,28 @@ describe("model", () => {
     s = reduce(s, { kind: "question_closed", id: "1" }).state;
     expect(s.questions.length).toBe(0);
   });
+  test("answers in a row print under one 'You answered questions' line", () => {
+    let s = initialState("orch");
+    const texts: string[] = [];
+    const feed = (ev: Parameters<typeof reduce>[1]) => {
+      const r = reduce(s, ev);
+      s = r.state;
+      texts.push(...r.lines.map((l) => l.text));
+    };
+    feed({ kind: "answered", question: "Send the mail?", answer: "Send as written" });
+    feed({ kind: "turn_end" });
+    feed({ kind: "answered", question: "Which\nrepo?", answer: "kmalu" });
+    feed({ kind: "text", text: "ok\n" });
+    feed({ kind: "answered", question: "Merge?", answer: "yes" });
+    expect(texts).toEqual([
+      "You answered questions",
+      "    Send the mail? -> Send as written",
+      "    Which repo? -> kmalu",
+      "ok",
+      "You answered questions",
+      "    Merge? -> yes",
+    ]);
+  });
 });
 
 describe("render", () => {
