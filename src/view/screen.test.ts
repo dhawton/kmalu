@@ -2,7 +2,7 @@ import { describe, expect, jest, test } from "bun:test";
 import { animateIdle, interactiveView } from "./command";
 import { LineEditor } from "./input";
 
-import { markdown } from "./markdown";
+import { markdown, table } from "./markdown";
 import { diff, inputRows, Screen } from "./screen";
 
 describe("markdown", () => {
@@ -413,4 +413,47 @@ test("moving the cursor alone moves the terminal cursor", () => {
     screen.close();
     jest.useRealTimers();
   }
+});
+
+describe("tables", () => {
+  const lines = ["id | note", "---|:--:", "a-1 | short", "b-2 | a much longer note that wraps", "c\\|3 | `x | y`"];
+
+  test("a Markdown table draws in a box; long cells wrap in their column", () => {
+    expect(table(lines, 30, false)).toEqual([
+      "┌─────┬──────────────────────┐",
+      "│ id  │ note                 │",
+      "├─────┼──────────────────────┤",
+      "│ a-1 │ short                │",
+      "├─────┼──────────────────────┤",
+      "│ b-2 │ a much longer note   │",
+      "│     │ that wraps           │",
+      "├─────┼──────────────────────┤",
+      "│ c|3 │ x | y                │",
+      "└─────┴──────────────────────┘",
+    ]);
+    for (const w of [12, 20, 30, 80]) for (const row of table(lines, w, true)) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(w);
+    // Too narrow for a box: "header: value" lines.
+    expect(table(lines.slice(0, 3), 10, false)).toEqual(["id: a-1", "note:", "short"]);
+  });
+
+  test("the screen draws a streaming table live, then keeps it; tables in code blocks stay literal", () => {
+    const out = { columns: 40, rows: 30, color: false, write() {} };
+    const screen = new Screen(out);
+    const text = (t: string) => ({ text: t, style: "text" as const });
+    try {
+      screen.update(panel);
+      screen.print([text("Status:"), text(lines[0]!), text(lines[1]!), text(lines[2]!)]);
+      let shown = screen.frame().join("\n");
+      expect(shown).toContain("│ a-1 │ short │");
+      expect(shown).not.toContain("---|");
+      screen.print([text(lines[3]!), text("Done.")]);
+      shown = screen.frame().join("\n");
+      expect(shown).toContain("│ b-2 │ a much longer note that wraps │");
+      expect(shown).toContain("Done.");
+      screen.print([text("```"), text(lines[0]!), text(lines[1]!), text("```")]);
+      expect(screen.frame().join("\n")).toContain("│ ---|:--:");
+    } finally {
+      screen.close();
+    }
+  });
 });

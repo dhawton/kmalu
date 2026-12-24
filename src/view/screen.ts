@@ -1,5 +1,5 @@
 import type { Header, Line, Question } from "./model";
-import { clean, clip, markdown, paint, wrap } from "./markdown";
+import { clean, clip, isTableRow, isTableSeparator, markdown, paint, table, wrap } from "./markdown";
 import { headerLine, idleFrames, questionBox } from "./render";
 
 const ESC = "\x1b[";
@@ -166,7 +166,18 @@ export class Screen {
       this.fenced = false;
     }
     while (this.rendered < this.history.length) {
-      const { text, style } = this.history[this.rendered++]!;
+      const { text, style } = this.history[this.rendered]!;
+      if (style === "text" && !this.fenced) {
+        const t = this.tableAt(this.rendered);
+        // A table that runs to the end may get more rows: frame() draws it fresh until it ends.
+        if (t === "open") break;
+        if (t) {
+          this.rows.push(...table(this.history.slice(this.rendered, t).map(l => l.text), w, color));
+          this.rendered = t;
+          continue;
+        }
+      }
+      this.rendered++;
       if (style === "text") {
         const block = markdown(text, w, color, this.fenced);
         this.rows.push(...block.rows);
@@ -179,6 +190,28 @@ export class Screen {
     }
   }
 
+  /** Where the table that starts at history line `i` ends, "open" if it may still grow, or null for no table. */
+  private tableAt(i: number): number | "open" | null {
+    const h = this.history;
+    const text = (k: number) => (h[k]?.style === "text" ? h[k]!.text : undefined);
+    const head = text(i);
+    if (head === undefined || !isTableRow(head) || isTableSeparator(head)) return null;
+    if (i + 1 === h.length) return "open";
+    const sep = text(i + 1);
+    if (sep === undefined || !isTableSeparator(sep)) return null;
+    let end = i + 2;
+    while (end < h.length && text(end) !== undefined && isTableRow(text(end)!)) end++;
+    return end === h.length ? "open" : end;
+  }
+
+  /** History lines the cache held back (a table still growing), drawn for this frame only. */
+  private pending(w: number): string[] {
+    const lines = this.history.slice(this.rendered).map(l => l.text);
+    if (!lines.length) return [];
+    if (lines.length > 1 && isTableSeparator(lines[1]!)) return table(lines, w, this.out.color);
+    return lines.flatMap(l => markdown(l, w, this.out.color, false).rows);
+  }
+
   frame(): string[] {
     const { header, question, partial, input, reconnecting } = this.panel;
     const { color } = this.out;
@@ -187,7 +220,7 @@ export class Screen {
     const unread = Math.max(0, this.total - this.seen);
     const resized = w !== this.width;
     this.reflow(w);
-    const tail = partial ? markdown(partial, w, color, this.fenced).rows : [];
+    const tail = [...this.pending(w), ...(partial ? markdown(partial, w, color, this.fenced).rows : [])];
     this.total = this.rows.length + tail.length;
     const count = question ? question.more + 1 : 0;
     const title = headerLine(header, w, count, reconnecting, this.idleFrame, this.panel.updateAvailable);
