@@ -13,8 +13,10 @@ License: MIT.
 
 Run `kmalu upgrade --check` to compare the running binary with the latest published
 release using your GitHub CLI login. Run `kmalu upgrade` (or `kmalu update`) to
-install it, then `kmalu restart <dir>` to restart the daemon. Reopen any active
-viewers to run the new version.
+install it. It prints the running version and the latest release, then `OK` with
+the old and new version, or `FAILED` with the reason (nothing changes then). On the
+latest release it does nothing. Then run `kmalu restart <dir>` to restart the
+daemon. Reopen any active viewers to run the new version.
 
 Interactive standalone viewers check release metadata on startup and every six
 hours, sharing the GitHub CLI cache across panes. When a newer binary is available
