@@ -1,5 +1,6 @@
 // One agent's loop: pick the model at each turn edge, keep one backend session, run turns with same-model retry,
 // write the transcript, hand over to a new model when the router switches, and deliver bus messages at turn edges.
+import { isBadCall } from "../router/bad-calls";
 import type { WorkerAccess } from "../backend/process";
 import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import { workerPolicy, type Grant } from "../grants/policy";
@@ -277,7 +278,8 @@ export class AgentRunner {
         if (e.type === "tool_result") {
           clearTimeout(timers.get(e.id));
           timers.delete(e.id);
-          if (router.toolResult(this.id, !!e.isError)) {
+          // Only malformed calls count; a tool that ran and failed counts as neither good nor bad.
+          if (!e.isError ? router.toolResult(this.id, false) : isBadCall(e.output) && router.toolResult(this.id, true)) {
             badCalls = true;
             await backend.interrupt().catch(() => {});
           }

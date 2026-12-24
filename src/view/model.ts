@@ -85,7 +85,7 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
           if (ev.isError) lines.push({ text: `  ! ${oneLine(ev.output)}`, style: "error" });
           break;
         case "notice":
-          lines.push({ text: `kmalu: ${ev.text}`, style: "notice" });
+          lines.push({ text: `kmalu: ${ev.text.replace(/^(kmalu:\s*)+/, "")}`, style: "notice" });
           break;
         case "error":
           lines.push({ text: `error: ${ev.text}`, style: "error" });
