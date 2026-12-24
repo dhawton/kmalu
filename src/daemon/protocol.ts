@@ -127,8 +127,12 @@ export type ClientMessage =
    */
   | { type: "subscribe"; agent: string; tail?: number }
   | { type: "unsubscribe"; agent: string }
-  /** The user typed into an agent's pane. Starts a turn now if the agent is idle, else waits for the turn edge. */
-  | { type: "input"; agent: string; text: string }
+  /**
+   * The user typed into an agent's pane. Starts a turn now if the agent is idle, else waits for the turn edge.
+   * `id` names the input. With `replace`, the waiting input `id` gets the new text; if it already ran, the text is
+   * a new input.
+   */
+  | { type: "input"; agent: string; text: string; id?: string; replace?: boolean }
   /** Stop the agent's current turn (like Esc). */
   | { type: "interrupt"; agent: string }
   /** Answer an open question. `text` is the chosen option's text or free text. Goes to the orchestrator. */

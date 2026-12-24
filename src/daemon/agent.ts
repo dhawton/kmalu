@@ -45,7 +45,7 @@ export interface RunnerInit {
   session?: { id: string; target: string };
 }
 
-type Input = { text: string; source: "user" | "bus" | "kmalu" };
+type Input = { text: string; source: "user" | "bus" | "kmalu"; id?: string };
 
 /** Same model, same provider and same effort: the same backend session can go on. */
 export const targetOf = (s: ModelSpec) => `${s.key}@${s.provider}${s.effort ? `:${s.effort}` : ""}`;
@@ -117,9 +117,16 @@ export class AgentRunner {
   }
 
   /** Text from the user or from kmalu (a brief). Runs now if idle, else at the next turn edge. */
-  input(text: string, source: Input["source"] = "user") {
-    this.inputs.push({ text, source });
+  input(text: string, source: Input["source"] = "user", id?: string) {
+    this.inputs.push({ text, source, ...(id ? { id } : {}) });
     this.kick();
+  }
+
+  /** Change the text of a waiting input. False when it is not waiting (it ran already, or never came). */
+  replace(id: string, text: string): boolean {
+    const waiting = this.inputs.find((i) => i.id === id);
+    if (waiting) waiting.text = text;
+    return !!waiting;
   }
 
   /** Bus messages are waiting (a wake). */

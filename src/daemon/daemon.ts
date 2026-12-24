@@ -416,11 +416,13 @@ export class Daemon {
   }
 
   /** The user typed into an agent's pane. */
-  userInput(agent: string, text: string) {
+  /** User text for an agent. With `replace`, the waiting input `id` gets the text; if it already ran, it is new input. */
+  userInput(agent: string, text: string, id?: string, replace = false) {
     const r = this.runners.get(agent);
     if (!r) throw new Error(`unknown agent ${agent}`);
     if (r.role === "orchestrator") this.noteApprovals(text);
-    r.input(text, "user");
+    if (replace && id && r.replace(id, text)) return;
+    r.input(text, "user", id);
   }
 
   /** The user answered an open question. */
@@ -704,7 +706,7 @@ export class Daemon {
         return;
       case "input":
         try {
-          this.userInput(this.resolveAgent(m.agent), m.text);
+          this.userInput(this.resolveAgent(m.agent), m.text, m.id, m.replace);
         } catch (e) {
           fail((e as Error).message);
         }

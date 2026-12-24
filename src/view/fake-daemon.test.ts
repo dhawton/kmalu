@@ -178,7 +178,7 @@ describe("kmalu view against a fake daemon", () => {
     v.key("hello there\r");
     v.key("\x03");
     await until(() => d.got.some((m) => m.type === "interrupt"));
-    expect(d.got).toContainEqual({ type: "input", agent: "w1", text: "hello there" });
+    expect(d.got).toContainEqual({ type: "input", agent: "w1", text: "hello there", id: expect.any(String) });
     expect(d.got).toContainEqual({ type: "interrupt", agent: "w1" });
     v.key("\x04");
     expect(await v.done).toBe(0);
@@ -200,6 +200,26 @@ describe("kmalu view against a fake daemon", () => {
     await until(() => s.text().includes("you: first second"));
     v.key("\x03");
     await until(() => s.text().includes("Ctrl-D leaves the view"));
+  });
+
+  test("Up and Enter on a queued input edit it in the queue; after it ran, it goes out as new input", async () => {
+    const d = fakeDaemon();
+    const { v, s } = await open(d, "w1");
+    await until(() => s.text().includes("w1 | worker"));
+    v.key("fix it\r");
+    await until(() => d.got.some((m) => m.type === "input"));
+    const sent = d.got.find((m) => m.type === "input") as Extract<ClientMessage, { type: "input" }>;
+    v.key("\x1b[A\x1b[D\x1b[Dand test \r");
+    await until(() => s.text().includes("queued you> fix and test it (edited)"));
+    expect(d.got.at(-1)).toEqual({ type: "input", agent: "w1", text: "fix and test it", id: sent.id, replace: true });
+    d.push({ type: "event", agent: "w1", event: { type: "turn_start", source: "user", input: "fix and test it" } });
+    await until(() => s.text().includes("you: fix and test it"));
+    v.key("\x1b[A!\r");
+    await until(() => d.got.filter((m) => m.type === "input").length === 3);
+    const last = d.got.at(-1) as Extract<ClientMessage, { type: "input" }>;
+    expect(last).toMatchObject({ type: "input", text: "fix and test it!" });
+    expect(last.id).not.toBe(sent.id);
+    expect(last.replace).toBeUndefined();
   });
 
   test("orchestrator: ask_user options 1/2/3 and free text go back as user_reply", async () => {
@@ -276,7 +296,7 @@ describe("kmalu view against a fake daemon", () => {
       // The view works again.
       v.key("hello again\r");
       await until(() => d.got.some((m) => m.type === "input"));
-      expect(d.got.at(-1)).toEqual({ type: "input", agent: "w1", text: "hello again" });
+      expect(d.got.at(-1)).toEqual({ type: "input", agent: "w1", text: "hello again", id: expect.any(String) });
     });
 
     test("pauses idle animation and refreshes questions on reconnect", async () => {
