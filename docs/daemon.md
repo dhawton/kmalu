@@ -143,6 +143,8 @@ gates ("Your organization requires approval for this tool"). kmalu starts the Cl
 - `y` lets the tool run with its input unchanged. `n` denies it, and the model gets "The user said no.".
 - The answer goes back to the waiting tool call. It is not a message to the orchestrator.
 - The tool's timeout does not run while the prompt waits. If the turn ends first (Ctrl-C), the prompt closes with a no.
+- Claude's own question tool (`AskUserQuestion`) is not an approval: each of its questions shows as a normal
+  question with numbered options ("label: description"). Your picks go back to the tool as its `answers`.
 - Workers and reviewers do not get the flag. The phone does not show these prompts yet.
 
 ## Restart

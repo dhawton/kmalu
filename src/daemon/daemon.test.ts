@@ -593,6 +593,28 @@ describe("daemon", () => {
     expect(answers.at(-1)?.allow ?? false).toBe(false);
   });
 
+  test("Claude's AskUserQuestion shows as real questions and the picks go back in the tool input", async () => {
+    const config = workspace();
+    const answers: { allow: boolean; input?: unknown }[] = [];
+    const input = { questions: [
+      { question: "Close #7?", header: "#7", options: [{ label: "Keep open", description: "A worker finishes it." }, { label: "Close" }], multiSelect: false },
+      { question: "Which repos?", options: [{ label: "a" }, { label: "b" }, { label: "c" }], multiSelect: true },
+    ] };
+    const fakes = new FakeAgents({ [ORCH]: async (t) => void answers.push(await t.permission("AskUserQuestion", input)) });
+    const { d } = await start(config, fakes);
+    d.userInput(ORCH, "ask");
+    await until(() => d.questions().length === 2);
+    const [q1, q2] = d.questions();
+    expect(q1).toMatchObject({ text: "#7: Close #7?", options: ["Keep open: A worker finishes it.", "Close"] });
+    expect(q2!.options).toEqual(["a", "b", "c"]);
+    d.userReply(q1!.id, "Keep open: A worker finishes it.");
+    expect(answers).toEqual([]);
+    d.userReply(q2!.id, "1, c");
+    await until(() => answers.length === 1);
+    expect(answers[0]).toEqual({ allow: true, input: { ...input, answers: { "Close #7?": "Keep open", "Which repos?": "a, c" } } });
+    expect(d.questions()).toEqual([]);
+  });
+
   test("[workers] sandbox and hosts reach every worker backend", async () => {
     const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"] } });
     const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "x" })) });

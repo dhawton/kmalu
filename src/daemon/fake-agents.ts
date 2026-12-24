@@ -17,7 +17,7 @@ export interface Turn {
   call(name: string, args?: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
   say(text: string): void;
   /** Ask permission for a native tool like a CLI would (a can_use_tool prompt). Resolves with kmalu's answer. */
-  permission(tool: string, input?: unknown, reason?: string): Promise<{ allow: boolean; message?: string }>;
+  permission(tool: string, input?: unknown, reason?: string): Promise<{ allow: boolean; message?: string; input?: unknown }>;
   /** End the turn with a backend error. */
   fail(reason: FailReason, message?: string): never;
   /** Aborted when the turn is interrupted. */
@@ -71,10 +71,10 @@ export class ScriptBackend implements Backend {
   private turns = 0;
   private abort?: AbortController;
   private seq = 0;
-  private asks = new Map<string, (r: { allow: boolean; message?: string }) => void>();
+  private asks = new Map<string, (r: { allow: boolean; message?: string; input?: unknown }) => void>();
 
-  answerPermission(id: string, allow: boolean, message?: string) {
-    this.asks.get(id)?.({ allow, ...(message ? { message } : {}) });
+  answerPermission(id: string, allow: boolean, message?: string, input?: unknown) {
+    this.asks.get(id)?.({ allow, ...(message ? { message } : {}), ...(input ? { input } : {}) });
     this.asks.delete(id);
   }
 
