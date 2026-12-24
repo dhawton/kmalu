@@ -296,7 +296,9 @@ export class Daemon {
         // A read-only task (also restored on resume) carries readOnly into every backend it starts or switches to.
         access: a.role === "worker"
           ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts, ...(a.task?.readOnly ? { readOnly: true } : {}) }
-          : a.role === "orchestrator" && this.config.workspace.orchestrator.access === "full" ? { fullAccess: true } : {},
+          : a.role === "orchestrator" && this.config.workspace.orchestrator.access === "full"
+            ? { fullAccess: true, ...(this.config.workspace.orchestrator.connectors ? { connectors: true } : {}) }
+            : {},
       },
       this.runnerHost,
     );

@@ -203,6 +203,7 @@ test.skipIf(process.platform !== "darwin")("OpenCode read-only worker: no edit t
 });
 
 test("the orchestrator in full access runs like an ordinary CLI session, in every backend; tools mode is unchanged", async () => {
+  const { defaultBackend: defaultBackend0 } = await import("../daemon/daemon");
   const env = { ...opts.env, TEST_ORCH_FULL: "1" };
   const okay = async (b: Backend, input: string | undefined, o: SessionOptions) => {
     try {
@@ -213,6 +214,12 @@ test("the orchestrator in full access runs like an ordinary CLI session, in ever
   await okay(new ClaudeBackend(claude, { fullAccess: true }), "ok", { ...opts, env });
   await okay(new CodexBackend(spec, "danger-full-access", { fullAccess: true }), undefined, { ...opts, env });
   await okay(new OpencodeBackend(go, { fullAccess: true }), "perm", { ...opts, env });
+  // Connectors on: Claude drops --strict-mcp-config, Codex keeps the owner's servers and apps (the fixture asserts it).
+  const withConnectors = { ...opts, env: { ...env, TEST_CONNECTORS: "1" } };
+  await okay(new ClaudeBackend(claude, { fullAccess: true, connectors: true }), "ok", withConnectors);
+  await okay(new CodexBackend(spec, "danger-full-access", { fullAccess: true, connectors: true }), undefined, withConnectors);
+  // A worker or reviewer never gets connectors, even with the flag set.
+  await okay(defaultBackend0(spec, "reviewer", { fullAccess: true, connectors: true }), undefined, { ...opts, role: "reviewer", env: { ...opts.env, TEST_ROLE: "reviewer" } });
   // Without the flag the same role keeps the tools-only policy (the fixture asserts it) and declines permissions.
   await okay(new ClaudeBackend(claude, {}), "ok", opts);
   await okay(new CodexBackend(spec, "danger-full-access", {}), undefined, opts);

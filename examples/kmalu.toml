@@ -43,6 +43,7 @@ hosts   = []                       # more hosts a fenced Claude worker may reach
 
 [orchestrator]
 access = "tools"                   # "full": the orchestrator runs commands and reads files itself, unsandboxed, in this folder
+# connectors = true                # with "full": also the owner's own MCP servers and connectors (mail, ...); never for workers
 
 [guards]
 outward_actions = "allow"          # "ask": every GitHub, mail or issue write waits for a human
