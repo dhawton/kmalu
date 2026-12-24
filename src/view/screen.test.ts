@@ -392,3 +392,25 @@ test("the input box wraps by columns and puts the cursor where the editor has it
     jest.useRealTimers();
   }
 });
+
+test("moving the cursor alone moves the terminal cursor", () => {
+  jest.useFakeTimers();
+  const writes: string[] = [];
+  const screen = new Screen({ columns: 20, rows: 10, color: false, write: s => writes.push(s) });
+  try {
+    screen.update({ ...panel, input: "abc" });
+    jest.advanceTimersByTime(33);
+    expect(writes.join("")).toEndWith("\x1b[10;9H\x1b[?25h");
+    writes.length = 0;
+    screen.update({ ...panel, input: "abc", cursor: 1 });
+    jest.advanceTimersByTime(33);
+    expect(writes).toEqual(["\x1b[?25l\x1b[10;7H\x1b[?25h"]);
+    writes.length = 0;
+    screen.update({ ...panel, input: "abc", cursor: 1 });
+    jest.advanceTimersByTime(33);
+    expect(writes).toEqual([]);
+  } finally {
+    screen.close();
+    jest.useRealTimers();
+  }
+});

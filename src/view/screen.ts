@@ -83,6 +83,8 @@ export class Screen {
   private total = 0;
   /** Where the terminal cursor goes: rows up from the last row, and the column (1-based). */
   private caret = { up: 0, column: 1 };
+  /** The last cursor position written to the terminal. */
+  private placed = "";
   private timer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setInterval>;
   private idleFrame?: number;
@@ -241,8 +243,10 @@ export class Screen {
     const rows = this.frame();
     const reset = this.invalid || this.paintedWidth !== this.width || rows.length !== this.previous.length;
     const changes = reset ? `${ESC}2J${ESC}H` + diff([], rows) : diff(this.previous, rows);
-    if (!changes) return;
     const cursor = `${ESC}${Math.max(1, rows.length - this.caret.up)};${this.caret.column}H`;
+    // A cursor move changes no row, but the terminal cursor must still go there.
+    if (!changes && cursor === this.placed) return;
+    this.placed = cursor;
     const frame = `${ESC}?25l${changes}${cursor}${ESC}?25h`;
     this.out.write(this.synced ? `${ESC}?2026h${frame}${ESC}?2026l` : frame);
     this.previous = rows;
