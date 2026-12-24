@@ -115,3 +115,90 @@ function paragraph(text: string, width: number, color: boolean): string[] {
   return layout(spans, width - lead.length, color).map((line, i) =>
     (i && !quote ? " ".repeat(lead.length) : paint(lead, "2", color)) + line);
 }
+
+// ---- tables ---------------------------------------------------------------------------------------------------------
+
+const SEPARATOR = /^\s*\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*)?\|?\s*$/;
+
+/** A line that can be a table row: it has a cell border. */
+export const isTableRow = (line: string) => /\|/.test(line) && !/^\s*```/.test(line);
+/** The line under a table header: `---|---`, `| :-- | --: |`. */
+export const isTableSeparator = (line: string) => SEPARATOR.test(line) && line.includes("-");
+
+function cells(line: string): string[] {
+  // Split on "|" outside `code`. "\|" is a literal pipe.
+  const parts: string[] = [];
+  let cell = "", code = false;
+  const text = clean(line).trim();
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\\" && text[i + 1] === "|") {
+      cell += "|";
+      i++;
+    } else if (ch === "|" && !code) {
+      parts.push(cell.trim());
+      cell = "";
+    } else {
+      if (ch === "`") code = !code;
+      cell += ch;
+    }
+  }
+  parts.push(cell.trim());
+  if (parts[0] === "") parts.shift();
+  if (parts.length && parts.at(-1) === "") parts.pop();
+  return parts;
+}
+
+/**
+ * Draw a Markdown table (header, separator, rows) in a box that fits `width`. Long cells wrap inside their column.
+ * When even a narrow box does not fit, each row prints as "header: value" lines.
+ */
+export function table(lines: string[], width: number, color: boolean): string[] {
+  const head = cells(lines[0]!);
+  const body = lines.slice(2).map(cells);
+  const n = Math.max(head.length, ...body.map(r => r.length));
+  const rows = [head, ...body].map(r => Array.from({ length: n }, (_, i) => r[i] ?? ""));
+  const natural = Array.from({ length: n }, (_, i) =>
+    Math.max(1, ...rows.map(r => Bun.stringWidth(inline(r[i]!, "").map(s => s.text).join("")))));
+  // Fit. Each column first gets its longest word (so no word breaks), then all columns grow evenly to a level, each
+  // up to its natural width.
+  const room = width - (3 * n + 1);
+  if (room < 4 * n) {
+    return rows.slice(1).flatMap((r, k) => [
+      ...(k ? [""] : []),
+      ...r.flatMap((cell, i) => paragraph(`**${rows[0]![i] || i + 1}:** ${cell}`, width, color)),
+    ]);
+  }
+  const words = Array.from({ length: n }, (_, i) => Math.min(natural[i]!,
+    Math.max(1, ...rows.flatMap(r => inline(r[i]!, "").flatMap(s => s.atomic ? [s.text] : s.text.split(/\s+/)).map(t => Bun.stringWidth(t))))));
+  // Too many long words: shrink the longest ones first, so short columns (ids, names) stay whole.
+  while (words.reduce((a, b) => a + b, 0) > room) {
+    const big = words.indexOf(Math.max(...words));
+    words[big] = Math.max(1, words[big]! - 1);
+  }
+  const at = (level: number) => natural.map((m, i) => Math.max(words[i]!, Math.min(m, level)));
+  let lo = 0, hi = Math.max(...natural);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (at(mid).reduce((a, b) => a + b, 0) <= room) lo = mid;
+    else hi = mid - 1;
+  }
+  const cols = at(lo);
+  const border = (l: string, m: string, r: string) => paint(l + cols.map(c => "─".repeat(c + 2)).join(m) + r, "2", color);
+  const bar = paint("│", "2", color);
+  const draw = (r: string[], style: string) => {
+    const wrapped = r.map((cell, i) => layout(inline(cell, style), cols[i]!, color));
+    const height = Math.max(...wrapped.map(w => w.length));
+    return Array.from({ length: height }, (_, y) =>
+      bar + wrapped.map((w, i) => " " + (w[y] ?? "") + " ".repeat(Math.max(0, cols[i]! - Bun.stringWidth(w[y] ?? ""))) + " ").join(bar) + bar);
+  };
+  const drawn = rows.slice(1).map(r => draw(r, ""));
+  const tall = drawn.some(d => d.length > 1);
+  return [
+    border("┌", "┬", "┐"),
+    ...draw(rows[0]!, "1"),
+    border("├", "┼", "┤"),
+    ...drawn.flatMap((d, k) => (k && tall ? [border("├", "┼", "┤"), ...d] : d)),
+    border("└", "┴", "┘"),
+  ];
+}
