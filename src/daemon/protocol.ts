@@ -37,7 +37,7 @@ export interface AgentStatus {
   /** Extra detail for the state, e.g. the ask kind while `waiting_ask`, or the error while `failed`. */
   detail?: string;
   /** Model in use: roster key and display name. Absent before the first turn or when no model is left. */
-  model?: { key: string; name: string; effort?: string };
+  model?: { key: string; name: string; effort?: string; mode?: "planning" };
   task?: string;
   project?: string;
   branch?: string;

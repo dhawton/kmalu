@@ -124,9 +124,18 @@ export const WorkspaceSchema = z.strictObject({
    * (claude.ai connectors in Claude, MCP servers and apps in Codex), for example mail. Workers never get them.
    */
   orchestrator: z
-    .strictObject({ access: z.enum(["tools", "full"]).default("tools"), connectors: z.boolean().default(false) })
+    .strictObject({
+      access: z.enum(["tools", "full"]).default("tools"),
+      connectors: z.boolean().default(false),
+      /** Planning mode: the workspace folder (relative) where plan_start puts new plan files. */
+      plans: z
+        .string()
+        .min(1)
+        .refine((p) => !p.startsWith("/") && !p.split("/").includes(".."), { message: "use a relative folder inside the workspace" })
+        .default("plans"),
+    })
     .refine((o) => !o.connectors || o.access === "full", { message: 'connectors = true needs access = "full"', path: ["connectors"] })
-    .default({ access: "tools", connectors: false }),
+    .default({ access: "tools", connectors: false, plans: "plans" }),
   /** Daemon timing. All optional. */
   daemon: z
     .strictObject({

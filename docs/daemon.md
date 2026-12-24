@@ -148,6 +148,29 @@ gates ("Your organization requires approval for this tool"). kmalu starts the Cl
   question with numbered options ("label: description"). Your picks go back to the tool as its `answers`.
 - Workers and reviewers do not get the flag. The phone does not show these prompts yet.
 
+## Planning mode
+
+Plan work with the orchestrator before it starts, on a stronger model, without stopping other work.
+
+1. Tell the orchestrator that you want to plan something ("let's plan the login flow"). It calls `plan_start` with a
+   one-line `topic`.
+2. From its next turn the orchestrator runs on the `plan` chain (Opus first by default). If every plan model is out, it
+   falls back to its normal chain, so it never stops. kmalu queues one turn, so the planning model opens the planning.
+3. The planning model asks questions and gives options. After each decision it saves the whole plan with `plan_save`.
+4. When you say "go" (or "start the work", "planning done"), it calls `plan_done` and starts the tasks with the plan
+   file in `attach`. From its next turn it runs on its normal model again.
+
+- The orchestrator keeps every tool during planning: it still answers workers, runs reviews and starts other tasks.
+- The plan file is the record. A long chat gets summarized; the file does not. Workers read the file, not the chat.
+- New plan files go to `<plans>/<YYYY-MM-DD>-<topic>.md`. `[orchestrator] plans` in kmalu.toml sets the folder
+  (relative to the workspace, default `plans`). `plan_start` with `file` goes on with an existing plan (read first).
+- `plan_save` writes only the plan file: a `.md` file inside the workspace, up to 64 KiB, never through a symbolic link
+  or into `.kmalu`. It works only while planning mode is on.
+- `plan_done` refuses when no plan was saved, unless `force: true`.
+- The view header shows the mode next to the model ("Opus (high) · planning"). `kmalu status` shows it too.
+- Planning mode is saved in `daemon-state.json`: a restart keeps it.
+- Planning mode changes the model and the prompt only. The orchestrator gets no shell and no edit tool.
+
 ## Restart
 
 After a restart the daemon re-registers the saved agents, rebuilds the message index, the open asks and the open

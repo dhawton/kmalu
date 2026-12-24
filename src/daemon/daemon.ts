@@ -8,7 +8,7 @@ import { OpencodeBackend } from "../backend/opencode";
 import type { WorkerAccess } from "../backend/process";
 import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import { Grants } from "../grants/service";
-import { Bus, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
+import { Bus, BusError, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
 import { resolvePromptPath } from "../config/prompt-path";
 import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SwitchRecord } from "../router";
@@ -20,7 +20,8 @@ import { AgentRunner, type RunnerHost } from "./agent";
 import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
-import { fill, ORCHESTRATOR_FULL_LINE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { fill, ORCHESTRATOR_FULL_LINE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { checkPlanPath, writeWorkspaceMarkdown } from "../tools/workspace-files";
 import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
 import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
@@ -68,9 +69,21 @@ interface SavedAgent {
   escalated?: boolean;
 }
 
+/** Planning mode of the orchestrator. */
+export interface Planning {
+  topic: string;
+  /** The plan file (workspace path). */
+  file: string;
+  since: string;
+  /** The orchestrator's assignment before planning: it goes back to it at plan_done. */
+  before: Assignment;
+}
+
 interface SavedState {
   v: 1;
   agents: SavedAgent[];
+  /** Planning mode, when on. */
+  planning?: Planning;
   queues: Record<string, Message[]>;
   approvedPrs: string[];
   /** Reviews open at shutdown (absent in older files). */
@@ -121,6 +134,8 @@ export class Daemon {
   readonly opts: DaemonOptions;
   /** PR approvals the user typed ("lgtm 12", or "lgtm owner/repo#12"). */
   readonly approvedPrs = new Set<string>();
+  /** Planning mode of the orchestrator (saved, so a restart keeps it). */
+  planning?: Planning;
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
@@ -182,6 +197,7 @@ export class Daemon {
       saved.agents.unshift({ id: ORCH, role: "orchestrator", cwd: this.config.dir, assignment: { chain: "orchestrator" } });
     }
     for (const pr of saved.approvedPrs) this.approvedPrs.add(pr);
+    this.planning = saved.planning;
     const reviewMembers = new Map((saved.reviews ?? []).flatMap((r) => Object.entries(r.reviewers)));
     for (const a of saved.agents) {
       if (a.role === "reviewer") {
@@ -273,7 +289,10 @@ export class Daemon {
     if (role === "orchestrator") {
       const path = expandPath(this.config.workspace.prompt, this.config.dir);
       const prompt = existsSync(path) ? fill(readFileSync(path, "utf8"), this.owner) : "";
-      return this.config.workspace.orchestrator.access === "full" ? (prompt ? prompt.trimEnd() + "\n\n" : "") + ORCHESTRATOR_FULL_LINE : prompt;
+      const parts = [prompt.trimEnd()];
+      if (this.config.workspace.orchestrator.access === "full") parts.push(ORCHESTRATOR_FULL_LINE);
+      if (this.planning) parts.push(planningPrompt(this.planning.topic, this.planning.file, this.owner));
+      return parts.length === 1 ? prompt : parts.filter(Boolean).join("\n\n");
     }
     try {
       const path = resolvePromptPath(this.config, role);
@@ -303,6 +322,7 @@ export class Daemon {
       this.runnerHost,
     );
     runner.escalated = !!a.escalated;
+    if (a.role === "orchestrator" && this.planning) runner.mode = "planning";
     this.runners.set(a.id, runner);
     this.tokens.set(crypto.randomUUID().replaceAll("-", ""), a.id);
     const guard = this.guard;
@@ -409,6 +429,71 @@ export class Daemon {
     this.bus.notice(ORCH, text);
     this.save();
     return true;
+  }
+
+  // ---- planning mode ----------------------------------------------------------------------------------------------
+
+  /**
+   * plan_start: the orchestrator moves to the "plan" chain (the orchestrator chain is the fallback, so it never runs
+   * out of models), with the planning section in its prompt. It keeps every orchestrator tool. The switch happens at
+   * its next turn edge; kmalu queues a turn so the planning model opens the planning.
+   */
+  planStart(topic: string, file?: string): string {
+    if (this.planning) throw new BusError(`Planning mode is on already for: ${this.planning.topic}. Call plan_done first.`);
+    const r = this.runners.get(ORCH);
+    if (!r) throw new BusError("no orchestrator");
+    const day = new Date().toISOString().slice(0, 10);
+    const slug = topic.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "") || "plan";
+    const path = checkPlanPath(file ?? `${this.config.workspace.orchestrator.plans.replace(/\/+$/, "")}/${day}-${slug}.md`);
+    const exists = existsSync(join(this.config.dir, path));
+    const to: Assignment = { chain: "plan", fallback: r.assignment.chain };
+    const next = this.router.pick(to);
+    this.planning = { topic, file: path, since: new Date().toISOString(), before: r.assignment };
+    r.assignment = to;
+    this.router.assign(ORCH, to, "planning");
+    r.mode = "planning";
+    r.systemPrompt = this.systemPrompt("orchestrator");
+    this.emitAgent(ORCH, { type: "model", model: r.model ?? null });
+    this.planningNotice(`kmalu: planning mode on: ${topic} (plan file ${path})`);
+    this.save();
+    this.pushAgents();
+    const read = exists ? ` The plan file exists already: read it with workspace_read and go on from it.` : "";
+    r.input(`kmalu: planning mode is on. Topic: ${topic}. Plan file: ${path}.${read} Plan with ${this.owner} now: say in short what you understood, then ask your first questions.`, "kmalu");
+    return `Planning mode is on for: ${topic}. Plan file: ${path}${exists ? " (exists)" : " (new)"}. From your next turn you run on ${next?.name ?? "the planning model"}, which opens the planning. End this turn now with one short line to ${this.owner}.`;
+  }
+
+  /** Shown in the views and kept in the message log. */
+  private planningNotice(text: string) {
+    this.notice(text);
+    this.bus.log.append({ at: new Date().toISOString(), kind: "event", from: "kmalu", to: ORCH, text, meta: { kind: "planning" } });
+  }
+
+  /** plan_save: write the whole plan to the plan file. */
+  planSave(text: string): string {
+    if (!this.planning) throw new BusError("Planning mode is off. Use plan_start first.");
+    const n = writeWorkspaceMarkdown(this.config.dir, this.planning.file, text);
+    return `saved ${this.planning.file} (${n} bytes)`;
+  }
+
+  /** plan_done: back to the assignment from before planning and the normal prompt, from the next turn edge. */
+  planDone(force = false): string {
+    const p = this.planning;
+    if (!p) throw new BusError("Planning mode is off.");
+    const saved = existsSync(join(this.config.dir, p.file));
+    if (!saved && !force) throw new BusError(`The plan file ${p.file} does not exist. Save the plan with plan_save first, or call plan_done with force: true to drop it.`);
+    const r = this.runners.get(ORCH)!;
+    this.planning = undefined;
+    r.assignment = p.before;
+    this.router.assign(ORCH, p.before, "planning_done");
+    r.mode = undefined;
+    r.systemPrompt = this.systemPrompt("orchestrator");
+    this.emitAgent(ORCH, { type: "model", model: r.model ?? null });
+    this.planningNotice(`kmalu: planning mode off: ${p.topic}`);
+    this.save();
+    this.pushAgents();
+    return saved
+      ? `Planning mode is off. This turn still runs on the planning model; from your next turn you run on the orchestrator model. Start the work for the plan now with task_start, with "${p.file}" in attach.`
+      : "Planning mode is off. No plan was saved.";
   }
 
   private lastModel(r: AgentRunner): string | undefined {
@@ -607,7 +692,7 @@ export class Daemon {
   private loadState(): SavedState {
     try {
       const raw = JSON.parse(readFileSync(this.statePath, "utf8")) as SavedState;
-      return { v: 1, agents: raw.agents ?? [], queues: raw.queues ?? {}, approvedPrs: raw.approvedPrs ?? [], reviews: raw.reviews ?? [] };
+      return { v: 1, agents: raw.agents ?? [], queues: raw.queues ?? {}, approvedPrs: raw.approvedPrs ?? [], reviews: raw.reviews ?? [], ...(raw.planning ? { planning: raw.planning } : {}) };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`cannot read ${this.statePath}: ${(e as Error).message}`);
       return { v: 1, agents: [], queues: {}, approvedPrs: [] };
@@ -631,6 +716,7 @@ export class Daemon {
       queues: this.bus.queues(),
       approvedPrs: [...this.approvedPrs],
       reviews: this.host.snapshot(),
+      ...(this.planning ? { planning: this.planning } : {}),
     };
     const tmp = `${this.statePath}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });

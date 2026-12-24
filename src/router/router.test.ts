@@ -193,6 +193,40 @@ describe("router: fallback", () => {
   });
 });
 
+describe("router: planning mode", () => {
+  test("the plan chain falls back to the orchestrator chain; the reassignment keeps the model to the turn edge and names the reason", async () => {
+    const config = workOnly();
+    const router = new Router(config);
+    expect(router.candidates({ chain: "plan", fallback: "orchestrator" }).map((c) => [c.spec.key, c.index])).toEqual([
+      ...router.candidates({ chain: "plan" }).map((c) => [c.spec.key, c.index]),
+      // Models already in the plan chain are not repeated.
+      ...router.candidates({ chain: "orchestrator" }).filter((c) => !router.candidates({ chain: "plan" }).some((p) => p.spec.key === c.spec.key && p.spec.effort === c.spec.effort))
+        .map((c) => [c.spec.key, c.index + config.models.chains.plan.length]),
+    ]);
+
+    router.assign("orch", { chain: "orchestrator" });
+    expect((await turn(router, "orch")).spec!.key).toBe("sol");
+    router.assign("orch", { chain: "plan", fallback: "orchestrator" }, "planning");
+    // Until the turn edge the agent keeps Sol.
+    expect(router.current("orch")!.spec.key).toBe("sol");
+    const t = await turn(router, "orch");
+    expect(t.spec!.key).toBe("opus");
+    expect(t.notices.map((n) => n.text)).toEqual(["kmalu: orch Sol planning mode on, now Opus"]);
+
+    // Every plan model out: the orchestrator chain keeps it running.
+    for (const c of router.candidates({ chain: "plan" })) router.markFailed(c.spec, { reason: "quota" });
+    const out = await turn(router, "orch");
+    expect(out.spec!.key).toBe("sol");
+    expect(out.notices.map((n) => n.text)).toEqual(["kmalu: orch Opus out of quota, now Sol"]);
+
+    // Back to the orchestrator chain on the same model: no switch, no notice.
+    router.assign("orch", { chain: "orchestrator" }, "planning_done");
+    const back = await turn(router, "orch");
+    expect(back.spec!.key).toBe("sol");
+    expect(back.notices).toEqual([]);
+  });
+});
+
 describe("router: OpenRouter credits (HTTP 402)", () => {
   function setup(dir = mkdtempSync(join(tmpdir(), "kmalu-route-"))) {
     const log: SwitchRecord[] = [];

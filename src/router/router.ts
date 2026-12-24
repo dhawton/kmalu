@@ -9,9 +9,11 @@ export interface Assignment {
   project?: string;
   /** Roster key (optionally "key:effort") that the user named. Overrides the chain. */
   model?: string;
+  /** Used when every model of `chain` is out (planning mode falls back to the orchestrator chain). */
+  fallback?: ChainName;
 }
 
-export type SwitchReason = FailReason | "cooldown_over" | "unhealthy" | "window_full" | "route";
+export type SwitchReason = FailReason | "cooldown_over" | "unhealthy" | "window_full" | "route" | "planning" | "planning_done";
 
 /** One log record per switch. `text` is the one line shown to the user. */
 export interface SwitchRecord {
@@ -58,6 +60,8 @@ const REASON_TEXT: Record<SwitchReason, string> = {
   unhealthy: "unhealthy",
   window_full: "request window full",
   route: "route changed",
+  planning: "planning mode on",
+  planning_done: "planning mode off",
 };
 
 interface Block {
@@ -68,7 +72,8 @@ interface Block {
 interface AgentState {
   assignment: Assignment;
   current?: Candidate;
-  /** Tool calls in a row that came back as errors. */
+  /** Why the assignment changed: the reason of the next switch notice. */
+  reassigned?: SwitchReason;
 }
 
 /** Key for per-model state: the same roster model on another provider is a different target. */
@@ -111,7 +116,13 @@ export class Router {
     const { candidates } = a.model
       ? resolveItems(this.config, [a.model], this.state, a.project)
       : resolveChain(this.config, a.chain, this.state, a.project);
-    return candidates;
+    if (!a.fallback || a.model) return candidates;
+    const seen = new Set(candidates.map((c) => `${target(c.spec)}:${c.spec.effort ?? ""}`));
+    const offset = this.config.models.chains[a.chain].length;
+    const more = resolveChain(this.config, a.fallback, this.state, a.project).candidates
+      .filter((c) => !seen.has(`${target(c.spec)}:${c.spec.effort ?? ""}`))
+      .map((c) => ({ ...c, index: c.index + offset }));
+    return [...candidates, ...more];
   }
 
   /** Why a candidate cannot run now, or undefined if it can: (c) health, (d) cooldown, (e) request window. */
@@ -150,9 +161,13 @@ export class Router {
     return this.candidates(a).find((c) => !this.blocked(c));
   }
 
-  /** Register an agent. Its first `beforeTurn` picks the model. */
-  assign(agent: string, a: Assignment) {
-    this.agents.set(agent, { assignment: a });
+  /**
+   * Register an agent. Its first `beforeTurn` picks the model. With `reason`, a registered agent keeps its current
+   * model until its next turn edge, and the switch notice there gives that reason.
+   */
+  assign(agent: string, a: Assignment, reason?: SwitchReason) {
+    const prev = reason ? this.agents.get(agent) : undefined;
+    this.agents.set(agent, { assignment: a, ...(prev?.current ? { current: prev.current, reassigned: reason } : {}) });
   }
 
   current(agent: string): Candidate | undefined {
@@ -181,10 +196,12 @@ export class Router {
     }
 
     st.current = next;
+    const reassigned = st.reassigned;
+    delete st.reassigned;
     if (!prev || (target(prev.spec) === target(next.spec) && prev.spec.effort === next.spec.effort)) {
       return { ok: true, candidate: next };
     }
-    const reason: SwitchReason = this.blocked(prev) ?? (next.index < prev.index ? "cooldown_over" : "route");
+    const reason: SwitchReason = reassigned ?? this.blocked(prev) ?? (next.index < prev.index ? "cooldown_over" : "route");
     const text = `kmalu: ${agent} ${prev.name} ${REASON_TEXT[reason]}, now ${next.name}`;
     return { ok: true, candidate: next, notice: this.record({ kind: "model_switch", agent, from: prev.spec.key, to: next.spec.key, reason, text }) };
   }

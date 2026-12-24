@@ -57,6 +57,12 @@ export interface Host {
   /** Start a replacement daemon and stop this one. The agents restore from saved state. */
   restartDaemon(): Promise<string>;
   reviewRun(input: ReviewRunInput): Promise<string>;
+  /** Planning mode on: the orchestrator moves to the plan chain from its next turn. `file`: workspace path of the plan. */
+  planStart(input: { topic: string; file?: string }): Promise<string>;
+  /** Write the whole plan to the plan file (planning mode only). */
+  planSave(input: { text: string }): Promise<string>;
+  /** Planning mode off: back to the orchestrator model from the next turn. `force` drops a plan that was never saved. */
+  planDone(input: { force?: boolean }): Promise<string>;
   /** `git fetch origin` in the caller's task worktree, run by the daemon (outside any worker sandbox). */
   gitFetch(input: { caller: string }): Promise<string>;
   /** Push the caller's task branch (never another branch) and open its PR, or update the open one's title and body. */

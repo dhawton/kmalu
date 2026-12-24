@@ -26,7 +26,7 @@ describe("config", () => {
   });
 
   test("[orchestrator] access defaults to tools, accepts full and rejects anything else", () => {
-    expect(makeConfig({ providers: ["openai"] }).workspace.orchestrator).toEqual({ access: "tools", connectors: false });
+    expect(makeConfig({ providers: ["openai"] }).workspace.orchestrator).toEqual({ access: "tools", connectors: false, plans: "plans" });
     expect(makeConfig({ providers: ["openai"], orchestrator: {} }).workspace.orchestrator.access).toBe("tools");
     expect(makeConfig({ providers: ["openai"], orchestrator: { access: "full" } }).workspace.orchestrator.access).toBe("full");
     expect(problems(() => makeConfig({ providers: ["openai"], orchestrator: { access: "root" } })).join("\n")).toContain("orchestrator.access");

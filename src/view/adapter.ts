@@ -13,7 +13,9 @@ export function findAgent(agents: AgentStatus[], name: string): AgentStatus | un
 }
 
 export function modelName(m: AgentStatus["model"] | null | undefined): string | null {
-  return m ? (m.effort ? `${m.name} (${m.effort})` : m.name) : null;
+  if (!m) return null;
+  const name = m.effort ? `${m.name} (${m.effort})` : m.name;
+  return m.mode ? `${name} · ${m.mode}` : name;
 }
 
 export function headerEvent(a: AgentStatus): ViewEvent {

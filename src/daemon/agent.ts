@@ -70,6 +70,8 @@ export class AgentRunner {
   session?: { id: string; target: string };
   /** Covered escalation was used once. */
   escalated = false;
+  /** The orchestrator plans with the user (shown next to the model name). */
+  mode?: "planning";
   private grants?: () => Grant[];
   // The grant service replaces this snapshot on every mutation, including renewal.
   private launchedWith?: Grant[];
@@ -101,7 +103,7 @@ export class AgentRunner {
   /** The model in use, for status views. */
   get model(): AgentStatus["model"] | undefined {
     const c = this.candidate ?? this.host.router.current(this.id);
-    return c ? { key: c.spec.key, name: c.name, ...(c.spec.effort ? { effort: c.spec.effort } : {}) } : undefined;
+    return c ? { key: c.spec.key, name: c.name, ...(c.spec.effort ? { effort: c.spec.effort } : {}), ...(this.mode ? { mode: this.mode } : {}) } : undefined;
   }
 
   get pending() {
@@ -320,7 +322,8 @@ export class AgentRunner {
 
   private modelOf(key: string): AgentStatus["model"] {
     const c = this.host.router.current(this.id);
-    return c && c.spec.key === key ? { key, name: c.name, ...(c.spec.effort ? { effort: c.spec.effort } : {}) } : { key, name: key };
+    const mode = this.mode ? { mode: this.mode } : {};
+    return c && c.spec.key === key ? { key, name: c.name, ...(c.spec.effort ? { effort: c.spec.effort } : {}), ...mode } : { key, name: key, ...mode };
   }
 
   private sessionOptions(resumeId?: string) {
@@ -349,7 +352,7 @@ export class AgentRunner {
   private async ensureBackend(c: Candidate): Promise<string> {
     const target = targetOf(c.spec);
     if (this.backend && this.candidate && targetOf(this.candidate.spec) === target && !this.policyChanged()) return "";
-    const first = !this.candidate;
+    const changed = !this.candidate || targetOf(this.candidate.spec) !== target;
     if (this.backend) await this.retire();
     const grants = this.grants?.() ?? [];
     this.launchedWith = grants.length ? grants : undefined;
@@ -371,7 +374,8 @@ export class AgentRunner {
     this.backend = backend;
     this.candidate = c;
     this.host.save();
-    if (first) this.host.emit(this.id, { type: "model", model: this.model ?? null });
+    // The header follows the model after every switch.
+    if (changed) this.host.emit(this.id, { type: "model", model: this.model ?? null });
     if (resumed) return "";
     const entries = this.store.read();
     if (!entries.some((e) => e.type === "user")) return "";

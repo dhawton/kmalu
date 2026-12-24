@@ -367,6 +367,18 @@ export class DaemonHost implements Host {
     return "restarting: the daemon saves its state and stops, and a new one restores you. Carry on after the restart.";
   }
 
+  async planStart(i: { topic: string; file?: string }): Promise<string> {
+    return this.d.planStart(i.topic, i.file);
+  }
+
+  async planSave(i: { text: string }): Promise<string> {
+    return this.d.planSave(i.text);
+  }
+
+  async planDone(i: { force?: boolean }): Promise<string> {
+    return this.d.planDone(!!i.force);
+  }
+
   async prApproved(pr: number, repo?: string): Promise<boolean> {
     return this.d.approvedPrs.has(String(pr)) || (!!repo && this.d.approvedPrs.has(`${repo}#${pr}`));
   }
