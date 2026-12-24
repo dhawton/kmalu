@@ -9,7 +9,7 @@ import { MAX_ATTACH_FILES, WorkspaceFileError } from "./workspace-files";
 export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
-    "review_run", "workspace_read", "restart_daemon",
+    "review_run", "workspace_read", "restart_daemon", "plan_start", "plan_save", "plan_done",
   ],
   worker: ["request_grant", "report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
@@ -163,6 +163,25 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
         }
         return host.restartDaemon();
       },
+    ),
+
+    define(
+      "plan_start",
+      `Planning mode: use it when ${owner} wants to plan work with you before it starts. From your next turn you run on the planning model, with planning rules in your prompt, and keep every tool (other work goes on). \`topic\`: one line. \`file\`: a workspace .md path, to go on with an existing plan; default: a new file in the plans folder.`,
+      z.object({ topic: z.string().trim().min(1).max(200), file: z.string().optional() }),
+      (i) => host.planStart(i),
+    ),
+    define(
+      "plan_save",
+      "Planning mode only: write the whole plan (Markdown) to the plan file. Each call replaces the file.",
+      z.object({ text }),
+      (i) => host.planSave(i),
+    ),
+    define(
+      "plan_done",
+      `End planning mode when ${owner} says to start the work or that planning is done. From your next turn you run on the orchestrator model again. Save the final plan first. \`force: true\` ends it with no saved plan.`,
+      z.object({ force: z.boolean().optional() }),
+      (i) => host.planDone(i),
     ),
 
     // ---- worker and reviewer --------------------------------------------------------------------------------

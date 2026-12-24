@@ -927,6 +927,87 @@ describe("daemon", () => {
     expect(d.runners.get("app-7")!.store.read().some((e) => e.type === "turn_end" && e.stopReason === "interrupted")).toBe(true);
   });
 
+  test("planning mode: the orchestrator plans on the plan model, keeps its tools, saves the plan, and goes back at plan_done", async () => {
+    const config = workspace();
+    const seen: { input: string; key: string }[] = [];
+    const results: Record<string, { text: string; isError: boolean }> = {};
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        // After a model switch the input starts with the hand-over (the old transcript): match the request only.
+        const input = t.input.split("\n\n").at(-1)!;
+        seen.push({ input, key: t.spec.key });
+        if (input.includes("save too early")) results.early = await t.call("plan_save", { text: "x" });
+        if (input.includes("let's plan")) results.start = await t.call("plan_start", { topic: "Login flow: passkeys" });
+        if (input.includes("planning mode is on")) results.again = await t.call("plan_start", { topic: "Other" });
+        if (input.includes("quit planning")) results.unsaved = await t.call("plan_done", {});
+        if (input.includes("decided")) results.save = await t.call("plan_save", { text: "# Login flow\n\n- passkeys first\n" });
+        if (input.includes("side job")) results.side = await t.call("task_start", { project: "app", brief: "Fix the typo.", id: "app-side" });
+        if (input === "go") {
+          results.done = await t.call("plan_done", {});
+          results.work = await t.call("task_start", { project: "app", brief: "Build it.", id: "app-login", attach: [/Plan file: (\S+\.md)/.exec(results.start!.text)![1]!] });
+        }
+      },
+    });
+    const { d } = await start(config, fakes);
+    const orch = d.runners.get(ORCH)!;
+    const turns = (n: number) => until(() => seen.length >= n, `${n} turns`).then(() => orch.whenIdle());
+
+    d.userInput(ORCH, "save too early");
+    await turns(1);
+    expect(results.early!.isError).toBe(true);
+    expect(seen[0]!.key).toBe("sol");
+
+    d.userInput(ORCH, "let's plan the login");
+    // kmalu queues a turn: the planning model opens the planning.
+    await turns(3);
+    expect(results.start!.text).toContain("Planning mode is on for: Login flow: passkeys");
+    expect(seen[2]!.key).toBe("opus");
+    expect(seen[2]!.input).toContain("planning mode is on");
+    expect(results.again!.isError).toBe(true);
+    const file = d.planning!.file;
+    expect(file).toMatch(/^plans\/\d{4}-\d{2}-\d{2}-login-flow-passkeys\.md$/);
+    expect(fakes.last(ORCH)!.starts.at(-1)!.systemPrompt).toContain("## Planning mode (on)");
+    expect(fakes.last(ORCH)!.starts.at(-1)!.systemPrompt).toContain(file);
+    expect(d.status().find((a) => a.id === ORCH)!.model).toMatchObject({ key: "opus", mode: "planning" });
+    expect(d.bus.log.read().some((e) => e.kind === "event" && e.text.includes("planning mode on: Login flow"))).toBe(true);
+
+    // Unsaved plans are not dropped by accident; other work goes on while planning.
+    d.userInput(ORCH, "quit planning");
+    await turns(4);
+    expect(results.unsaved!.text).toContain("does not exist");
+    d.userInput(ORCH, "side job");
+    await turns(5);
+    expect(results.side!.isError).toBe(false);
+    expect(d.runners.has("app-side")).toBe(true);
+    d.userInput(ORCH, "decided: passkeys first");
+    await turns(6);
+    expect(readFileSync(join(config.dir, file), "utf8")).toBe("# Login flow\n\n- passkeys first\n");
+
+    // A restart keeps planning mode.
+    await d.stop();
+    running.splice(running.indexOf(d), 1);
+    const again = await start(config, fakes);
+    expect(again.d.planning?.file).toBe(file);
+    expect(again.d.runners.get(ORCH)!.assignment).toEqual({ chain: "plan", fallback: "orchestrator" });
+    expect(again.d.systemPrompt("orchestrator")).toContain("## Planning mode (on)");
+    const orch2 = again.d.runners.get(ORCH)!;
+
+    again.d.userInput(ORCH, "go");
+    await until(() => !!results.work, "work started").then(() => orch2.whenIdle());
+    expect(results.done!.text).toContain("Planning mode is off");
+    expect(results.work!.isError).toBe(false);
+    expect(fakes.inputs("app-login").join("\n")).toContain("passkeys first");
+    expect(again.d.planning).toBeUndefined();
+    expect(orch2.assignment).toEqual({ chain: "orchestrator" });
+    expect(again.d.systemPrompt("orchestrator")).not.toContain("Planning mode");
+    const n = seen.length;
+    again.d.userInput(ORCH, "status?");
+    await until(() => seen.length > n, "next turn").then(() => orch2.whenIdle());
+    expect(seen.at(-1)!.key).toBe("sol");
+    expect(fakes.last(ORCH)!.starts.at(-1)!.systemPrompt).not.toContain("Planning mode");
+    expect(again.d.bus.log.read().some((e) => e.kind === "event" && e.text.includes("Opus planning mode off, now Sol"))).toBe(true);
+  });
+
   test("covered escalation: a stuck worker on GLM with OpenAI and Anthropic out moves to Grok high", async () => {
     const config = workspace();
     const fakes = new FakeAgents({

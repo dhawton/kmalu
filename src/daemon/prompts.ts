@@ -59,3 +59,21 @@ export function fill(prompt: string, owner: string): string {
 /** One line added to the orchestrator prompt when `[orchestrator] access = "full"`. */
 export const ORCHESTRATOR_FULL_LINE =
   "You may run commands and read files yourself. Project code changes still go to workers.";
+
+/** Added to the orchestrator prompt while planning mode is on. */
+export function planningPrompt(topic: string, file: string, owner: string): string {
+  return `## Planning mode (on)
+
+kmalu moved you to the planning model to plan this with ${owner}: ${topic}
+The plan file is \`${file}\` (workspace path).
+
+- Plan with ${owner}: ask questions, give at most 3 options with your pick, and agree each decision.
+- Save the whole plan with plan_save after each decision. The file is the record: your memory of this chat may be
+  shortened, the file is not. If the file exists already, read it with workspace_read first and go on from it.
+- Facts from code: start a read-only task (task_start with read_only: true and type "scan") and ask for a short answer.
+  Do not fill your own context with big files.
+- Start no work for this plan until ${owner} says to start (for example "go", "start the work", "planning done").
+  Then save the final plan, call plan_done, and start the tasks in the same turn with the plan file in \`attach\`.
+- You still orchestrate everything else as normal: answer workers, run reviews, report, and start other tasks
+  ${owner} asks for.`;
+}

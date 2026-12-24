@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attachWorkspaceFiles, listWorkspace, MAX_ATTACH_BYTES, MAX_FILE_BYTES, readWorkspaceFile } from "./workspace-files";
+import { attachWorkspaceFiles, listWorkspace, MAX_ATTACH_BYTES, MAX_FILE_BYTES, readWorkspaceFile, WorkspaceFileError, writeWorkspaceMarkdown } from "./workspace-files";
 
 let root: string;
 let outside: string;
@@ -69,5 +69,27 @@ describe("workspace files", () => {
     expect(() => attachWorkspaceFiles(root, ["p1.txt", "p2.txt", "p3.txt"])).toThrow(/together/);
     expect(() => attachWorkspaceFiles(root, ["notes/a.md", "../outside/x.txt"])).toThrow();
     expect(() => attachWorkspaceFiles(root, Array(9).fill("notes/a.md"))).toThrow(/too many/);
+  });
+});
+
+describe("plan files (planning mode)", () => {
+  test("writes .md files inside the workspace, makes folders, and refuses unsafe paths", () => {
+    const ws = join(baseDir, "plan-ws");
+    const out = join(baseDir, "plan-out");
+    mkdirSync(ws);
+    mkdirSync(out);
+    expect(writeWorkspaceMarkdown(ws, "plans/a/one.md", "# One\n")).toBe(6);
+    expect(readFileSync(join(ws, "plans/a/one.md"), "utf8")).toBe("# One\n");
+    writeWorkspaceMarkdown(ws, "plans/a/one.md", "# One, again\n");
+    expect(readWorkspaceFile(ws, "plans/a/one.md")).toBe("# One, again\n");
+    expect(readdirSync(join(ws, "plans/a"))).toEqual(["one.md"]);
+
+    symlinkSync(out, join(ws, "linked"));
+    symlinkSync(join(out, "x.md"), join(ws, "plans/x.md"));
+    for (const bad of ["../out.md", "/tmp/x.md", "plans/one.txt", ".kmalu/p.md", "linked/p.md", "plans/x.md", ""]) {
+      expect(() => writeWorkspaceMarkdown(ws, bad, "x")).toThrow(WorkspaceFileError);
+    }
+    expect(readdirSync(out)).toEqual([]);
+    expect(() => writeWorkspaceMarkdown(ws, "plans/big.md", "x".repeat(MAX_FILE_BYTES + 1))).toThrow("too large");
   });
 });

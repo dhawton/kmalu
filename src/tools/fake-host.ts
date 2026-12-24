@@ -48,6 +48,18 @@ export class FakeHost implements Host {
     this.rec("restartDaemon", {});
     return "restarting";
   }
+  async planStart(i: { topic: string; file?: string }) {
+    this.rec("planStart", i);
+    return `planning ${i.topic}`;
+  }
+  async planSave(i: { text: string }) {
+    this.rec("planSave", i);
+    return "saved";
+  }
+  async planDone(i: { force?: boolean }) {
+    this.rec("planDone", i);
+    return "planning off";
+  }
   async reviewRun(i: ReviewRunInput) {
     this.rec("reviewRun", i);
     return `review started for ${i.caller}`;

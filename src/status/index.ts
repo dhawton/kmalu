@@ -133,7 +133,7 @@ function formatStatus(status: Awaited<ReturnType<typeof collectStatus>>): string
   ];
   for (const agent of status.agents) {
     const model = agent.model
-      ? [agent.model.name, agent.model.key, agent.model.effort].filter(Boolean).join(" / ")
+      ? [agent.model.name, agent.model.key, agent.model.effort, agent.model.mode].filter(Boolean).join(" / ")
       : "—";
     lines.push(`  ${agent.id} (${agent.role}) | project ${agent.project ?? "—"} | model ${model} | ${agent.state}${agent.detail ? ` (${agent.detail})` : ""}`);
     lines.push(`    Task ${agent.task ?? "—"} | last activity ${agent.lastActivity ?? "unknown"}`);

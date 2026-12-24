@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 export const MAX_FILE_BYTES = 64 * 1024;
@@ -139,5 +139,62 @@ export function attachWorkspaceFiles(root: string, paths: string[]): string {
       blocks.push(heading + text);
     }
     return blocks.join("");
+  });
+}
+
+/** A relative workspace path that `writeWorkspaceMarkdown` accepts (checked again when it writes). */
+export function checkPlanPath(relative: string): string {
+  const parts = pathParts(relative);
+  if (!parts.length || !/\.md$/i.test(parts.at(-1)!)) throw new WorkspaceFileError("A plan file is a .md file inside the workspace.");
+  return parts.join("/");
+}
+
+/**
+ * Write a Markdown file of the workspace (the plan file of planning mode). Missing folders are made. The path may not
+ * pass a symbolic link or a blocked name, and an existing file must be a regular file with one link. The text goes to
+ * a temporary file first, then replaces the file in one step. Returns the size in bytes.
+ */
+export function writeWorkspaceMarkdown(root: string, relative: string, text: string): number {
+  return workspaceAccess(() => {
+    const parts = checkPlanPath(relative).split("/");
+    const data = Buffer.from(text, "utf8");
+    if (data.length > MAX_FILE_BYTES) throw new WorkspaceFileError(`Text is too large (limit ${MAX_FILE_BYTES} bytes, so workers can read it).`);
+    const base = realpathSync(root);
+    let dir = base;
+    for (const part of parts.slice(0, -1)) {
+      dir = join(dir, part);
+      try {
+        const info = lstatSync(dir);
+        if (info.isSymbolicLink() || !info.isDirectory()) throw new WorkspaceFileError("Path is not a folder.");
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        mkdirSync(dir, { mode: 0o755 });
+      }
+    }
+    const path = join(dir, parts.at(-1)!);
+    try {
+      const info = lstatSync(path);
+      if (!info.isFile() || info.nlink !== 1) throw new WorkspaceFileError("Expected a regular file with one link.");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    const tmp = join(dir, `.${parts.at(-1)}.${process.pid}.${Date.now()}.tmp`);
+    const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
+    try {
+      let at = 0;
+      while (at < data.length) at += writeSync(fd, data, at, data.length - at);
+    } catch (e) {
+      closeSync(fd);
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+    closeSync(fd);
+    try {
+      renameSync(tmp, path);
+    } catch (e) {
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+    return data.length;
   });
 }

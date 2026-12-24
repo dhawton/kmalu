@@ -159,3 +159,13 @@ describe("logo", () => {
     expect(logoText({ ...ok, rows: 20 })).toBeNull();
   });
 });
+
+import { modelName } from "./adapter";
+
+describe("header model name", () => {
+  test("planning mode shows next to the model", () => {
+    expect(modelName({ key: "opus", name: "Opus" })).toBe("Opus");
+    expect(modelName({ key: "opus", name: "Opus", effort: "high", mode: "planning" })).toBe("Opus (high) · planning");
+    expect(modelName(null)).toBeNull();
+  });
+});
