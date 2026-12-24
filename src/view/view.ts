@@ -93,8 +93,15 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       reconnecting,
     });
   };
+  /** The last notice shown, so the same notice from two sources (agent event and daemon) shows once. */
+  let lastNotice = { text: "", at: 0 };
   const apply = (evs: ViewEvent[]) => {
     for (const ev of evs) {
+      if (ev.kind === "notice") {
+        const text = ev.text.replace(/^(kmalu:\s*)+/, "");
+        if (text === lastNotice.text && Date.now() - lastNotice.at < 5000) continue;
+        lastNotice = { text, at: Date.now() };
+      }
       // A user turn starts with every waiting input; an idle agent has nothing waiting.
       if (ev.kind === "user_input" || (ev.kind === "state" && ev.state === "idle")) queued.clear();
       const r = reduce(state, ev);

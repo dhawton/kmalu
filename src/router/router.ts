@@ -208,7 +208,8 @@ export class Router {
   }
 
   /**
-   * Report one tool result of the agent's current model. After `badToolCalls` errors in a row the model is
+   * Report one tool result of the agent's current model: `isError` true for a malformed call (see `isBadCall`), false
+   * for a good result. After `badToolCalls` errors in a row the model is
    * marked failed (the agent switches at its next turn edge). Returns true when that just happened, so the
    * daemon can interrupt the turn. A good result, or a model switch, resets the count.
    */
