@@ -10,6 +10,8 @@ export type ViewEvent =
   | { kind: "notice"; text: string }
   | { kind: "error"; text: string }
   | { kind: "user_input"; text: string }
+  /** The user answered a question. Answers in a row print under one "You answered questions" line. */
+  | { kind: "answered"; question: string; answer: string }
   | { kind: "turn_end" }
   | { kind: "model"; model: string | null }
   | { kind: "state"; state: AgentState }
@@ -42,6 +44,8 @@ export interface ViewState {
   questions: Question[];
   /** Streamed text that has no newline yet. */
   partial: string;
+  /** The last line printed was an answer, so the next answer joins its group. */
+  answering?: boolean;
 }
 
 export function initialState(agent: string): ViewState {
@@ -66,7 +70,7 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
     case "text": {
       const all = (s.partial + ev.text).split("\n");
       const partial = all.pop() ?? "";
-      return { state: { ...s, partial }, lines: all.map((text) => ({ text, style: "text" as const })) };
+      return { state: { ...s, partial, answering: s.answering && all.length === 0 }, lines: all.map((text) => ({ text, style: "text" as const })) };
     }
     case "question":
       if (s.questions.some((q) => q.id === ev.id)) return { state: s, lines: [] };
@@ -76,7 +80,7 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
     default: {
       // Any other line first flushes a half-written text line, so order stays right.
       const lines: Line[] = s.partial ? [{ text: s.partial, style: "text" }] : [];
-      const state = { ...s, partial: "" };
+      const state: ViewState = { ...s, partial: "" };
       switch (ev.kind) {
         case "tool_call":
           lines.push({ text: `> ${ev.name} ${oneLine(ev.input)}`, style: "tool" });
@@ -93,6 +97,10 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
         case "user_input":
           lines.push({ text: `you: ${ev.text}`, style: "user" });
           break;
+        case "answered":
+          if (!s.answering || s.partial) lines.push({ text: "You answered questions", style: "user" });
+          lines.push({ text: `    ${oneLine(ev.question, 200)} -> ${oneLine(ev.answer, 200)}`, style: "user" });
+          break;
         case "info":
           lines.push({ text: ev.text, style: "dim" });
           break;
@@ -102,6 +110,8 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
         case "turn_end":
           break;
       }
+      // A line-less event (turn end, a tool that worked) keeps the answer group open.
+      state.answering = ev.kind === "answered" || (!!s.answering && lines.length === 0);
       return { state, lines };
     }
   }
