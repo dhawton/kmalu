@@ -185,6 +185,23 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text()).toContain("The agent keeps running");
   });
 
+  test("input typed during a turn shows as queued; Ctrl-C sends it now", async () => {
+    const d = fakeDaemon();
+    const { v, s } = await open(d, "w1");
+    await until(() => s.text().includes("w1 | worker"));
+    v.key("first\r");
+    v.key("second\r");
+    await until(() => s.text().includes("queued you> second"));
+    expect(s.text()).toContain("queued you> first");
+    expect(s.text().split("Ctrl-C stops the turn and sends it now").length).toBe(2);
+    v.key("\x03");
+    await until(() => s.text().includes("your queued input runs next"));
+    d.push({ type: "event", agent: "w1", event: { type: "turn_start", source: "user", input: "first\n\nsecond" } });
+    await until(() => s.text().includes("you: first second"));
+    v.key("\x03");
+    await until(() => s.text().includes("Ctrl-D leaves the view"));
+  });
+
   test("orchestrator: ask_user options 1/2/3 and free text go back as user_reply", async () => {
     const q: OpenQuestion = { id: "m1", from: "orch", at: "t", text: "Which way?", options: ["left", "right"] };
     const d = fakeDaemon({ questions: [q] });

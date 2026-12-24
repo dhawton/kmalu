@@ -15,6 +15,8 @@ export type ViewEvent =
   | { kind: "state"; state: AgentState }
   /** A dim line, e.g. input that came from the bus and not from the user. */
   | { kind: "info"; text: string }
+  /** Input the user typed while the agent works. It runs at the next turn edge (or now, after Ctrl-C). */
+  | { kind: "queued"; text: string }
   /** A question for the user: an `ask_user` or an outward-action approval. */
   | { kind: "question"; id: string; text: string; options: string[]; approval: boolean }
   | { kind: "question_closed"; id: string };
@@ -49,7 +51,7 @@ export function initialState(agent: string): ViewState {
 /** One printable line of scrollback, already plain text (no escape codes). `style` lets the screen colour it. */
 export interface Line {
   text: string;
-  style: "text" | "tool" | "notice" | "error" | "user" | "dim";
+  style: "text" | "tool" | "notice" | "error" | "user" | "dim" | "queued";
 }
 
 /** Apply an event. Returns the new state and the complete lines to print. */
@@ -93,6 +95,9 @@ export function reduce(s: ViewState, ev: ViewEvent): { state: ViewState; lines: 
           break;
         case "info":
           lines.push({ text: ev.text, style: "dim" });
+          break;
+        case "queued":
+          lines.push({ text: `queued you> ${ev.text}`, style: "queued" });
           break;
         case "turn_end":
           break;
