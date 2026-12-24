@@ -128,6 +128,13 @@ test("workers keep CLI tools and reviewers have read-only tools", async () => {
   }
 });
 
+test.skipIf(process.platform !== "darwin")("OpenCode reviewers get the shell inside the read-only sandbox", async () => {
+  const b = new OpencodeBackend(go);
+  try {
+    await b.start({ ...opts, role: "reviewer", env: { ...opts.env, TEST_ROLE: "reviewer" } });
+  } finally { await b.stop(); }
+});
+
 test("workers may write the git common dir and reach the git host, in every sandbox", async () => {
   const gitDir = mkdtempSync(join(tmpdir(), "gitdir-"));
   const env = { ...opts.env, TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify([gitDir]) };

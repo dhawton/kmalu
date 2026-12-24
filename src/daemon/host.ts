@@ -438,7 +438,7 @@ export class DaemonHost implements Host {
             ...(sha
               ? [`Review commit ${sha}. The worker may keep committing while you read: judge only this commit, and read files with git -C ${task.worktree} show ${sha}:<path>.`]
               : []),
-            `With a shell, the committed change is: git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} ${sha || "HEAD"})..${sha || "HEAD"}`,
+            `The committed change (also below): git -C ${task.worktree} diff $(git -C ${task.worktree} merge-base ${task.base} ${sha || "HEAD"})..${sha || "HEAD"}`,
             `and the uncommitted change (may move while you read): git -C ${task.worktree} diff ${sha || "HEAD"}`,
             "",
             "## Task brief",

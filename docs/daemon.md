@@ -63,7 +63,7 @@ the `review` chain as reviewer agents in the reviewer tab and sends one summary 
 is down is left out, and the summary says so. A task review names the commit at its start: reviewers judge that
 commit, and the summary says so if the branch moved on during the review. The daemon runs git (or `gh` for a PR
 review, with `repo` when the PR is not in the workspace folder's repo) and writes the file list and diff into the
-request, because a reviewer may have only file-reading tools. A diff over 60 KB is cut. The request also lists the orchestrator's
+request, because a reviewer's shell has no network (no `gh`). A diff over 60 KB is cut. The request also lists the orchestrator's
 `order` and `answer` messages to the worker since the task started, newest last. They change the brief, so reviewers
 judge against the newest requirement, not against the first brief.
 
@@ -85,9 +85,10 @@ Files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 1
 
 ## Worker sandboxes
 
-`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only: Claude and
-OpenCode reviewers get only read, glob and grep; Codex reviewers keep the shell inside Codex's read-only sandbox, with
-no approvals. The orchestrator
+`[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only. Every reviewer
+gets read, glob, grep and a shell for git and reading, inside a sandbox that cannot write its folder: Claude's Bash
+sandbox (no writes, no network), OpenCode under `sandbox-exec` (read-only folder; macOS only, elsewhere OpenCode reviewers have no shell), Codex's read-only sandbox (no
+approvals). The reviewer prompt lists these tools and limits, so a reviewer does not try what it cannot do. The orchestrator
 is read-only too, unless `[orchestrator] access = "full"` (see below).
 
 | Backend | fenced | off |
