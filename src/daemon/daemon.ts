@@ -427,31 +427,58 @@ export class Daemon {
     r.input(text, "user", id);
   }
 
-  // Permission prompts from a CLI (a tool that needs approval). They show as yes/no questions and never reach the bus:
-  // the answer goes back to the waiting tool call, not to the orchestrator as a message.
-  private permissions = new Map<string, { agent: string; at: string; text: string; resolve: (r: { allow: boolean; message?: string }) => void }>();
+  // Permission prompts from a CLI (a tool that needs approval). They show as questions and never reach the bus: the
+  // answer goes back to the waiting tool call, not to the orchestrator as a message.
+  private permissions = new Map<string, { agent: string; at: string; text: string; options: string[]; answer: (text: string) => void; cancel: () => void }>();
 
   private askPermission(agent: string, tool: string, input: unknown, reason?: string) {
-    return new Promise<{ allow: boolean; message?: string }>((resolve) => {
+    return new Promise<PermissionAnswer>((resolve) => {
+      const at = new Date().toISOString();
+      const asked = askUserQuestion(tool, input);
+      if (asked) {
+        // Claude's own question tool: each question shows with its options; the picks go back in the tool input.
+        const answers: Record<string, string> = {};
+        const ids: string[] = [];
+        const cancel = () => {
+          for (const id of ids) this.permissions.delete(id);
+          resolve({ allow: false, message: "The turn ended before the user answered." });
+        };
+        for (const q of asked.questions) {
+          const id = `perm-${crypto.randomUUID()}`;
+          ids.push(id);
+          this.permissions.set(id, { agent, at, text: q.text, options: q.shown, cancel, answer: (text) => {
+            answers[q.question] = q.pick(text);
+            if (Object.keys(answers).length < asked.questions.length) return;
+            resolve({ allow: true, input: { ...(input as object), answers } });
+          } });
+        }
+        this.pushQuestions();
+        return;
+      }
       const id = `perm-${crypto.randomUUID()}`;
       let shown = JSON.stringify(input, null, 2) ?? "";
       if (shown.length > 4000) shown = `${shown.slice(0, 4000)}…`;
       const text = `Allow ${agent} to run "${tool}"?${reason ? `\n${reason}` : ""}\nInput: ${shown}`;
-      this.permissions.set(id, { agent, at: new Date().toISOString(), text, resolve });
+      this.permissions.set(id, { agent, at, text, options: ["yes", "no"],
+        cancel: () => resolve({ allow: false, message: "The turn ended before the user answered." }),
+        answer: (text) => {
+          const allow = /^(1|yes|y)$/.test(text.trim().toLowerCase());
+          resolve(allow ? { allow } : { allow, message: "The user said no." });
+        } });
       this.notice(`kmalu: ${agent} waits for your approval to run ${tool}`);
       this.pushQuestions();
     });
   }
 
   private dropPermissions(agent: string) {
-    let changed = false;
+    const cancels = new Set<() => void>();
     for (const [id, p] of this.permissions) {
       if (p.agent !== agent) continue;
       this.permissions.delete(id);
-      p.resolve({ allow: false, message: "The turn ended before the user answered." });
-      changed = true;
+      cancels.add(p.cancel);
     }
-    if (changed) this.pushQuestions();
+    for (const cancel of cancels) cancel();
+    if (cancels.size) this.pushQuestions();
   }
 
   /** The user answered an open question. */
@@ -460,8 +487,7 @@ export class Daemon {
     const perm = this.permissions.get(re);
     if (perm) {
       this.permissions.delete(re);
-      const allow = /^(1|yes|y)$/.test(answer);
-      perm.resolve(allow ? { allow } : { allow, message: "The user said no." });
+      perm.answer(text);
       this.pushQuestions();
       return;
     }
@@ -650,7 +676,7 @@ export class Daemon {
   questions(): OpenQuestion[] {
     return [
       ...this.bus.openQuestions().map((q) => ({ id: q.id, from: q.from, at: q.at, text: q.text, options: q.options })),
-      ...[...this.permissions].map(([id, p]) => ({ id, from: p.agent, at: p.at, text: p.text, options: ["yes", "no"] })),
+      ...[...this.permissions].map(([id, p]) => ({ id, from: p.agent, at: p.at, text: p.text, options: p.options })),
     ];
   }
 
@@ -880,4 +906,37 @@ export function lgtmPrs(text: string): string[] {
     for (const m of list[1]!.matchAll(/(?:([\w.-]+\/[\w.-]+)#|#)?(\d+)\b/g)) out.push(m[1] ? `${m[1]}#${m[2]}` : m[2]!);
   }
   return out;
+}
+
+type PermissionAnswer = { allow: boolean; message?: string; input?: unknown };
+
+/**
+ * Claude's AskUserQuestion input as kmalu questions. Each option shows as "label: description"; `pick` turns the
+ * user's answer (an option as shown, its number, or free text; several, comma-separated, for multiSelect) into labels.
+ */
+export function askUserQuestion(tool: string, input: unknown) {
+  if (tool !== "AskUserQuestion") return null;
+  const raw = (input as { questions?: unknown })?.questions;
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const questions = raw.map((q: any) => {
+    const question = String(q?.question ?? "");
+    const labels: string[] = (Array.isArray(q?.options) ? q.options : []).map((o: any) => String(o?.label ?? o ?? ""));
+    const shown = (Array.isArray(q?.options) ? q.options : []).map((o: any, i: number) =>
+      o?.description ? `${labels[i]}: ${o.description}` : labels[i]!);
+    const one = (t: string) => {
+      const s = t.trim();
+      const i = shown.indexOf(s);
+      if (i >= 0) return labels[i]!;
+      if (/^\d+$/.test(s) && labels[Number(s) - 1]) return labels[Number(s) - 1]!;
+      return s;
+    };
+    const multi = !!q?.multiSelect;
+    return {
+      question,
+      text: `${q?.header ? `${q.header}: ` : ""}${question}${multi ? "\n(Several: type them, comma-separated.)" : ""}`,
+      shown,
+      pick: (t: string) => (multi && !shown.includes(t.trim()) ? t.split(",").map(one).filter(Boolean).join(", ") : one(t)),
+    };
+  });
+  return { questions };
 }

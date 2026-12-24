@@ -106,9 +106,10 @@ export class ClaudeBackend extends CliBackend {
     this.wire.write({ type: "control_request", request_id: this.cancelId, request: { subtype: "interrupt" } });
   }
 
-  answerPermission(id: string, allow: boolean, message = "The user said no.") {
+  /** `input` replaces the tool input (AskUserQuestion takes the user's answers this way). */
+  answerPermission(id: string, allow: boolean, message = "The user said no.", input?: unknown) {
     if (!this.asks.has(id)) return;
-    const input = this.asks.get(id);
+    input ??= this.asks.get(id);
     this.asks.delete(id);
     const response = allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message };
     this.wire.write({ type: "control_response", response: { subtype: "success", request_id: id, response } });

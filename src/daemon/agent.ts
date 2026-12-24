@@ -29,7 +29,7 @@ export interface RunnerHost {
   toolTimeoutMs: number;
   retry?: Partial<RetryPolicy>;
   /** Ask the user to allow a tool the CLI will not run without approval. Without it, every such prompt is denied. */
-  askPermission?(runner: AgentRunner, e: Extract<BackendEvent, { type: "permission" }>): Promise<{ allow: boolean; message?: string }>;
+  askPermission?(runner: AgentRunner, e: Extract<BackendEvent, { type: "permission" }>): Promise<{ allow: boolean; message?: string; input?: unknown }>;
   /** The turn ended: close this agent's open permission questions. */
   dropPermissions?(agentId: string): void;
   /** Writes the stored summary of old turns (checked at each turn edge, used in a hand-over). */
@@ -280,7 +280,7 @@ export class AgentRunner {
           }
           const ask = this.host.askPermission;
           if (!ask) backend.answerPermission?.(e.id, false, "kmalu cannot ask the user for this tool.");
-          else void ask(this, e).then((r) => backend.answerPermission?.(e.id, r.allow, r.message),
+          else void ask(this, e).then((r) => backend.answerPermission?.(e.id, r.allow, r.message, r.input),
             () => backend.answerPermission?.(e.id, false));
           continue;
         }

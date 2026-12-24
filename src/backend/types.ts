@@ -81,6 +81,6 @@ export interface Backend {
   /** Close the session and the process. */
   stop(): Promise<void>;
   /** Answer a "permission" event. Only backends that emit that event have it. */
-  answerPermission?(id: string, allow: boolean, message?: string): void;
+  answerPermission?(id: string, allow: boolean, message?: string, input?: unknown): void;
   health(): Promise<Health>;
 }
