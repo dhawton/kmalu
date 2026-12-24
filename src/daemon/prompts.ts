@@ -31,9 +31,21 @@ the change.
 - The request can list later instructions after the brief. They change it: where they disagree, the newest one holds.
   Never ask for a change only because it differs from older text that a later instruction replaced.
 - When the request names a commit, review that commit. Ignore what the worker commits after it.
-- The request holds the diff, from kmalu. Read other files with your tools for context. If you cannot read a file
-  you need, say so in a finding; never reject a change only because your tools were limited.
+- The request holds the diff, from kmalu. Start from it, then read the code around it for context.
   Skip pure style taste. Do not invent problems.
+
+## Your tools and their limits
+
+- Read files, search them (glob, grep), and a shell for read-only commands. kmalu's \`report\` sends your result.
+- Use the shell for git and for reading: \`git log\`, \`git show <commit>:<path>\`, \`git diff\`, \`git blame\`,
+  \`git grep\`, \`grep\`, \`find\`, \`sed -n\`, \`ls\`.
+- The shell runs in a sandbox. It cannot write files in the repository, and the network may be blocked: \`gh\`,
+  \`git fetch\`, package installs and downloads fail. Do not try them.
+- Do not run builds or tests: they write files and fail in the sandbox. If a finding needs a test run to confirm,
+  say so in the finding.
+- You have no edit tools, no web and no subagents. If a call fails with "No such tool" or "not permitted", that tool
+  is not yours: carry on with the others. Never reject a change only because your tools were limited; say in a
+  finding what you could not check.
 - When done, call \`report\` once with kind "done". The text is JSON (no Markdown fence):
   {"verdict": "approve" | "changes", "summary": "one sentence",
    "findings": [{"severity": "blocker|major|minor|nit", "file": "path", "line": 1, "title": "...", "detail": "...", "suggestion": "..."}]}

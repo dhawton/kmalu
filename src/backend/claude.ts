@@ -39,7 +39,9 @@ export class ClaudeBackend extends CliBackend {
     const worker = opts.role === "worker";
     // The orchestrator with full access runs like an ordinary CLI session: every native tool, nothing restricted.
     const full = opts.role === "orchestrator" && !!this.access.fullAccess;
-    const tools = opts.role === "reviewer" ? ["Read", "Glob", "Grep"] : [];
+    const reviewer = opts.role === "reviewer";
+    // Reviewers read files and run git and grep through Bash, inside a sandbox with no writes and no network.
+    const tools = reviewer ? ["Read", "Glob", "Grep", "Bash"] : [];
     const mcp = opts.mcpServers.map(s => "mcp__" + s.name);
     const allowed = [...tools, ...mcp];
     // Workers. "fenced": the OS sandbox lets Bash write only the worktree (cwd) and `access.writable` (git common
@@ -57,6 +59,11 @@ export class ClaudeBackend extends CliBackend {
         // Worktree, Claude temp, and explicitly granted socket directories only.
         allowUnixSockets: [...real(opts.cwd), ...claudeTemp(), ...(this.access.sockets ?? [])],
       },
+    } };
+    const reviewerSettings = { sandbox: {
+      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+      filesystem: { allowWrite: [], denyWrite: real(opts.cwd) },
+      network: { allowedDomains: [], allowUnixSockets: claudeTemp() },
     } };
     const workerFlags = fenced
       ? ["--settings", JSON.stringify(settings), "--permission-mode", "acceptEdits",
@@ -76,7 +83,8 @@ export class ClaudeBackend extends CliBackend {
       // bypassPermissions does not skip) come to kmalu as can_use_tool requests, and the user answers them.
       ...(opts.role === "orchestrator" ? ["--permission-prompt-tool", "stdio"] : []),
       ...(worker ? workerFlags : full ? ["--permission-mode", "bypassPermissions"]
-        : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk"]),
+        : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk",
+          ...(reviewer ? ["--settings", JSON.stringify(reviewerSettings)] : [])]),
       ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
     ], opts.cwd, childEnv(this.spec, opts.env));
     this.wire.onFrame = frame => {

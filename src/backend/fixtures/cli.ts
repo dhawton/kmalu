@@ -73,7 +73,14 @@ for await (const line of console) {
       }
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert(args.includes("--restricted"));
-      assert.equal(flag("--tools"), "Read,Glob,Grep");
+      assert.equal(flag("--tools"), "Read,Glob,Grep,Bash");
+      assert.equal(flag("--permission-mode"), "dontAsk");
+      // Bash runs only inside the sandbox: no writes to the folder, no network.
+      const sandbox = JSON.parse(flag("--settings")).sandbox;
+      assert.equal(sandbox.allowUnsandboxedCommands, false);
+      assert.deepEqual(sandbox.filesystem.allowWrite, []);
+      assert(sandbox.filesystem.denyWrite.length > 0);
+      assert.deepEqual(sandbox.network.allowedDomains, []);
     } else if (process.env.TEST_ORCH_FULL) {
       // Full access: a normal CLI session. No tool allowlist, not restricted, nothing to ask; kmalu's MCP tools stay.
       assert(!args.includes("--tools") && !args.includes("--restricted") && !args.includes("--settings"));
@@ -242,6 +249,15 @@ for await (const line of console) {
           assert.equal(cfg.agent.build.permission, undefined);
           assert.equal(write(), true);
         }
+        reply({});
+        break;
+      }
+      if (process.env.TEST_ROLE === "reviewer") {
+        // Read tools and the shell, in the sandbox: the folder is not writable.
+        assert.deepEqual(cfg.agent.build.tools, { "*": false, read: true, glob: true, grep: true, list: true, bash: true, "test_*": true });
+        let wrote = false;
+        try { writeFileSync("probe", "x"); wrote = true; } catch {}
+        assert.equal(wrote, false);
         reply({});
         break;
       }
