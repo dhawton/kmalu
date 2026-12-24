@@ -164,6 +164,29 @@ describe("daemon", () => {
     expect(results[5]).toContain("not readable");
   });
 
+  test("a waiting user input can be replaced by its id; once it ran, the text is new input", async () => {
+    const config = workspace();
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    const orch: Brain = async (t) => {
+      if (t.n === 1) await hold;
+    };
+    const fakes = new FakeAgents({ [ORCH]: orch, "*worker": async () => {} });
+    const { d } = await start(config, fakes);
+    d.userInput(ORCH, "first", "a");
+    await until(() => fakes.inputs(ORCH).length === 1, "first turn");
+    expect(d.runners.get(ORCH)!.replace("a", "too late")).toBe(false);
+    d.userInput(ORCH, "second", "b");
+    d.userInput(ORCH, "second, edited", "b", true);
+    d.userInput(ORCH, "first again", "a", true);
+    release();
+    await until(() => fakes.inputs(ORCH).length === 2, "second turn");
+    const next = fakes.inputs(ORCH)[1]!;
+    expect(next).toContain("second, edited");
+    expect(next).not.toContain("second\n");
+    expect(next).toContain("first again");
+  });
+
   test("orchestrator starts a worker, the worker asks, the orchestrator answers, the worker reports done", async () => {
     const config = workspace();
     const orch: Brain = async (t) => {

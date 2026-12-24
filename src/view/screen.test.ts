@@ -1,8 +1,9 @@
 import { describe, expect, jest, test } from "bun:test";
 import { animateIdle, interactiveView } from "./command";
 import { LineEditor } from "./input";
+
 import { markdown } from "./markdown";
-import { diff, Screen } from "./screen";
+import { diff, inputRows, Screen } from "./screen";
 
 describe("markdown", () => {
   test("headings, emphasis, code and links", () => {
@@ -57,7 +58,7 @@ test("multiline editing, recall, drafts, split sequences and control keys", () =
   const e = new LineEditor();
   e.feed("one\x1b");
   e.feed("\rtwo\x1b[13;2uthree!\x7f");
-  expect(e.feed("\r")).toEqual([{ kind: "submit", text: "one\ntwo\nthree" }]);
+  expect(e.feed("\r")).toEqual([{ kind: "submit", text: "one\ntwo\nthree", id: expect.any(String) }]);
   e.feed("second\r\x1b[A\x1b[A");
   expect(e.text).toBe("one\ntwo\nthree");
   e.feed("\x1b[B");
@@ -65,6 +66,8 @@ test("multiline editing, recall, drafts, split sequences and control keys", () =
   e.feed("\x1b[B");
   expect(e.text).toBe("");
   e.feed("draft\x1b[A");
+  expect(e.text).toBe("second");
+  e.feed("\x1b[B");
   expect(e.text).toBe("draft");
   expect(e.feed("\x1b[5")).toEqual([]);
   expect(e.feed("~\x1b[6~\x1b[F\x1b[<64;2;3M\x1b[?2026;2$y\x04")).toEqual([
@@ -368,4 +371,24 @@ test("queued input is gray, not faint like tool lines", () => {
   const rows = screen.frame();
   expect(rows).toContain("\x1b[90mqueued you> hi\x1b[0m");
   expect(rows).toContain("\x1b[2m> tool\x1b[0m");
+});
+
+test("the input box wraps by columns and puts the cursor where the editor has it", () => {
+  expect(inputRows("you> abcdef", 6, 11)).toEqual({ rows: ["you> a", "bcdef"], row: 1, column: 5 });
+  expect(inputRows("you> abcdef", 6, 6)).toEqual({ rows: ["you> a", "bcdef"], row: 1, column: 0 });
+  expect(inputRows("you> a\nb", 20, 6)).toEqual({ rows: ["you> a", "b"], row: 0, column: 6 });
+  expect(inputRows("you> 界界", 6, 5)).toEqual({ rows: ["you> ", "界界"], row: 1, column: 0 });
+  expect(inputRows("you> 界界", 6, 6)).toEqual({ rows: ["you> ", "界界"], row: 1, column: 2 });
+  jest.useFakeTimers();
+  const writes: string[] = [];
+  const screen = new Screen({ columns: 20, rows: 10, color: false, write: s => writes.push(s) });
+  try {
+    screen.update({ ...panel, input: "one\ntwo", cursor: 1 });
+    jest.advanceTimersByTime(33);
+    // The cursor sits on the first input row (one row above the last), after "you> o".
+    expect(writes.join("")).toEndWith("\x1b[9;7H\x1b[?25h");
+  } finally {
+    screen.close();
+    jest.useRealTimers();
+  }
 });

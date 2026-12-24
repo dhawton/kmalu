@@ -44,6 +44,11 @@ the running turn. A worker switch is also told to the orchestrator.
 Text typed in `kmalu view` while the agent works waits for the turn edge. The view shows it as a gray
 `queued you> ...` line. Ctrl-C stops the running turn, and the waiting text then runs at once.
 
+The view's input line edits like a shell: Left, Right, Home, End, Delete, Ctrl-A/E/K/U/W, and Alt or Ctrl with Left
+or Right to move by word. Up and Down move between the lines of the input, then through what you sent. Enter on a
+recalled input that still waits changes it in the queue (`input` with its `id` and `replace`). If it already ran,
+Enter sends the text as a new input.
+
 ## Tools
 
 Each backend starts `kmalu tools` as its MCP server, with `KMALU_SOCKET` and a per-agent `KMALU_TOKEN`. The relay

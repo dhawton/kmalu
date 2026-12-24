@@ -60,8 +60,9 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   /** When the last transcript data arrived. After a reconnect only newer entries are shown. */
   let lastReceived = "";
   let cutoff: string | null = null;
-  /** Inputs sent while the agent worked that have not started a turn yet. */
-  let queued = 0;
+  /** Ids of inputs sent while the agent worked that have not started a turn yet. */
+  const queued = new Set<string>();
+  editor.isQueued = (id) => queued.has(id);
 
   const send = (m: ClientMessage) => sock?.write(encode(m));
   const finish = (code: number, line?: string) => {
@@ -86,6 +87,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         ? { ...state.header, role: "orchestrator" } : state.header,
       question: q ? { q, more: state.questions.length - 1 } : null,
       input: editor.text,
+      cursor: editor.cursor,
       partial: state.partial,
       updateAvailable,
       reconnecting,
@@ -94,7 +96,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   const apply = (evs: ViewEvent[]) => {
     for (const ev of evs) {
       // A user turn starts with every waiting input; an idle agent has nothing waiting.
-      if (ev.kind === "user_input" || (ev.kind === "state" && ev.state === "idle")) queued = 0;
+      if (ev.kind === "user_input" || (ev.kind === "state" && ev.state === "idle")) queued.clear();
       const r = reduce(state, ev);
       state = r.state;
       screen.print(r.lines);
@@ -246,7 +248,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
     });
   }
 
-  const submit = (text: string) => {
+  const submit = (text: string, id?: string, replace = false) => {
     if (reconnecting) {
       apply([{ kind: "notice", text: "reconnecting: your input was not sent" }]);
       return;
@@ -261,9 +263,14 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       apply([{ kind: "user_input", text: `(answer) ${text}` }, { kind: "question_closed", id: q.id }]);
       return;
     }
-    send({ type: "input", agent: agentId, text });
+    send({ type: "input", agent: agentId, text, ...(id ? { id } : {}), ...(replace ? { replace } : {}) });
+    if (replace) {
+      apply([{ kind: "queued", text: `${oneLine(text, 300)} (edited)` }]);
+      return;
+    }
     if (state.header.state !== "working") return;
-    const first = queued++ === 0;
+    const first = queued.size === 0;
+    if (id) queued.add(id);
     apply([
       { kind: "queued", text: oneLine(text, 300) },
       ...(first ? [{ kind: "info" as const, text: "(runs when this turn ends; Ctrl-C stops the turn and sends it now)" }] : []),
@@ -285,7 +292,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
           continue;
         }
         if (a.kind !== "interrupt") screen.scroll(0);
-        if (a.kind === "submit") submit(a.text);
+        if (a.kind === "submit") submit(a.text, a.id, a.replace);
         else if (a.kind === "pick") {
           const q = state.questions[0];
           if (q) submit(q.options[a.index] ?? "");
@@ -297,7 +304,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
           send({ type: "interrupt", agent: agentId });
           apply([{
             kind: "info",
-            text: queued
+            text: queued.size
               ? "(interrupt sent; your queued input runs next)"
               : "(interrupt sent; Ctrl-D leaves the view, the agent keeps running)",
           }]);

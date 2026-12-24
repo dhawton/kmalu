@@ -18,10 +18,43 @@ interface Panel {
   header: Header;
   question: { q: Question; more: number } | null;
   input: string;
+  /** Cursor position in `input`. Default: the end. */
+  cursor?: number;
   partial: string;
   /** The daemon connection is lost and the view retries. Shown on the status line. */
   reconnecting?: boolean;
   updateAvailable?: boolean;
+}
+
+/**
+ * Hard-wrap the input box text at `width` columns, never inside a grapheme. Returns the rows and the row and
+ * column (0-based, in columns) of the UTF-16 index `at`.
+ */
+export function inputRows(text: string, width: number, at: number): { rows: string[]; row: number; column: number } {
+  const rows = [""];
+  let used = 0;
+  let row = 0;
+  let column = 0;
+  let index = 0;
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    if (index === at) [row, column] = [rows.length - 1, used];
+    index += segment.length;
+    if (segment === "\n") {
+      rows.push("");
+      used = 0;
+      continue;
+    }
+    const cells = Bun.stringWidth(segment);
+    if (used + cells > width && used > 0) {
+      rows.push("");
+      used = 0;
+      if (index - segment.length === at) [row, column] = [rows.length - 1, 0];
+    }
+    rows[rows.length - 1] += segment;
+    used += cells;
+  }
+  if (index <= at) [row, column] = [rows.length - 1, used];
+  return { rows, row, column };
 }
 
 export function diff(previous: string[], next: string[]): string {
@@ -48,6 +81,8 @@ export class Screen {
   private page = 1;
   private liveStart = 0;
   private total = 0;
+  /** Where the terminal cursor goes: rows up from the last row, and the column (1-based). */
+  private caret = { up: 0, column: 1 };
   private timer?: ReturnType<typeof setTimeout>;
   private idleTimer?: ReturnType<typeof setInterval>;
   private idleFrame?: number;
@@ -155,9 +190,13 @@ export class Screen {
     const title = headerLine(header, w, count, reconnecting, this.idleFrame, this.panel.updateAvailable);
     const prompt = question ? (question.q.approval ? "y/n> " : "answer> ") : "you> ";
     const inputWidth = Math.max(1, w - 1);
-    const bottom = Bun.wrapAnsi((prompt.length <= inputWidth ? prompt : ">") + clean(input), inputWidth,
-      { hard: true, trim: false, wordWrap: false })
-      .split("\n").slice(-Math.max(1, Math.floor(h / 3))).map(line => clip(line, inputWidth));
+    const lead = prompt.length <= inputWidth ? prompt : ">";
+    const typed = inputRows(lead + clean(input), inputWidth, lead.length + clean(input.slice(0, this.panel.cursor ?? input.length)).length);
+    // Show the last rows of a long input, or the rows around the cursor when it is further up.
+    const shown = Math.min(typed.rows.length, Math.max(1, Math.floor(h / 3)));
+    const first = Math.min(typed.rows.length - shown, Math.max(0, typed.row - shown + 1));
+    const bottom = typed.rows.slice(first, first + shown);
+    this.caret = { up: first + shown - 1 - typed.row, column: Math.min(w, typed.column + 1) };
     // Keep at least one scrollable row when the pane contains a question or transcript.
     const showHeader = h > bottom.length + (question || this.total ? 1 : 0);
     const room = h - bottom.length - Number(showHeader);
@@ -202,7 +241,7 @@ export class Screen {
     const reset = this.invalid || this.paintedWidth !== this.width || rows.length !== this.previous.length;
     const changes = reset ? `${ESC}2J${ESC}H` + diff([], rows) : diff(this.previous, rows);
     if (!changes) return;
-    const cursor = `${ESC}${rows.length};${Math.min(this.width, Bun.stringWidth(rows.at(-1)!) + 1)}H`;
+    const cursor = `${ESC}${Math.max(1, rows.length - this.caret.up)};${this.caret.column}H`;
     const frame = `${ESC}?25l${changes}${cursor}${ESC}?25h`;
     this.out.write(this.synced ? `${ESC}?2026h${frame}${ESC}?2026l` : frame);
     this.previous = rows;

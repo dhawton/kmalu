@@ -64,7 +64,7 @@ describe("input", () => {
     expect(e.feed("2")).toEqual([{ kind: "pick", index: 1 }]);
     e.feed("x");
     expect(e.feed("2")).toEqual([{ kind: "edit" }]);
-    expect(e.feed("\r")).toEqual([{ kind: "submit", text: "x2" }]);
+    expect(e.feed("\r")).toEqual([{ kind: "submit", text: "x2", id: expect.any(String) }]);
   });
   test("y/n in approval mode, Ctrl-C and Ctrl-D", () => {
     const e = new LineEditor();
@@ -73,10 +73,51 @@ describe("input", () => {
     expect(e.feed("\x03")).toEqual([{ kind: "interrupt" }]);
     expect(e.feed("\x04")).toEqual([{ kind: "quit" }]);
   });
-  test("arrow keys are ignored, backspace works", () => {
+  test("left, right, Home, End, Delete and word keys edit at the cursor", () => {
     const e = new LineEditor();
-    e.feed("ab\x1b[Dc\x7f");
-    expect(e.text).toBe("ab");
+    e.feed("ab\x1b[Dc");
+    expect([e.text, e.cursor]).toEqual(["acb", 2]);
+    e.feed("\x7f");
+    expect([e.text, e.cursor]).toEqual(["ab", 1]);
+    e.feed("\x1b[HX\x1b[FY");
+    expect(e.text).toBe("XabY");
+    e.feed("\x1b[H\x1b[3~");
+    expect([e.text, e.cursor]).toEqual(["abY", 0]);
+    e.feed("\x1bOF\x1b[D\x1b[D\x1b[C");
+    expect(e.cursor).toBe(2);
+    e.feed("\x01\x05\x15one two three\x1b[1;5D\x1b[1;5D");
+    expect(e.cursor).toBe(4);
+    e.feed("\x0b");
+    expect(e.text).toBe("one ");
+    e.feed("\x17");
+    expect([e.text, e.cursor]).toEqual(["", 0]);
+    e.feed("👍🏽x\x1b[D\x1b[D");
+    expect(e.cursor).toBe(0);
+  });
+  test("Up and Down move between lines first, then through the history, keeping the draft", () => {
+    const e = new LineEditor();
+    e.feed("old\r");
+    e.feed("ab\x1b\rcdef");
+    e.feed("\x1b[A");
+    expect([e.text, e.cursor]).toEqual(["ab\ncdef", 2]);
+    e.feed("\x1b[A");
+    expect([e.text, e.cursor]).toEqual(["old", 3]);
+    e.feed("\x1b[B");
+    expect([e.text, e.cursor]).toEqual(["ab\ncdef", 7]);
+  });
+  test("Enter on a recalled queued input replaces it; on a sent one it sends a new input", () => {
+    const e = new LineEditor();
+    const first = e.feed("first\r").at(-1) as { id: string };
+    const queued = new Set([first!.id]);
+    e.isQueued = (id) => queued.has(id);
+    expect(e.feed("\x1b[A!\r").at(-1)).toEqual({ kind: "submit", text: "first!", id: first!.id, replace: true });
+    e.feed("\x1b[A");
+    expect(e.text).toBe("first!");
+    queued.clear();
+    const again = e.feed(" again\r").at(-1) as { id: string; replace?: boolean };
+    expect(again).toMatchObject({ kind: "submit", text: "first! again" });
+    expect(again!.id).not.toBe(first!.id);
+    expect(again!.replace).toBeUndefined();
   });
 });
 
