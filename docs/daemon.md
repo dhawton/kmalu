@@ -87,7 +87,7 @@ Files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 1
 
 `[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only. Every reviewer
 gets read, glob, grep and a shell for git and reading, inside a sandbox that cannot write its folder: Claude's Bash
-sandbox (no writes, no network), OpenCode under `sandbox-exec` (read-only folder), Codex's read-only sandbox (no
+sandbox (no writes, no network), OpenCode under `sandbox-exec` (read-only folder; macOS only, elsewhere OpenCode reviewers have no shell), Codex's read-only sandbox (no
 approvals). The reviewer prompt lists these tools and limits, so a reviewer does not try what it cannot do. The orchestrator
 is read-only too, unless `[orchestrator] access = "full"` (see below).
 

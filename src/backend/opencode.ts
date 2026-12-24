@@ -69,12 +69,14 @@ export class OpencodeBackend extends CliBackend {
     // Full access: no tool allowlist (OpenCode's normal tools), no sandbox. kmalu's MCP tools stay attached.
     const full = opts.role === "orchestrator" && !!this.access.fullAccess;
     const tools: Record<string, boolean> = { "*": false };
-    // Reviewers get the shell for git and grep; the sandbox below allows no writes to their folder.
-    if (opts.role === "reviewer") Object.assign(tools, { read: true, glob: true, grep: true, list: true, bash: true });
+    // Reviewers get the shell for git and grep only where the sandbox below runs (macOS): it allows no writes to
+    // their folder. Elsewhere they keep the read tools.
+    const reviewer = opts.role === "reviewer";
+    const reviewerShell = reviewer && process.platform === "darwin";
+    if (reviewer) Object.assign(tools, { read: true, glob: true, grep: true, list: true, ...(reviewerShell ? { bash: true } : {}) });
     for (const { name } of mcpServers) tools[name + "_*"] = true;
     // A read-only worker keeps its other tools (shell too, inside the sandbox below) but loses the edit tools.
     const readOnly = opts.role === "worker" && !!this.access.readOnly;
-    const reviewer = opts.role === "reviewer";
     const slug = model.slice(provider.length + 1);
     const options = {
       reasoningEffort: effort,
@@ -87,7 +89,7 @@ export class OpencodeBackend extends CliBackend {
       provider: { [provider]: { models: { [slug]: { options } } } },
     });
     let cmd = ["opencode", "acp"];
-    if (reviewer || (opts.role === "worker" && (readOnly || !this.access.admin))) {
+    if (reviewerShell || (opts.role === "worker" && (readOnly || !this.access.admin))) {
       this.temp = mkdtempSync(join(tmpdir(), "kmalu-"));
       env.TMPDIR = env.TMP = env.TEMP = this.temp;
       cmd = sandboxCommand(opts.cwd, this.temp, env, cmd, reviewer ? [] : this.access.writable, readOnly || reviewer);

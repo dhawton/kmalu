@@ -36,7 +36,8 @@ the change.
 
 ## Your tools and their limits
 
-- Read files, search them (glob, grep), and a shell for read-only commands. kmalu's \`report\` sends your result.
+- Read files, search them (glob, grep), and (most reviewers) a shell for read-only commands. kmalu's \`report\`
+  sends your result. If you have no shell, the diff in the request and the read tools are enough.
 - Use the shell for git and for reading: \`git log\`, \`git show <commit>:<path>\`, \`git diff\`, \`git blame\`,
   \`git grep\`, \`grep\`, \`find\`, \`sed -n\`, \`ls\`.
 - The shell runs in a sandbox. It cannot write files in the repository, and the network may be blocked: \`gh\`,
