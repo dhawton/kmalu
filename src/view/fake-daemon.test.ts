@@ -226,13 +226,13 @@ describe("kmalu view against a fake daemon", () => {
     const d = fakeDaemon();
     const { s } = await open(d, "w1");
     await until(() => s.text().includes("w1 | worker"));
-    const text = "kmalu: w1 Sonnet kept sending bad tool calls, now Sol";
+    const text = "kmalu: w1 Sonnet rate-limited, now Sol";
     d.push({ type: "notice", text, at: "t" });
     d.push({ type: "event", agent: "w1", event: { type: "model", model: { key: "sol", name: "Sol" }, text } });
     d.push({ type: "notice", text: "kmalu: something else", at: "t" });
     await until(() => s.text().includes("something else"));
     expect(s.text()).not.toContain("kmalu: kmalu:");
-    expect(s.text().split("kept sending bad tool calls").length).toBe(2);
+    expect(s.text().split("rate-limited, now Sol").length).toBe(2);
   });
 
   test("orchestrator: ask_user options 1/2/3 and free text go back as user_reply", async () => {
