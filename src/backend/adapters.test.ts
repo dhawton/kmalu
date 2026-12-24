@@ -8,7 +8,7 @@ import { CodexBackend } from "./codex";
 import { OpencodeBackend } from "./opencode";
 import { FakeBackend } from "./fake";
 import type { WorkerAccess } from "./process";
-import type { Backend, ModelSpec, SessionOptions } from "./types";
+import type { Backend, BackendEvent, ModelSpec, SessionOptions } from "./types";
 
 const cwd = mkdtempSync(join(tmpdir(), "backend-"));
 afterAll(() => rmSync(cwd, { force: true, recursive: true }));
@@ -54,6 +54,24 @@ test("Claude warning, MCP, typed errors and rejected quota window", async () => 
       rate_limit: "rate_limit", server_error: "rate_limit", authentication_failed: "auth", billing_error: "out_of_credits", quota: "quota",
     })) expect(await collect(b, input)).toMatchObject([{ type: "error", reason }]);
     expect(await b.health()).toMatchObject({ reason: "quota", resetsAt: expect.any(Date) });
+  } finally { await b.stop(); }
+});
+
+test("Claude permission prompts reach kmalu and the answer goes back", async () => {
+  const b = new ClaudeBackend(claude);
+  try {
+    await b.start(opts);
+    for (const allow of [true, false]) {
+      const events: BackendEvent[] = [];
+      for await (const e of b.send("approve")) {
+        events.push(e);
+        if (e.type === "permission") b.answerPermission(e.id, allow);
+      }
+      expect(events.map(e => e.type)).toEqual(["tool_call", "permission", "tool_result", "turn_end"]);
+      expect(events[1]).toEqual({ type: "permission", id: "p1", tool: "mcp__mail__reply", input: { body: "hi" },
+        reason: "Your organization requires approval for this tool", toolUseId: "t1" });
+      expect(events[2]).toMatchObject(allow ? { output: "sent" } : { output: "The user said no.", isError: true });
+    }
   } finally { await b.stop(); }
 });
 

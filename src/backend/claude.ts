@@ -31,6 +31,8 @@ export class ClaudeBackend extends CliBackend {
   private cancelled = false;
   private reset?: Date;
   private streamed = false;
+  /** Open permission prompts: request id -> the tool input to allow unchanged. */
+  private asks = new Map<string, unknown>();
 
   protected async open(opts: SessionOptions) {
     const sessionId = opts.resumeId ?? crypto.randomUUID();
@@ -70,6 +72,9 @@ export class ClaudeBackend extends CliBackend {
       opts.resumeId ? "--resume" : "--session-id", sessionId,
       ...(opts.systemPrompt ? ["--append-system-prompt", opts.systemPrompt] : []),
       ...(this.spec.effort ? ["--effort", this.spec.effort] : []),
+      // The orchestrator's permission prompts (an organization rule that requires approval, which even
+      // bypassPermissions does not skip) come to kmalu as can_use_tool requests, and the user answers them.
+      ...(opts.role === "orchestrator" ? ["--permission-prompt-tool", "stdio"] : []),
       ...(worker ? workerFlags : full ? ["--permission-mode", "bypassPermissions"]
         : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk"]),
       ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
@@ -89,6 +94,7 @@ export class ClaudeBackend extends CliBackend {
   }
 
   protected async prompt(content: string) {
+    this.asks.clear();
     this.error = this.cancelId = undefined;
     this.cancelled = this.streamed = false;
     this.wire.write({ type: "user", message: { role: "user", content } });
@@ -100,8 +106,26 @@ export class ClaudeBackend extends CliBackend {
     this.wire.write({ type: "control_request", request_id: this.cancelId, request: { subtype: "interrupt" } });
   }
 
+  answerPermission(id: string, allow: boolean, message = "The user said no.") {
+    if (!this.asks.has(id)) return;
+    const input = this.asks.get(id);
+    this.asks.delete(id);
+    const response = allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message };
+    this.wire.write({ type: "control_response", response: { subtype: "success", request_id: id, response } });
+  }
+
   private handle(frame: any) {
     switch (frame.type) {
+      case "control_request": {
+        const r = frame.request;
+        if (r?.subtype !== "can_use_tool") break;
+        this.asks.set(frame.request_id, r.input ?? {});
+        const reason = [r.decision_reason, r.decision_reason_message, r.reason].find((v) => typeof v === "string" && v.trim())
+          ?? (r.decision_reason_code === "org_ask_ceiling" ? "Your organization requires approval for this tool" : undefined);
+        this.emit({ type: "permission", id: frame.request_id, tool: r.display_name ?? r.tool_name ?? "tool", input: r.input,
+          ...(reason ? { reason } : {}), ...(r.tool_use_id ? { toolUseId: r.tool_use_id } : {}) });
+        break;
+      }
       case "control_response":
         if (this.cancelId && frame.response.request_id === this.cancelId)
           this.cancelled = frame.response.subtype === "success";

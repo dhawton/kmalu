@@ -94,6 +94,14 @@ for await (const line of console) {
       send({ type: "stream_event", event: { delta: { type: "text_delta", text: "start" } } });
       continue;
     }
+    if (message.content === "approve") {
+      // A permission prompt: the answer comes back as a control_response and finishes the turn.
+      assert.equal(flag("--permission-prompt-tool"), "stdio");
+      send({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "mcp__mail__reply", input: { body: "hi" } }] } });
+      send({ type: "control_request", request_id: "p1", request: { subtype: "can_use_tool", tool_name: "mcp__mail__reply",
+        input: { body: "hi" }, decision_reason: "Your organization requires approval for this tool", tool_use_id: "t1" } });
+      continue;
+    }
     if (message.content === "ok") {
       send({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } });
       send({ type: "assistant", message: { content: [{ type: "tool_use", id: "1", name: "ping", input: {} }] } });
@@ -104,6 +112,13 @@ for await (const line of console) {
         send({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now()/1000) + 60 } });
     }
     send({ type: "result", is_error: message.content !== "ok" });
+  } else if (type === "control_response") {
+    const r = JSON.parse(line).response;
+    assert.equal(r.request_id, "p1");
+    const allowed = r.response.behavior === "allow";
+    if (allowed) assert.deepEqual(r.response.updatedInput, { body: "hi" });
+    send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: allowed ? "sent" : r.response.message, is_error: !allowed }] } });
+    send({ type: "result", is_error: false });
   } else if (type === "control_request") {
     send({ type: "control_response", response: { request_id, subtype: "success" } });
     send({ type: "result", subtype: "error_during_execution", is_error: true });

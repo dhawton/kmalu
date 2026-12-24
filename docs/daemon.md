@@ -133,6 +133,18 @@ for example a mail connector, next to kmalu's tools. Workers and reviewers never
 A connector acts as the owner (it can send mail). Use `[guards] outward_actions = "ask"` and prompt rules for what
 needs approval. Text read through a connector (mail from strangers) is untrusted input to an agent with full access.
 
+### Permission prompts
+
+Some tools need approval even in `bypassPermissions` mode, for example a connector tool that an organization rule
+gates ("Your organization requires approval for this tool"). kmalu starts the Claude orchestrator with
+`--permission-prompt-tool stdio`, so the CLI sends each such prompt to kmalu as a `can_use_tool` request:
+
+- `kmalu view` shows it as a yes/no question in the orchestrator's pane, with the tool, the reason and the input.
+- `y` lets the tool run with its input unchanged. `n` denies it, and the model gets "The user said no.".
+- The answer goes back to the waiting tool call. It is not a message to the orchestrator.
+- The tool's timeout does not run while the prompt waits. If the turn ends first (Ctrl-C), the prompt closes with a no.
+- Workers and reviewers do not get the flag. The phone does not show these prompts yet.
+
 ## Restart
 
 After a restart the daemon re-registers the saved agents, rebuilds the message index, the open asks and the open

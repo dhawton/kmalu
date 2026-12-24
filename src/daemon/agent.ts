@@ -28,6 +28,10 @@ export interface RunnerHost {
   failed(runner: AgentRunner, why: string): void;
   toolTimeoutMs: number;
   retry?: Partial<RetryPolicy>;
+  /** Ask the user to allow a tool the CLI will not run without approval. Without it, every such prompt is denied. */
+  askPermission?(runner: AgentRunner, e: Extract<BackendEvent, { type: "permission" }>): Promise<{ allow: boolean; message?: string }>;
+  /** The turn ended: close this agent's open permission questions. */
+  dropPermissions?(agentId: string): void;
   /** Writes the stored summary of old turns (checked at each turn edge, used in a hand-over). */
   summarizer?(runner: AgentRunner): ModelSummarizer | undefined;
 }
@@ -268,6 +272,18 @@ export class AgentRunner {
     };
     try {
       for await (const e of runTurn(backend, send, { label: `${this.id} ${c.name}`, restart, policy: this.host.retry })) {
+        if (e.type === "permission") {
+          // Waiting for the user is not a hung tool: stop that tool's timer.
+          if (e.toolUseId) {
+            clearTimeout(timers.get(e.toolUseId));
+            timers.delete(e.toolUseId);
+          }
+          const ask = this.host.askPermission;
+          if (!ask) backend.answerPermission?.(e.id, false, "kmalu cannot ask the user for this tool.");
+          else void ask(this, e).then((r) => backend.answerPermission?.(e.id, r.allow, r.message),
+            () => backend.answerPermission?.(e.id, false));
+          continue;
+        }
         rec.event(e);
         if (e.type === "tool_call" && !isAsk(e.name)) {
           timers.set(e.id, setTimeout(() => {
@@ -294,6 +310,7 @@ export class AgentRunner {
       }
     } finally {
       for (const t of timers.values()) clearTimeout(t);
+      this.host.dropPermissions?.(this.id);
     }
     if (badCalls && this.role === "worker") this.host.stuck(this);
     return failure;
