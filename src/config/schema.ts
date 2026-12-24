@@ -120,8 +120,13 @@ export const WorkspaceSchema = z.strictObject({
    * The orchestrator's access. "tools" (default): only kmalu's own tools. "full": the same native capabilities as an
    * ordinary interactive CLI session (shell, file reads and edits, no sandbox), in the workspace folder. Workers and
    * reviewers are not affected.
+   * `connectors = true` (full access only): the orchestrator also gets the owner's own MCP servers and connectors
+   * (claude.ai connectors in Claude, MCP servers and apps in Codex), for example mail. Workers never get them.
    */
-  orchestrator: z.strictObject({ access: z.enum(["tools", "full"]).default("tools") }).default({ access: "tools" }),
+  orchestrator: z
+    .strictObject({ access: z.enum(["tools", "full"]).default("tools"), connectors: z.boolean().default(false) })
+    .refine((o) => !o.connectors || o.access === "full", { message: 'connectors = true needs access = "full"', path: ["connectors"] })
+    .default({ access: "tools", connectors: false }),
   /** Daemon timing. All optional. */
   daemon: z
     .strictObject({

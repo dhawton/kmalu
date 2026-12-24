@@ -79,7 +79,10 @@ for await (const line of console) {
       assert(!args.includes("--tools") && !args.includes("--restricted") && !args.includes("--settings"));
       assert.equal(flag("--permission-mode"), "bypassPermissions");
       assert(JSON.parse(flag("--mcp-config")).mcpServers.test);
+      // Connectors on: the owner's MCP servers and claude.ai connectors stay. Off: only kmalu's.
+      assert.equal(args.includes("--strict-mcp-config"), !process.env.TEST_CONNECTORS);
     } else {
+      assert(args.includes("--strict-mcp-config"));
       assert.equal(flag("--tools"), "");
       assert(args.includes("--restricted"));
       assert.equal(flag("--allowedTools"), "mcp__test");
@@ -149,8 +152,16 @@ for await (const line of console) {
         assert.equal(p.approvalPolicy, "never");
         assert.equal(p.sandbox, "danger-full-access");
         assert(!args.includes("shell_tool") && !args.includes("unified_exec"), "full access keeps the shell and patch tools");
-        assert(args.includes("multi_agent") && args.includes("apps"));
-        assert(p.config.mcp_servers.test.required);
+        assert(args.includes("multi_agent"));
+        if (process.env.TEST_CONNECTORS) {
+          // The owner's MCP servers and apps stay: no empty table, apps on, kmalu's server added by a dotted key.
+          assert(!args.includes("apps") && !args.includes("mcp_servers={}"));
+          assert.equal(p.config.mcp_servers, undefined);
+          assert(p.config["mcp_servers.test"].required);
+        } else {
+          assert(args.includes("apps") && args.includes("mcp_servers={}"));
+          assert(p.config.mcp_servers.test.required);
+        }
         reply({ thread: { id: sessionId }, model: p.model, sandbox: { type: "dangerFullAccess" } });
         break;
       }

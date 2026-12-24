@@ -63,7 +63,10 @@ export class ClaudeBackend extends CliBackend {
     this.wire = new Wire([
       "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
       "--verbose", "--include-partial-messages", "--model", this.spec.model,
-      "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: servers(opts) }),
+      // --strict-mcp-config drops the owner's MCP servers and claude.ai connectors; only a full-access orchestrator
+      // with connectors on keeps them. claude.ai connectors connect a few seconds after start, so the first turn may
+      // not see them yet.
+      ...(full && this.access.connectors ? [] : ["--strict-mcp-config"]), "--mcp-config", JSON.stringify({ mcpServers: servers(opts) }),
       opts.resumeId ? "--resume" : "--session-id", sessionId,
       ...(opts.systemPrompt ? ["--append-system-prompt", opts.systemPrompt] : []),
       ...(this.spec.effort ? ["--effort", this.spec.effort] : []),

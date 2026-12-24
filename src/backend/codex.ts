@@ -42,9 +42,15 @@ export class CodexBackend extends CliBackend {
     return opts?.role === "orchestrator" && !!this.access.fullAccess;
   }
 
+  /** A full-access orchestrator with connectors on keeps the owner's MCP servers and apps (connectors). */
+  private connectors(opts?: SessionOptions) {
+    return this.full(opts) && !!this.access.connectors;
+  }
+
   private launch(opts?: SessionOptions) {
     return new Wire([
-      "codex", "app-server", "--stdio", "-c", "mcp_servers={}", "--disable", "apps",
+      "codex", "app-server", "--stdio",
+      ...(this.connectors(opts) ? [] : ["-c", "mcp_servers={}", "--disable", "apps"]),
       "--disable", "multi_agent",
       // Reviewers keep the shell too: it is their only way to read files and run git, and the read-only sandbox holds.
       ...(opts?.role === "worker" || opts?.role === "reviewer" || this.full(opts) ? [] : ["--disable", "shell_tool", "--disable", "unified_exec"]),
@@ -69,15 +75,19 @@ export class CodexBackend extends CliBackend {
     const full = this.full(opts);
     const sandbox = full ? "danger-full-access" : worker && !this.access.readOnly ? this.workerSandbox : "read-only";
     const writable = worker && !this.access.readOnly ? this.access.writable ?? [] : [];
-    const mcp_servers = Object.fromEntries(Object.entries(servers(opts)).map(([name, server]) =>
-      [name, { ...server, required: true, default_tools_approval_mode: "approve" }]));
+    const ours = Object.entries(servers(opts)).map(([name, server]) =>
+      [name, { ...server, required: true, default_tools_approval_mode: "approve" }] as const);
+    // A whole `mcp_servers` table replaces the owner's servers; dotted keys add kmalu's next to them.
+    const mcp = this.connectors(opts)
+      ? Object.fromEntries(ours.map(([name, server]) => [`mcp_servers.${name}`, server]))
+      : { mcp_servers: Object.fromEntries(ours) };
     const result = await wire.call(opts.resumeId ? "thread/resume" : "thread/start", {
       threadId: opts.resumeId, cwd: opts.cwd, model: this.spec.model, sandbox,
       // Nobody answers approval prompts for a reviewer: what the read-only sandbox refuses just fails.
       approvalPolicy: worker || full || opts.role === "reviewer" ? "never" : "on-request",
       developerInstructions: opts.systemPrompt,
       config: {
-        mcp_servers, web_search: "disabled", model_reasoning_effort: this.spec.effort,
+        ...mcp, web_search: "disabled", model_reasoning_effort: this.spec.effort,
         ...(sandbox === "workspace-write" ? { sandbox_workspace_write: { writable_roots: writable, network_access: true } } : {}),
       },
     });

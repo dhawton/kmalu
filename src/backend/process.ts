@@ -28,6 +28,8 @@ export interface WorkerAccess {
    * access = "full"): no tool allowlist and no sandbox. Only the orchestrator role reads it; kmalu's MCP tools stay.
    */
   fullAccess?: boolean;
+  /** With fullAccess: keep the owner's own MCP servers and connectors (mail and the like) next to kmalu's tools. */
+  connectors?: boolean;
 }
 
 /**

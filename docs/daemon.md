@@ -110,6 +110,20 @@ is read-only too, unless `[orchestrator] access = "full"` (see below).
 - Full mode adds one line to the orchestrator prompt: it may run commands and read files itself, and project code
   changes still go to workers.
 
+### The owner's connectors
+
+`connectors = true` (only with `access = "full"`) gives the orchestrator the owner's own MCP servers and connectors,
+for example a mail connector, next to kmalu's tools. Workers and reviewers never get them.
+
+- Claude: kmalu leaves out `--strict-mcp-config`, so the owner's MCP servers and claude.ai connectors load.
+  claude.ai connectors connect a few seconds after the start: the first turn may not see them yet.
+- Codex: kmalu leaves out `-c mcp_servers={}` and `--disable apps`, and adds its own server with a dotted key
+  (`mcp_servers.<name>`), because a whole `mcp_servers` table would replace the owner's servers.
+- OpenCode: no change.
+
+A connector acts as the owner (it can send mail). Use `[guards] outward_actions = "ask"` and prompt rules for what
+needs approval. Text read through a connector (mail from strangers) is untrusted input to an agent with full access.
+
 ## Restart
 
 After a restart the daemon re-registers the saved agents, rebuilds the message index, the open asks and the open
