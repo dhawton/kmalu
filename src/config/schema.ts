@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RelayConfigSchema } from "../relay/config";
+import { isLoopback, parseNetwork } from "../web/ip";
 import { parseListen } from "../web/listen";
 
 export const PROVIDERS = ["openai", "anthropic", "openrouter", "opencode-go"] as const;
@@ -88,6 +89,27 @@ const IntakeSchema = z.strictObject({
   project: z.string().optional(),
 });
 
+const dnsName = z.string().toLowerCase().max(253)
+  .regex(/^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, "expected a DNS name or *.example.com");
+const acme = z.strictObject({
+  names: z.array(dnsName).min(1).refine((names) => new Set(names).size === names.length, "duplicate DNS name"),
+  email: z.email().optional(),
+  provider: z.enum(["cloudflare", "exec"]),
+  token_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).optional(),
+  token_file: z.string().min(1).optional(),
+  hook: z.string().min(1).optional(),
+  staging: z.boolean().optional(),
+}).superRefine((a, ctx) => {
+  if (a.provider === "cloudflare" && (a.hook || !!a.token_env === !!a.token_file)) {
+    ctx.addIssue({ code: "custom", message: "cloudflare needs either token_env or token_file and no hook" });
+  }
+  if (a.provider === "exec" && (!a.hook || a.token_env || a.token_file)) {
+    ctx.addIssue({ code: "custom", message: "exec needs a hook and no token settings" });
+  }
+});
+
+export type AcmeConfig = z.infer<typeof acme>;
+
 /** A workspace's kmalu.toml. */
 export const WorkspaceSchema = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and dashes"),
@@ -155,27 +177,41 @@ export const WorkspaceSchema = z.strictObject({
     })
     .default({ tool_timeout_minutes: 20, health_minutes: 60 }),
   /**
-   * The web page, served by the daemon. `listen`: "127.0.0.1:<port>", "[::1]:<port>", "localhost:<port>" or "off".
-   * Absent: 127.0.0.1:3860, and the next free port up to 3869 when 3860 is in use. Port 0: any free port.
-   * Only loopback addresses for now.
+   * The daemon serves HTTP on loopback. A LAN address requires an allow list and always uses HTTPS.
+   * listen takes an IP (bracket IPv6) or localhost and a port, or "off". Port 0 picks a free port.
+   * Default: 127.0.0.1:3860, trying through 3869. Use ACME, supply both PEM paths or let the daemon sign a certificate.
    * `group`: other workspaces on this machine to show on the same page (folders, relative to this workspace, `~`
    * expanded). Both sides must list each other. See docs/web.md, "Grouped pages".
    */
   web: z
     .strictObject({
-      listen: z
-        .string()
-        .superRefine((v, ctx) => {
-          const r = parseListen(v);
-          if (typeof r === "object" && "error" in r) ctx.addIssue({ code: "custom", message: r.error });
-        })
-        .optional(),
+      listen: z.string().optional(),
       group: z.array(z.string().min(1)).default([]),
+      acme: acme.optional(),
+      allow: z.array(z.string().refine((v) => !!parseNetwork(v), "expected an IP address or CIDR")).optional(),
+      tls_cert: z.string().trim().min(1).optional(),
+      tls_key: z.string().trim().min(1).optional(),
+    })
+    .superRefine((web, ctx) => {
+      const r = web.listen === undefined ? "off" : parseListen(web.listen);
+      if (r !== "off") {
+        if ("error" in r) ctx.addIssue({ code: "custom", path: ["listen"], message: r.error });
+        else if (!isLoopback(r.host) && !web.allow?.length) {
+          ctx.addIssue({ code: "custom", path: ["allow"], message: "LAN listening requires at least one client address or CIDR" });
+        }
+      }
+      if (web.acme && (web.tls_cert || web.tls_key || r === "off" || ("host" in r && isLoopback(r.host)))) {
+        ctx.addIssue({ code: "custom", path: ["acme"], message: "ACME needs a LAN listener without tls_cert or tls_key" });
+      }
+      if (!!web.tls_cert !== !!web.tls_key) {
+        ctx.addIssue({ code: "custom", message: "set both tls_cert and tls_key or neither" });
+      }
     })
     .default({ group: [] }),
 });
 
 export type Workspace = z.infer<typeof WorkspaceSchema>;
+export type WebListenerConfig = Omit<Workspace["web"], "group">;
 export type ProjectConfig = Workspace["projects"][string];
 export type ToolConfig = Workspace["tools"][number];
 export type IntakeConfig = Workspace["intake"][number];

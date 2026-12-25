@@ -342,6 +342,14 @@ export interface ToolInfo {
   inputSchema: Record<string, unknown>;
 }
 
+export interface WebCertificate {
+  source: "acme" | "self-signed" | "own";
+  fingerprint: string;
+  names: string[];
+  daysLeft: number;
+  error?: string;
+}
+
 export type DaemonMessage =
   | { type: "grant_prompt"; id: string; action: string }
   | { type: "grant_result"; text: string }
@@ -350,7 +358,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics; planning?: PlanningStatus }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; webCertificate?: WebCertificate; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics; planning?: PlanningStatus }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
@@ -368,7 +376,7 @@ export type DaemonMessage =
   /** Pushed to every view when the metrics change, at most once every 10 s. */
   | { type: "metrics"; metrics: Metrics }
   /** The login link for `web_login` (valid once, for 10 minutes). */
-  | { type: "web_login"; url: string }
+  | { type: "web_login"; url: string; certificate?: WebCertificate; alternatives?: string[]; wildcard?: string }
   | { type: "tools"; id: string; tools: ToolInfo[] }
   | { type: "tool_result"; id: string; text: string; isError?: boolean }
   /** Web page only: the state of a grouped workspace changed (the web server sends it, not a daemon). */

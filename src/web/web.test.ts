@@ -11,7 +11,8 @@ import type { Conn } from "../daemon/server";
 import { makeConfig } from "../testing/config";
 import { SESSION_TTL_MS, TOKEN_TTL_MS, WebAuth } from "./auth";
 import { webMain } from "./command";
-import { LAN_ERROR, linuxPortFix, listenPlan, lowPortHint, parseListen } from "./listen";
+import { statusMain } from "../status";
+import { linuxPortFix, listenPlan, lowPortHint, parseListen, webNames } from "./listen";
 import { WEB_ALLOWED, WebServer, type WebBridge } from "./server";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "kweb-")));
@@ -31,10 +32,14 @@ describe("[web] listen", () => {
     expect(parseListen("off")).toBe("off");
   });
 
-  test("refuses other addresses with the TLS text, and bad values", () => {
-    expect(parseListen("0.0.0.0:386")).toEqual({ error: LAN_ERROR });
-    expect(parseListen("192.168.1.5:386")).toEqual({ error: LAN_ERROR });
-    expect(parseListen("[::]:386")).toEqual({ error: LAN_ERROR });
+  test("parses LAN addresses and rejects bad values", () => {
+    expect(parseListen("0.0.0.0:386")).toEqual({ host: "0.0.0.0", port: 386 });
+    expect(parseListen("192.168.1.5:386")).toEqual({ host: "192.168.1.5", port: 386 });
+    expect(parseListen("[::]:386")).toEqual({ host: "::", port: 386 });
+    expect(parseListen("[fd00:0::a]:386")).toEqual({ host: "fd00::a", port: 386 });
+    for (const bad of ["bad.example:80", "[127.0.0.1]:80", "001.1.2.3:80", "2001:db8::1:80"]) {
+      expect(parseListen(bad)).toHaveProperty("error");
+    }
     expect("error" in (parseListen("127.0.0.1") as object)).toBe(true);
     expect("error" in (parseListen("127.0.0.1:70000") as object)).toBe(true);
   });
@@ -47,12 +52,12 @@ describe("[web] listen", () => {
     expect(listenPlan("[::1]:0")).toEqual({ host: "::1", ports: [0], fallback: false });
   });
 
-  test("a LAN address is a config error", () => {
+  test("a LAN address needs an allow list", () => {
     expect(() => makeConfig({ providers: ["openai"], web: { listen: "0.0.0.0:386" } })).toThrow(ConfigError);
     try {
       makeConfig({ providers: ["openai"], web: { listen: "10.0.0.2:386" } });
     } catch (e) {
-      expect((e as ConfigError).problems.join("\n")).toContain("web.listen: LAN listening needs TLS");
+      expect((e as ConfigError).problems.join("\n")).toContain("web.allow: LAN listening requires");
     }
     expect(() => makeConfig({ providers: ["openai"], web: { listen: "127.0.0.1:386", tls: true } })).toThrow(ConfigError);
   });
@@ -187,6 +192,92 @@ function openWs(s: WebServer, headers: Record<string, string>) {
 }
 
 describe("web server", () => {
+  test("LAN requests use TLS, an allowed peer, Host, matching Origin and secure sessions", async () => {
+    const logs: string[] = [];
+    let address = "";
+    let now = Date.now();
+    const s = new WebServer({
+      dir: tmp(), plan: listenPlan("0.0.0.0:0")!, web: { allow: ["192.168.2.0/24"] },
+      bridge: fakeBridge().bridge, log: (l) => logs.push(l), now: () => now,
+      clientAddress: (peer) => address || peer,
+      info: () => ({ workspace: "demo", profile: "demo", owner: "demo", machine: "box", version: "test", pid: 1, workspaces: [] }),
+    });
+    servers.push(s);
+    expect(s.start()).toBe(true);
+    const primary = webNames("0.0.0.0").primary;
+    expect(s.url).toBe(`https://${primary}:${s.port}`);
+    const origin = `https://127.0.0.1:${s.port}`;
+    const get = (path: string, headers: Record<string, string> = {}) =>
+      fetch(origin + path, { redirect: "manual", headers, tls: { rejectUnauthorized: false } });
+    expect((await get("/", { Host: `${primary}:${s.port}` })).status).toBe(200);
+    expect((await get("/", { Host: "bad.example:" + s.port })).status).toBe(403);
+    expect((await get("/", { Host: primary + ":1" })).status).toBe(403);
+    expect((await get("/ws", { Origin: origin.replace("https:", "http:") })).status).toBe(403);
+    expect((await get("/ws", { Origin: s.url! })).status).toBe(403);
+    expect((await get("/ws", { Origin: origin })).status).toBe(401);
+    address = "::ffff:192.168.2.1";
+    const path = s.loginUrl().slice(s.url!.length);
+    const res = await get(path);
+    expect(res.status).toBe(303);
+    const cookie = res.headers.get("set-cookie")!;
+    expect(cookie).toContain("; Secure");
+    const headers = { Cookie: cookie.split(";")[0]!, Origin: origin };
+    const info = await get("/api/info", headers);
+    expect(info.status).toBe(200);
+    expect(info.headers.get("content-security-policy")).toContain(`wss://127.0.0.1:${s.port}`);
+    expect((await get("/", headers)).status).toBe(200);
+    const socket = new WebSocket(`wss://127.0.0.1:${s.port}/ws`, { headers, tls: { rejectUnauthorized: false } } as unknown as string[]);
+    const greeting = await new Promise<string>((resolve, reject) => {
+      socket.onmessage = (e) => resolve(JSON.parse(String(e.data)).type);
+      socket.onerror = () => reject(new Error("secure WebSocket failed"));
+    });
+    expect(greeting).toBe("welcome");
+    socket.close();
+    address = "192.168.3.1";
+    const refused = await get("/", { ...headers, "X-Forwarded-For": "127.0.0.1" });
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toBe("");
+    expect((await get("/ws", { ...headers, Connection: "Upgrade", Upgrade: "websocket" })).status).toBe(403);
+    expect(logs.filter((l) => l.includes(address))).toHaveLength(1);
+    address = "192.168.2.1";
+    for (let i = 0; i < 10; i++) expect((await get(path)).status).toBe(403);
+    address = "::ffff:c0a8:201";
+    const next = s.loginUrl().slice(s.url!.length);
+    expect((await get(next)).status).toBe(429);
+    address = "192.168.2.2";
+    expect((await get(path)).status).toBe(403);
+    address = "192.168.2.1";
+    now += 60_000;
+    expect((await get(next)).status).toBe(303);
+  });
+
+  test("a failed ACME setup keeps TLS and reports the error, and invalid own PEM files disable the listener", async () => {
+    const dir = tmp();
+    const logs: string[] = [];
+    const opts = {
+      dir, plan: listenPlan("0.0.0.0:0")!, bridge: fakeBridge().bridge, log: (l: string) => logs.push(l),
+      info: () => ({ workspace: "demo", profile: "demo", owner: "demo", machine: "box", version: "test", pid: 1, workspaces: [] }),
+    };
+    const allow = ["10.0.0.5"];
+    const s = new WebServer({ ...opts, web: { allow, acme: { provider: "exec", hook: join(dir, "missing"), names: ["*.lan.example.com"] } } });
+    servers.push(s);
+    expect(s.start()).toBe(true);
+    expect(s.loginUrl()).toStartWith(`https://kmalu.lan.example.com:${s.port}/login?`);
+    expect(s.wildcard).toBe("*.lan.example.com");
+    expect(s.certificate?.source).toBe("self-signed");
+    expect(s.certificate?.error).toContain("DNS hook");
+    expect(logs.join(" ")).toContain("using a self-signed certificate");
+    const get = (name: string) => fetch(`https://127.0.0.1:${s.port}/`, {
+      headers: { Host: name + ":" + s.port }, tls: { rejectUnauthorized: false },
+    });
+    expect((await get("demo.lan.example.com")).status).toBe(200);
+    expect((await get("more.demo.lan.example.com")).status).toBe(403);
+    const broken = new WebServer({ ...opts, web: { allow, tls_cert: join(dir, "missing"), tls_key: join(dir, "missing-key") } });
+    servers.push(broken);
+    expect(broken.start()).toBe(false);
+    expect(broken.url).toBeUndefined();
+  });
+
   test("the login link sets a session; a used link gets 403", async () => {
     const { s } = server();
     expect(s.url).toBe(`http://localhost:${s.port}`);
@@ -424,10 +515,10 @@ describe("web server", () => {
 });
 
 describe("web page in the daemon", () => {
-  async function daemon(listen: string) {
+  async function daemon(listen: string, allow?: string[]) {
     const dir = tmp();
     writeFileSync(join(dir, "AGENTS.md"), "You are the orchestrator.\n");
-    const config = makeConfig({ owner_name: "Alex", providers: ["openai", "anthropic"], web: { listen } }, dir);
+    const config = makeConfig({ owner_name: "Alex", providers: ["openai", "anthropic"], web: { listen, allow } }, dir);
     const d = new Daemon({ config, backend: new FakeAgents({}).factory, herd: null, healthAtStart: false, healthIntervalMs: 0, retryFailedMs: 0, env: {}, platform: "linux", cgroup: "" });
     await d.start();
     daemons.push(d);
@@ -466,6 +557,23 @@ describe("web page in the daemon", () => {
     await closed;
     // The daemon still runs: shutdown was not passed on.
     expect(d.web?.url).toBe(web.url);
+  });
+
+  test("web, status and check show the LAN certificate fingerprint", async () => {
+    const { d, dir } = await daemon("0.0.0.0:0", ["10.0.0.5"]);
+    const cert = d.web!.certificate!;
+    writeFileSync(join(dir, "kmalu.toml"), 'name = "demo"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n[web]\nlisten = "0.0.0.0:0"\nallow = ["10.0.0.5"]\n');
+    const out: string[] = [];
+    expect(await webMain([dir, "--no-open"], (l) => out.push(l), () => {})).toBe(0);
+    expect(out[0]).toStartWith(d.web!.url + "/login?token=");
+    expect(out.join("\n")).toContain(cert.fingerprint);
+    expect(out.join("\n")).toContain("Other addresses:");
+    const lines: string[] = [];
+    expect(await statusMain([dir], (l) => lines.push(l))).toBe(0);
+    expect(lines.join("\n")).toContain(cert.fingerprint);
+    const env = { platform: "linux", uid: 1000, unprivilegedStart: 1024 };
+    const notes = (await check(dir, { portEnv: env })).notes.join("\n");
+    for (const part of [cert.fingerprint, "self-signed", "10.0.0.5", "ufw", "days left"]) expect(notes).toContain(part);
   });
 
   test("web off: no server, and kmalu web says so", async () => {

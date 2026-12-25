@@ -228,6 +228,7 @@ export class Daemon {
     });
     const web = new WebServer({
       plan,
+      web: this.config.workspace.web,
       dir: this.dir,
       log,
       bridge: group,
@@ -422,7 +423,7 @@ export class Daemon {
       this.save();
     } finally {
       // Release the socket and the lock even when a step failed, so a replacement is not left waiting.
-      this.web?.stop();
+      await this.web?.stop();
       this.web = undefined;
       this.server?.stop();
       this.lock?.release();
@@ -1070,7 +1071,7 @@ export class Daemon {
     if (c.state.group && !WEB_ALLOWED.has(m.type)) return fail("not allowed from a grouped page");
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics(), ...(this.planning ? { planning: this.planningStatus() } : {}) });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url, webCertificate: this.web.certificate } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics(), ...(this.planning ? { planning: this.planningStatus() } : {}) });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);
@@ -1155,7 +1156,10 @@ export class Daemon {
       case "web_login":
         if (c.state.kind !== "cli") return fail("CLI required");
         if (!this.web?.url) return fail("the web page is off. Set [web] listen in kmalu.toml, or see the daemon log");
-        return c.send({ type: "web_login", url: this.web.loginUrl() });
+        return c.send({
+          type: "web_login", url: this.web.loginUrl(), certificate: this.web.certificate,
+          alternatives: this.web.alternatives, wildcard: this.web.wildcard,
+        });
       default:
         return fail(`a ${String(c.state.kind)} client cannot send ${m.type}`);
     }

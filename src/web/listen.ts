@@ -1,12 +1,13 @@
 // The `[web] listen` setting: where the daemon serves the web page.
 import { readFileSync } from "node:fs";
+import { hostname, networkInterfaces } from "node:os";
+import { canonicalIP, isLoopback } from "./ip";
 
 export const DEFAULT_HOST = "127.0.0.1";
 export const DEFAULT_PORT = 3860;
 /** With the default `listen`, a port in use moves on to the next one, up to this port. */
 export const LAST_FALLBACK_PORT = 3869;
-export const LAN_ERROR = "LAN listening needs TLS, which comes in a later version.";
-const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost"]);
+export const LOOPBACK = ["localhost", "127.0.0.1", "::1"];
 
 /** Where to listen: the host and the ports to try in order. `fallback`: the default setting (more than one port). */
 export interface ListenPlan {
@@ -19,12 +20,14 @@ export interface ListenPlan {
 export function parseListen(value: string): { host: string; port: number } | "off" | { error: string } {
   if (value === "off") return "off";
   const m = /^(?:\[([^\]]+)\]|([^:[\]]+)):(\d{1,5})$/.exec(value.trim());
-  if (!m) return { error: 'expected "127.0.0.1:<port>", "[::1]:<port>", "localhost:<port>" or "off"' };
+  if (!m) return { error: 'expected "IPv4:<port>", "[IPv6]:<port>", "localhost:<port>" or "off"' };
   const host = (m[1] ?? m[2]!).toLowerCase();
   const port = Number(m[3]);
   if (port > 65535) return { error: `port ${port} is out of range (0-65535)` };
-  if (!LOOPBACK.has(host)) return { error: LAN_ERROR };
-  return { host, port };
+  if (!m[1] && host === "localhost") return { host, port };
+  const ip = canonicalIP(host);
+  if (!ip || !!m[1] !== host.includes(":")) return { error: "expected an IP address or localhost" };
+  return { host: ip, port };
 }
 
 /** The listen plan for a `[web] listen` value (undefined: the default). Null when the web page is off. */
@@ -40,9 +43,41 @@ export function listenPlan(listen: string | undefined): ListenPlan | null {
   return { host: parsed.host, ports: [parsed.port], fallback: false };
 }
 
-/** The host part of the URL the user opens. */
-export function urlHost(host: string): string {
-  return host === "::1" ? "[::1]" : "localhost";
+export function bracket(host: string): string {
+  return host.includes(":") ? `[${host}]` : host;
+}
+
+/** One snapshot for the login URL, Host checks and certificate. */
+export function webNames(host: string, names: string[] = []) {
+  if (isLoopback(host)) {
+    const primary = host === DEFAULT_HOST ? "localhost" : host;
+    return { primary, hosts: [...new Set([...LOOPBACK, host])], sans: [] };
+  }
+  const name = hostname().toLowerCase().replace(/\.$/, "");
+  if (!/^[a-z0-9._-]+$/.test(name)) throw new Error("invalid machine hostname");
+  const local = name.endsWith(".local") ? name : `${name}.local`;
+  const wildcard = host === "0.0.0.0" || host === "::";
+  const hosts = new Set([...LOOPBACK, name, local, ...names]);
+  if (!wildcard) hosts.add(host);
+  const specific = [...hosts];
+  for (const nic of Object.values(networkInterfaces()).flat()) {
+    if (!nic || nic.internal) continue;
+    const ip = canonicalIP(nic.address.split("%")[0]!);
+    if (ip) hosts.add(ip);
+  }
+  const primary = names[0]?.replace(/^\*\./, "kmalu.") ?? (wildcard ? local : host);
+  return { primary, hosts: [...hosts], sans: wildcard ? [...hosts] : specific };
+}
+
+/** Only a single DNS label may replace a wildcard. Include the port in the comparison. */
+export function acceptsHost(hosts: string[], host: string, port: number, tls: boolean) {
+  const authority = tls && port === 443 && !host.endsWith(":443") ? `${host}:443` : host;
+  return hosts.some((name) => {
+    const expected = `${bracket(name)}:${port}`;
+    if (!name.startsWith("*.")) return authority === expected;
+    const suffix = expected.slice(1);
+    return authority.endsWith(suffix) && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(authority.slice(0, -suffix.length));
+  });
 }
 
 /** The command that lets a normal user open ports from `port` up on Linux. */
