@@ -237,3 +237,25 @@ test("an order stopped with the daemon is not a failure: no error and no backoff
   expect(calls).toBe(2);
   expect(logs.join(" ")).toContain("stopped with the daemon");
 });
+
+test("TXT propagation asks with a new resolver each try, so a cached \"not found\" does not hide the record", async () => {
+  let tries = 0;
+  const resolver = () => {
+    let cached: string[][] | undefined; // like the runtime resolver: the first answer sticks
+    return {
+      async resolveNs(domain: string) {
+        if (domain === "example.com") return ["ns1.example.com"];
+        throw Object.assign(new Error(), { code: "ENODATA" });
+      },
+      resolve4: async () => ["192.0.2.1"],
+      resolve6: async () => [],
+      setServers() {},
+      async resolveTxt() {
+        cached ??= ++tries === 1 ? [] : [["proof"]];
+        return cached;
+      },
+    };
+  };
+  await waitForTxt("_acme-challenge.lan.example.com", "proof", new AbortController().signal, resolver);
+  expect(tries).toBe(2);
+});

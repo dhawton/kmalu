@@ -104,14 +104,18 @@ export async function waitForTxt(fqdn: string, value: string, signal: AbortSigna
   const servers = await Promise.all(names.map(async (name) => {
     const ips = (await Promise.all([resolver.resolve4(name).catch(() => []), resolver.resolve6(name).catch(() => [])])).flat();
     if (!ips.length) throw new Error(`no address for nameserver ${name}`);
+    return ips;
+  }));
+  // A new resolver for each try: a resolver keeps the first "not found" answer, so a reused one never sees the record.
+  const ask = (ips: string[]) => {
     const direct = resolverFactory();
     direct.setServers(ips);
-    return direct;
-  }));
+    return direct.resolveTxt(fqdn).catch(() => []);
+  };
   const deadline = Date.now() + 180_000;
   do {
     signal.throwIfAborted();
-    const answers = await Promise.all(servers.map((server) => server.resolveTxt(fqdn).catch(() => [])));
+    const answers = await Promise.all(servers.map(ask));
     if (answers.every((records) => records.some((parts) => parts.join("") === value))) return;
     await sleep(3000, undefined, { signal });
   } while (Date.now() < deadline);
