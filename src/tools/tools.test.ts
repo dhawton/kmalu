@@ -60,7 +60,7 @@ describe("tool sets", () => {
     const list = await names(client);
     expect(list).toEqual(
       // plan_save writes only the plan file of planning mode (a .md in the workspace), nothing else.
-      ["answer", "ask_user", "gh_read", "greet", "lgtm", "log", "order", "peers", "plan_done", "plan_save", "plan_start", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
+      ["answer", "ask_user", "gh_read", "greet", "intake_list", "lgtm", "log", "order", "peers", "plan_done", "plan_save", "plan_start", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
     );
     for (const n of list) expect(n).not.toMatch(/shell|bash|exec|edit|write|patch|command|terminal/i);
   });
@@ -187,6 +187,13 @@ describe("host tools", () => {
     expect((await orch.call("task_status")).text).toContain("status all");
     expect((await orch.call("gh_read", { kind: "pr", action: "view", number: 5 })).text).toBe("gh pr view 5");
     expect((await orch.call("task_start", { project: "x", brief: "y", type: "weird" })).isError).toBe(true);
+  });
+
+  test("intake_list calls the host with its filters", async () => {
+    const orch = await connect("orchestrator", "orch");
+    expect((await orch.call("intake_list", { project: "app", kind: "pr" })).text).toBe("intake app pr");
+    expect(host.calls.at(-1)).toEqual({ method: "intakeList", input: { project: "app", kind: "pr" } });
+    expect((await orch.call("intake_list", { kind: "commit" })).isError).toBe(true);
   });
 
   test("restart_daemon works only when the host says the user said restart, and only for the orchestrator", async () => {

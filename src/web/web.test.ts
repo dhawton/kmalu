@@ -265,6 +265,19 @@ describe("web server", () => {
     ws.close();
   });
 
+  test("intake_refresh is passed on", async () => {
+    const { s, got } = server();
+    const cookie = await login(s);
+    const { ws, next, opened } = openWs(s, { Cookie: cookie, Origin: base(s) });
+    await opened;
+    await next();
+    ws.send(JSON.stringify({ type: "intake_refresh" }));
+    ws.send(JSON.stringify({ type: "status" }));
+    expect((await next()).type).toBe("status");
+    expect(got.map((m) => m.type)).toEqual(["intake_refresh", "status"]);
+    ws.close();
+  });
+
   test("a frame over 1 MiB closes the WebSocket", async () => {
     const { s, got } = server();
     const cookie = await login(s);

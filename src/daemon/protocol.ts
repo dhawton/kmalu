@@ -111,6 +111,53 @@ export type AgentEvent =
   | { type: "turn_end"; stopReason: "done" | "interrupted" | "error"; error?: string }
   | { type: "state"; state: AgentState; detail?: string };
 
+// ---- intake (GitHub searches from [[intake]] in kmalu.toml) ----------------------------------------------------
+
+/** One issue or PR from the intake searches. Never holds a body, a description or comments. */
+export interface IntakeItem {
+  kind: "issue" | "pr";
+  /** "owner/name" */
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  /** Project key, or "" (Other). */
+  project: string;
+  labels: string[];
+  milestone?: string;
+  /** Logins. */
+  assignees: string[];
+  /** Login. */
+  author: string;
+  /** The viewer is an assignee. */
+  assignedToMe: boolean;
+  /** ISO times. */
+  created: string;
+  updated: string;
+  // PRs only:
+  draft?: boolean;
+  ci?: "passing" | "failing" | "pending" | "none";
+  review?: "approved" | "changes_requested" | "review_required" | "none";
+  mergeable?: "yes" | "no" | "unknown";
+  /** review: review requested from the viewer. lgtm: the viewer is the author, not draft, CI passing, not approved yet. */
+  needsMe?: "review" | "lgtm";
+}
+
+export interface IntakeState {
+  /** ISO time of the last good poll. */
+  fetched?: string;
+  /** Merged over all queries, one per url. Sorted: assignedToMe, needsMe, then updated (newest first). */
+  items: IntakeItem[];
+  /** The last poll error (one line). A good poll clears it. */
+  error?: string;
+}
+
+/** A project key from kmalu.toml and its GitHub repos ("owner/name"), from the `origin` remotes. */
+export interface ProjectRepos {
+  name: string;
+  repos: string[];
+}
+
 // ---- client → daemon --------------------------------------------------------------------------------------------
 
 export type ClientMessage =
@@ -143,6 +190,8 @@ export type ClientMessage =
   | { type: "restart" }
   /** CLI only (`kmalu web`): a one-time login link for the web page. Answered with `web_login`, or `error` when the page is off. */
   | { type: "web_login" }
+  /** Run the intake searches now. Answered with `ok`; an `intake` push follows when the poll ends. */
+  | { type: "intake_refresh" }
   // tool relay
   /** The tools of the relay's agent. Answered with `tools`. */
   | { type: "tools_list"; id: string }
@@ -166,7 +215,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[] }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
@@ -175,6 +224,8 @@ export type DaemonMessage =
   | { type: "event"; agent: string; event: AgentEvent }
   /** One-line notices for the user (model and route switches, failed agents). Pushed to every view. */
   | { type: "notice"; text: string; at: string }
+  /** Pushed to every view when the intake data changes (each poll, good or failed). */
+  | { type: "intake"; intake: IntakeState }
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string }
   | { type: "tools"; id: string; tools: ToolInfo[] }

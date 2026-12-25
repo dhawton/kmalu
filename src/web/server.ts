@@ -39,7 +39,7 @@ export interface WebOptions {
 }
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;

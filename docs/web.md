@@ -58,8 +58,8 @@ So the server checks every request:
 - Every response has `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
   a Content-Security-Policy that allows only the page's own scripts and connections.
 - A WebSocket frame may be at most 1 MiB.
-- The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt` and `user_reply`. Anything
-  else (for example `shutdown` or grants) gets an error and is not passed on.
+- The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply` and
+  `intake_refresh`. Anything else (for example `shutdown` or grants) gets an error and is not passed on.
 
 Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file
 alone cannot log in. Delete the file and restart the daemon to end all sessions.
@@ -74,5 +74,18 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
 - `/assets/*`: the hashed build files. A missing one is a 404.
 - Other paths: the built page (`web/`, built into `src/web/assets.generated.ts`). Without a build, `/` shows a short
   note: run `bun run build:web`.
+
+## GitHub data
+
+The daemon's GitHub intake (see "Intake" in `daemon.md`) reaches the page in these messages:
+
+- The `status` reply has `intake` (`{ fetched?, items, error? }`) and `projects` (each project key from kmalu.toml
+  with its GitHub repos, in kmalu.toml order). `projects` is there also without intake.
+- `{ type: "intake", intake }` is pushed to every page after each poll, good or failed.
+- The page sends `{ type: "intake_refresh" }` to poll now. The daemon answers `ok` at once; the `intake` push comes
+  when the poll ends.
+
+The shapes (`IntakeItem`, `IntakeState`) are in `src/daemon/protocol.ts`. Items never hold an issue's text, a PR's
+description or comments.
 
 The code is in `src/web/`.

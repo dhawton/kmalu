@@ -18,6 +18,7 @@ import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
+import type { IntakeSource } from "../intake";
 
 const running: Daemon[] = [];
 afterEach(async () => {
@@ -1607,5 +1608,77 @@ describe("temporary worker grants", () => {
     expect(grant.text).toContain("Inactive on the current backend (codex)");
     await d.runners.get("demo")!.whenIdle();
     expect(fakes.last("demo")!.access).toMatchObject({ readOnly: true, hosts: ["example.org"] });
+  });
+});
+
+describe("intake", () => {
+  const issue = {
+    __typename: "Issue", number: 7, title: "Fix the login", url: "https://github.com/acme/app/issues/7",
+    createdAt: "2026-12-01T09:00:00Z", updatedAt: "2026-12-20T09:00:00Z", repository: { nameWithOwner: "acme/app" },
+    author: { login: "sam" }, labels: { nodes: [] }, milestone: null, assignees: { nodes: [{ login: "alex" }] },
+  };
+  function source() {
+    const calls: string[] = [];
+    const s: IntakeSource = {
+      async search(q) {
+        calls.push(q);
+        return { data: { viewer: { login: "alex" }, search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue] } } };
+      },
+    };
+    return { s, calls };
+  }
+
+  test("status has intake and projects; intake_refresh polls and pushes; the timer stops with the daemon", async () => {
+    const config = workspace({ intake: [{ query: "is:open assignee:@me" }] });
+    git(config.workspace.projects.app!.folder, "remote", "add", "origin", "git@github.com:acme/app.git");
+    const src = source();
+    const fakes = new FakeAgents({ [ORCH]: async () => {} });
+    const { d } = await start(config, fakes, new FakeHerd(), { intakeSource: src.s, intakeIntervalMs: 40 });
+    await until(() => d.intake.state.items.length === 1);
+
+    const view = await connect(d.socketPath);
+    const got: DaemonMessage[] = [];
+    view.on((m) => got.push(m));
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    view.send({ type: "status" });
+    const st = await view.wait((m) => m.type === "status");
+    if (st.type !== "status") throw new Error();
+    expect(st.projects).toEqual([{ name: "app", repos: ["acme/app"] }]);
+    expect(st.intake?.items).toMatchObject([{ kind: "issue", repo: "acme/app", number: 7, project: "app", assignedToMe: true }]);
+    expect(st.intake?.fetched).toBeTruthy();
+
+    view.send({ type: "intake_refresh" });
+    expect(await view.wait((m) => m.type === "ok")).toEqual({ type: "ok", re: "intake_refresh" });
+    const push = await view.wait((m) => m.type === "intake");
+    if (push.type !== "intake") throw new Error();
+    expect(push.intake.items[0]!.url).toBe(issue.url);
+    expect(existsSync(join(config.dir, ".kmalu", "projects.json"))).toBe(true);
+    view.close();
+
+    await until(() => src.calls.length >= 3);
+    await d.stop();
+    await Bun.sleep(60);
+    const n = src.calls.length;
+    await Bun.sleep(150);
+    expect(src.calls.length).toBe(n);
+  });
+
+  test("no [[intake]] blocks: no search, items [], projects still listed", async () => {
+    const config = workspace();
+    const src = source();
+    const fakes = new FakeAgents({ [ORCH]: async () => {} });
+    const { d } = await start(config, fakes, new FakeHerd(), { intakeSource: src.s, intakeIntervalMs: 20 });
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    view.send({ type: "status" });
+    const st = await view.wait((m) => m.type === "status");
+    if (st.type !== "status") throw new Error();
+    expect(st.intake).toEqual({ items: [] });
+    expect(st.projects).toEqual([{ name: "app", repos: [] }]);
+    await Bun.sleep(80);
+    expect(src.calls).toEqual([]);
+    view.close();
   });
 });

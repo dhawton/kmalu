@@ -25,6 +25,15 @@ describe("config", () => {
     expect(c.models.chains.ui).toEqual(["astra", "sonnet"]);
   });
 
+  test("[[intake]]: default none; a query and an optional known project", () => {
+    expect(makeConfig({ providers: ["openai"] }).workspace.intake).toEqual([]);
+    const c = makeConfig({ providers: ["openai"], projects: { demo: { folder: "/tmp" } }, intake: [{ query: "is:pr is:open author:@me" }, { query: "is:issue", project: "demo" }] });
+    expect(c.workspace.intake).toEqual([{ query: "is:pr is:open author:@me" }, { query: "is:issue", project: "demo" }]);
+    expect(problems(() => makeConfig({ providers: ["openai"], intake: [{ query: "x", project: "nope" }] }))).toEqual(['kmalu.toml: intake.0.project: unknown project "nope"']);
+    expect(problems(() => makeConfig({ providers: ["openai"], intake: [{ query: " " }] })).join("\n")).toContain("intake.0.query");
+    expect(problems(() => makeConfig({ providers: ["openai"], intake: [{ query: "x", repo: "y" }] })).join("\n")).toContain("intake.0");
+  });
+
   test("[orchestrator] access defaults to tools, accepts full and rejects anything else", () => {
     expect(makeConfig({ providers: ["openai"] }).workspace.orchestrator).toEqual({ access: "tools", connectors: false, plans: "plans" });
     expect(makeConfig({ providers: ["openai"], orchestrator: {} }).workspace.orchestrator.access).toBe("tools");
