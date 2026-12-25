@@ -82,6 +82,12 @@ const ToolSchema = z.strictObject({
   input: z.string().min(1),
 });
 
+/** One GitHub search (`[[intake]]`). `project`: put every result in this project. */
+const IntakeSchema = z.strictObject({
+  query: z.string().trim().min(1).max(1000),
+  project: z.string().optional(),
+});
+
 /** A workspace's kmalu.toml. */
 export const WorkspaceSchema = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and dashes"),
@@ -103,6 +109,8 @@ export const WorkspaceSchema = z.strictObject({
     .optional(),
   guards: z.strictObject({ outward_actions: z.enum(["allow", "ask"]).default("allow") }).default({ outward_actions: "allow" }),
   tools: z.array(ToolSchema).default([]),
+  /** GitHub searches the daemon runs every 5 minutes for the web page and the orchestrator (`intake_list`). */
+  intake: z.array(IntakeSchema).default([]),
   /** The phone path (relay client). Off unless `enabled = true`. */
   relay: RelayConfigSchema.optional(),
   /**
@@ -167,3 +175,4 @@ export const WorkspaceSchema = z.strictObject({
 export type Workspace = z.infer<typeof WorkspaceSchema>;
 export type ProjectConfig = Workspace["projects"][string];
 export type ToolConfig = Workspace["tools"][number];
+export type IntakeConfig = Workspace["intake"][number];

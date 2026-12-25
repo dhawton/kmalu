@@ -23,6 +23,7 @@ kmalu web [dir]      open the web page the daemon serves (see web.md)
 | `router-state.json` | Route and request windows. |
 | `daemon.log` | Output of a daemon started by `kmalu start`. |
 | `web-sessions.json` | Web page sessions: SHA-256 of each cookie and its expiry. Mode 0600. See `web.md`. |
+| `projects.json` | GitHub intake results and each project's repos. Mode 0600. See "Intake". |
 
 ## Agents
 
@@ -196,6 +197,37 @@ to the orchestrator said "restart", and only once.
 Open views show `reconnecting` while the daemon is away and retry for up to 30 seconds. When it is back they follow
 the same agent again and show only transcript they have not shown. Text typed while the daemon was away is not sent.
 After 30 seconds the view restores the terminal and exits.
+
+## Intake
+
+The daemon runs GitHub searches for the web page and the orchestrator. Each workspace lists them in kmalu.toml:
+
+```toml
+[[intake]]
+query = "is:pr is:open author:@me"   # GitHub search syntax
+# project = "demo"                   # optional: put every result in this project
+```
+
+- The daemon polls at start, every 5 minutes, and when the page sends `intake_refresh`. No `[[intake]]` blocks: no
+  polling, and no items.
+- Each query is one GraphQL `search` through `gh api graphql`, with the owner's gh login (the daemon's environment).
+  It reads up to 300 results per query, in pages of 100.
+- kmalu asks only for the fields it shows: kind, repo, number, title, url, labels, milestone, assignees, author and
+  times. For PRs also draft, CI (the last commit's check rollup), review decision, mergeable and review requests.
+  It never asks for an issue's text, a PR's description or comments.
+- The results of all queries are merged, one item per url. Sort order: assigned to you, then needs you, then the
+  newest update first.
+- "Needs you" on a PR: `review` when a review is asked from your login. `lgtm` when you wrote it, it is not a draft,
+  CI passes and it is not approved yet. Only open PRs.
+- Project: the result goes to the project whose repo matches. kmalu reads the `origin` remote of each project folder
+  (for an umbrella, of each child repo), in ssh or https form. `project` on the block wins. No match: no project
+  ("Other" on the page).
+- The results and the project repos are saved in `.kmalu/projects.json`, so the page has data at once after a
+  restart.
+- A failed poll keeps the old items and sets `error` (one line). The next good poll clears it. Intake never stops
+  the daemon.
+- The orchestrator has the `intake_list` tool (`project`, `kind`: "issue" or "pr"). It gives a short table: kind,
+  repo#number, project, title and flags. To read one item, it uses `gh_read`.
 
 ## Health and covered escalation
 

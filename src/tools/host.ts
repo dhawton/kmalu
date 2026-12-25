@@ -67,6 +67,8 @@ export interface Host {
   gitFetch(input: { caller: string }): Promise<string>;
   /** Push the caller's task branch (never another branch) and open its PR, or update the open one's title and body. */
   ship(input: ShipInput): Promise<string>;
+  /** The GitHub intake as a short text table (kind, repo#number, title, flags). No bodies. */
+  intakeList(input: { project?: string; kind?: "issue" | "pr" }): Promise<string>;
 }
 
 export interface ShipInput {

@@ -98,6 +98,9 @@ function crossCheck({ workspace, models }: Config): string[] {
   for (const project of Object.keys(workspace.open_weights?.projects ?? {})) {
     if (!(project in workspace.projects)) out.push(`open_weights.projects.${project}: unknown project`);
   }
+  workspace.intake.forEach((b, i) => {
+    if (b.project !== undefined && !(b.project in workspace.projects)) out.push(`intake.${i}.project: unknown project "${b.project}"`);
+  });
   const names = new Set<string>();
   workspace.tools.forEach((t, i) => {
     if (names.has(t.name)) out.push(`tools.${i}.name: "${t.name}" is used twice`);

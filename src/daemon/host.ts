@@ -313,6 +313,10 @@ export class DaemonHost implements Host {
     return t;
   }
 
+  async intakeList(i: { project?: string; kind?: "issue" | "pr" }): Promise<string> {
+    return this.d.intake.list(i);
+  }
+
   async gitFetch(i: { caller: string }): Promise<string> {
     const t = this.workerTask(i.caller);
     if (typeof t === "string") return t;

@@ -10,6 +10,7 @@ export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
     "review_run", "workspace_read", "restart_daemon", "plan_start", "plan_save", "plan_done",
+    "intake_list",
   ],
   worker: ["request_grant", "report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
@@ -182,6 +183,13 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       `End planning mode when ${owner} says to start the work or that planning is done. From your next turn you run on the orchestrator model again. Save the final plan first. \`force: true\` ends it with no saved plan.`,
       z.object({ force: z.boolean().optional() }),
       (i) => host.planDone(i),
+    ),
+
+    define(
+      "intake_list",
+      "List the GitHub issues and PRs from the workspace's [[intake]] searches (polled every 5 minutes): kind, repo#number, project, title and flags (assigned to you, review asked, CI, review state). Titles only, no bodies: read one with gh_read. `project: \"\"` lists the ones in no project.",
+      z.object({ project: z.string().optional(), kind: z.enum(["issue", "pr"]).optional() }),
+      (i) => host.intakeList(i),
     ),
 
     // ---- worker and reviewer --------------------------------------------------------------------------------

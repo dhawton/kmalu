@@ -29,6 +29,7 @@ import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
 import { listenPlan } from "../web/listen";
 import { WebServer } from "../web/server";
+import { ghSource, Intake, type IntakeSource } from "../intake";
 
 export { CLI_PATH } from "../self";
 
@@ -63,6 +64,10 @@ export interface DaemonOptions {
   grantClock?: () => number;
   /** Where the web page's log lines go. Default: stderr (the daemon log). */
   webLog?: (line: string) => void;
+  /** Runs the intake searches. Default: `gh api graphql` through `exec`. */
+  intakeSource?: IntakeSource;
+  /** Intake poll period. Default 5 minutes. 0: no timer (the poll at start and `intake_refresh` still run). */
+  intakeIntervalMs?: number;
 }
 
 interface SavedAgent {
@@ -127,6 +132,8 @@ export class Daemon {
   private server?: SocketServer;
   /** The web page server, while it runs. */
   web?: WebServer;
+  /** GitHub intake ([[intake]] searches) and the project repos. */
+  intake!: Intake;
   private lock?: { release(): void };
   private healthTimer?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setInterval>;
@@ -233,6 +240,7 @@ export class Daemon {
     (this as { guard: OutwardGuard }).guard = new OutwardGuard(this.bus, this.config.workspace.guards.outward_actions);
     this.host = new DaemonHost(this, this.opts.exec ?? realExec, this.opts.herd ?? null);
     this.scriptTools = this.loadScriptTools();
+    this.makeIntake();
 
     const saved = this.loadState();
     if (!saved.agents.some((a) => a.id === ORCH)) {
@@ -283,6 +291,25 @@ export class Daemon {
     if (every > 0) this.healthTimer = setInterval(() => void this.checkHealth(), every);
     const retry = this.opts.retryFailedMs ?? 60_000;
     if (retry > 0) this.retryTimer = setInterval(() => this.retryFailed(), retry);
+    this.intake.start();
+  }
+
+  // ---- intake -----------------------------------------------------------------------------------------------------
+
+  /** Made before the socket opens (so `status` has it), started at the end of boot. */
+  private makeIntake() {
+    const exec = this.opts.exec ?? realExec;
+    this.intake = new Intake({
+      config: this.config,
+      file: join(this.dir, "projects.json"),
+      source: this.opts.intakeSource ?? ghSource(exec, this.config.dir),
+      exec,
+      intervalMs: this.opts.intakeIntervalMs,
+      onChange: (intake) => {
+        for (const c of this.views()) c.send({ type: "intake", intake });
+      },
+      log: (line) => console.error(line),
+    });
   }
 
   async stop(): Promise<void> {
@@ -292,6 +319,7 @@ export class Daemon {
     for (const cancel of this.confirmations.values()) cancel();
     clearInterval(this.healthTimer);
     clearInterval(this.retryTimer);
+    this.intake?.stop();
     try {
       const reviewsStopped = this.host?.stopAll();
       this.save();
@@ -888,7 +916,7 @@ export class Daemon {
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}) });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);
@@ -948,6 +976,9 @@ export class Daemon {
         }
         c.send({ type: "ok", re: "restart" });
         return;
+      case "intake_refresh":
+        void this.intake.refresh();
+        return c.send({ type: "ok", re: "intake_refresh" });
       case "web_login":
         if (c.state.kind !== "cli") return fail("CLI required");
         if (!this.web?.url) return fail("the web page is off. Set [web] listen in kmalu.toml, or see the daemon log");

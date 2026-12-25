@@ -53,6 +53,14 @@ access = "tools"                   # "full": the orchestrator runs commands and 
 [guards]
 outward_actions = "allow"          # "ask": every GitHub, mail or issue write waits for a human
 
+# GitHub intake: searches the daemon runs every 5 minutes with your gh login, for the web page and `intake_list`.
+# Results go to the project whose repo (origin remote) matches. Titles and states only, never issue or PR text.
+# [[intake]]
+# query   = "is:pr is:open author:@me"          # GitHub search syntax
+# [[intake]]
+# query   = "is:issue is:open assignee:@me"
+# project = "app"                               # optional: put every result in this project
+
 [[tools]]                          # own tools: a script, offered to the model as a tool
 name    = "morning_report"
 role    = "orchestrator"
