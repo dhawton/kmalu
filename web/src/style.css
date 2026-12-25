@@ -963,3 +963,57 @@ body:has(.expanded), body:has(dialog[open]) { overflow: hidden; }
 @media (max-width: 365px) {
   .navlink svg, .seg svg { display: none; }
 }
+
+#demand, .chartrow { font-variant-numeric: tabular-nums; }
+#demand .score { font-weight: 650; font-size: 16px; color: var(--fg); }
+.chartrow { padding: 20px; gap: 25px; align-items: stretch; }
+.chartrow h3 .counter { margin-left: 5px; }
+.history { margin-top: 8px; }
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 40%;
+}
+.metrics > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--sub);
+}
+.metrics strong { display: block; font-size: 22px; margin-top: 3px; }
+@media (max-width: 1150px) {
+  .chartrow { flex-direction: column; }
+  .chartrow .grow { flex: auto; }
+  #demand td, #demand th { padding-inline: 9px; }
+}
+@media (max-width: 1000px) {
+  #demand table, #demand tbody { display: block; white-space: normal; }
+  #demand thead { display: block; }
+  #demand .part-label { display: none; }
+  #demand th { padding: 0; border: 0; }
+  #demand thead tr { background: var(--raised); border-bottom: 1px solid var(--hair); }
+  #demand tr {
+    display: grid;
+    grid-template-columns: 1fr 40px 120px 46px;
+    align-items: center;
+    gap: 7px 8px;
+    padding: 12px 14px;
+  }
+  #demand .tr + .tr { border-top: 1px solid var(--hair); }
+  #demand td { padding: 0; border: 0; }
+  #demand th:not(:first-child), #demand .score, #demand .delta { text-align: center; }
+  #demand .line { grid-area: 1 / 3; }
+  #demand .delta { grid-area: 1 / 4; }
+  #demand .part { grid-column: 1 / -1; display: flex; justify-content: space-between; }
+  #demand .part::before { content: attr(data-label); color: var(--sub); font-size: 12px; }
+}
+@media (max-width: 600px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chartrow { padding: 12px; gap: 15px; }
+  #demand .seg button { padding-inline: 6px; }
+}

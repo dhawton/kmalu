@@ -1,7 +1,7 @@
 import { computed, reactive, ref } from "vue";
 import type {
   AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, IntakeItem, IntakeState,
-  OpenQuestion, ProjectRepos, QueueItem, TranscriptEntry,
+  Metrics, OpenQuestion, ProjectRepos, QueueItem, TranscriptEntry,
 } from "../../src/daemon/protocol";
 import { incomingItems, pullRequests } from "./flow";
 import { findAgent, modelName } from "../../src/view/adapter";
@@ -27,6 +27,7 @@ export const store = reactive({
   projects: [] as ProjectRepos[],
   queue: [] as QueueItem[],
   intake: { items: [] } as IntakeState,
+  metrics: undefined as Metrics | undefined,
   refreshing: false,
   questions: [] as OpenQuestion[],
   backends: [] as BackendHealth[],
@@ -138,11 +139,13 @@ export function receive(message: DaemonMessage) {
       store.agents = message.agents;
       store.projects = message.projects ?? [];
       store.queue = message.queue ?? [];
+      store.metrics = message.metrics;
       store.intake = message.intake ?? { items: [] };
       store.questions = message.questions;
       store.backends = message.backends ?? [];
       store.cooldowns = message.cooldowns ?? [];
       break;
+    case "metrics": store.metrics = message.metrics; break;
     case "queue": store.queue = message.items; break;
     case "intake": store.intake = message.intake; break;
     case "ok":

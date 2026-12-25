@@ -1,8 +1,9 @@
 // Run mock:web and dev:web in separate terminals, then open the Vite URL.
 import {
   PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type IntakeItem, type IntakeState,
-  type OpenQuestion, type ProjectRepos, type QueueItem, type QueueState, type TranscriptEntry,
+  type Metrics, type OpenQuestion, type ProjectRepos, type QueueItem, type QueueState, type TranscriptEntry,
 } from "../../src/daemon/protocol";
+import { demandParts } from "../../src/metrics/metrics";
 
 const ago = (minutes = 0) => new Date(Date.now() - minutes * 60000).toISOString();
 const workspace = "personal", machine = "laptop", owner = "demo";
@@ -71,6 +72,28 @@ add("work", pull.title, "review", { started: ago(80), pr: { repo: pull.repo, url
 add("work", "Save report filters", "next");
 add("work", "Rebuild search index", "dropped", { done: ago(90) });
 
+function metrics(): Metrics {
+  const parts = demandParts({
+    projects: projects.map(p => p.name), intake: intake.items, queue,
+    questions: questions.map(q => ({ project: agents.find(a => a.id === q.from)?.project ?? "" })),
+  });
+  const result: Metrics = { updated: ago(), demand: [], projects: [] };
+  for (const [project, counts] of parts) {
+    const score = Object.values(counts).reduce((a, b) => a + b, 0);
+    const history = project === "demo" ? [10, 9, 11, 8, 7, 9, 8, 8, 5, 6, 4, 5, 7]
+      : project === "work" ? [0, 0, 1, 0, 2, 1, 1, 2, 3, 5, 3, 2, 2]
+      : [2, 2, 1, 1, 0, 2, 1, 1, 3, 4, 2, 2, 1];
+    if (project || score) result.demand.push({ project, parts: counts, score, history: [...history, score] });
+    const items = intake.items.filter(i => i.project === project);
+    result.projects.push({
+      project, openIssues: items.filter(i => i.kind === "issue").length, openPrs: items.filter(i => i.kind === "pr").length,
+      started14: project ? 12 : 1, done14: project ? 9 : 1, merged14: project ? 7 : 0,
+      questionWaitMs14: project === "demo" ? 420000 : undefined,
+    });
+  }
+  return result;
+}
+
 function move(message: Extract<ClientMessage, { type: "queue_move" }>) {
   const q = queue.find(q => q.id === message.id);
   if (!q) return "Unknown queue item";
@@ -105,13 +128,15 @@ const server = Bun.serve({
       const m: ClientMessage = JSON.parse(String(data));
       const send = (message: DaemonMessage) => ws.send(JSON.stringify(message));
       const error = (message: string) => { send({ type: "error", re: m.type, message }); };
+      const pushMetrics = () => server.publish("updates", JSON.stringify({ type: "metrics", metrics: metrics() } satisfies DaemonMessage));
       const update = (message: DaemonMessage) => {
         send({ type: "ok", re: m.type });
         server.publish("updates", JSON.stringify(message));
+        if (message.type === "queue") pushMetrics();
       };
       switch (m.type) {
         case "status":
-          send({ type: "status", agents, questions, projects, intake, queue,
+          send({ type: "status", agents, questions, projects, intake, queue, metrics: metrics(),
             backends: [{ backend: "opencode", provider: "demo", ok: true, checkedAt: ago(4) }],
             cooldowns: [{ model: "Large", provider: "demo", until: ago(-10), reason: "rate_limit" }] });
           break;
@@ -144,7 +169,8 @@ const server = Bun.serve({
           break;
         case "user_reply":
           questions = questions.filter(q => q.id !== m.re);
-          send({ type: "questions", questions });
+          server.publish("updates", JSON.stringify({ type: "questions", questions }));
+          pushMetrics();
           send({ type: "notice", text: "Answered · " + m.text, at: ago() });
           break;
         case "input": {

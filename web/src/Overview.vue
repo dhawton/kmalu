@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { modelName } from "../../src/view/adapter";
 import { age, agentUrl, colors, incoming, stateName, store } from "./store";
 import Agents from "./Agents.vue";
+import Demand from "./Demand.vue";
 import FlowBoard from "./FlowBoard.vue";
 import IntakeTable from "./IntakeTable.vue";
 import Icon from "./Icon.vue";
@@ -50,6 +51,7 @@ const count = computed(() => failed.value.length + store.questions.length);
     </div>
   </section>
   <FlowBoard />
+  <Demand v-if="store.metrics" :rows="store.metrics.demand" />
   <section>
     <div class="sectionhead"><h2><Icon class="sub" name="inbox" :size="20" />Incoming<span class="counter">{{ incoming.length }}</span></h2></div>
     <IntakeTable mode="incoming" :items="incoming" />

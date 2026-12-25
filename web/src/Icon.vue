@@ -4,6 +4,7 @@ const paths = {
   layers: "M12 3 2 8l10 5 10-5z M2 12l10 5 10-5M2 16l10 5 10-5",
   down: "m6 9 6 6 6-6",
   x: "M6 6l12 12M6 18 18 6",
+  chart: "M4 20v-6m6 6V4m6 16V9m5 11v-4",
   board: "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2M9 3v18m6-18v18",
   list: "M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1",
   expand: "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
