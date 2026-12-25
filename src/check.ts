@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { CHAIN_NAMES, ConfigError, expandPath, loadConfig, type Config } from "./config";
 import { resolvePromptPath } from "./config/prompt-path";
 import { describe, resolveChain, type RouterState } from "./router";
+import { listenPlan, lowPortHint, type PortEnv } from "./web/listen";
 
 export interface CheckResult {
   ok: boolean;
@@ -10,17 +11,19 @@ export interface CheckResult {
   problems: string[];
   /** What each chain resolves to, per project. */
   report: string[];
+  /** Hints that do not fail the check (e.g. the web page cannot open its port on this machine). */
+  notes: string[];
 }
 
 const SCRIPT = /\.(ts|tsx|js|mjs|sh|py|rb)$/;
 
 /** `kmalu check`: schema, paths exist, tools exist, models known, chains non-empty after filters. */
-export async function check(dir: string, opts: { defaultsPath?: string; state?: RouterState } = {}): Promise<CheckResult> {
+export async function check(dir: string, opts: { defaultsPath?: string; state?: RouterState; portEnv?: PortEnv } = {}): Promise<CheckResult> {
   let config: Config;
   try {
     config = await loadConfig(dir, opts);
   } catch (e) {
-    if (e instanceof ConfigError) return { ok: false, problems: e.problems, report: [] };
+    if (e instanceof ConfigError) return { ok: false, problems: e.problems, report: [], notes: [] };
     throw e;
   }
   const problems = [...checkPaths(config), ...checkTools(config)];
@@ -40,7 +43,9 @@ export async function check(dir: string, opts: { defaultsPath?: string; state?: 
       if (!candidates.length) problems.push(`chain "${chain}" is empty for ${project ? `project ${project}` : "the profile"}`);
     }
   }
-  return { ok: problems.length === 0, problems, report };
+  const plan = listenPlan(config.workspace.web.listen);
+  const hint = plan ? lowPortHint(plan.ports[0]!, opts.portEnv) : null;
+  return { ok: problems.length === 0, problems, report, notes: hint ? [hint] : [] };
 }
 
 function isDir(p: string) {

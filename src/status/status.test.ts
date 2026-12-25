@@ -85,6 +85,7 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
           if (msg.type === "status") {
             peer.write(JSON.stringify({
               type: "status", agents: [agent], questions: [question], backends: [backend], cooldowns: [cooldown], orchestratorAccess: "full",
+              web: "http://localhost:3860",
             }) + "\n");
           }
         });
@@ -95,13 +96,13 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
   try {
     const json = JSON.parse(await status("--json"));
     expect(seen).toEqual([{ type: "hello", v: PROTOCOL_VERSION, client: "cli" }, { type: "status" }]);
-    expect(json).toMatchObject({ daemonRunning: true, agents: [agent], cooldowns: [cooldown], questions: [question] });
+    expect(json).toMatchObject({ daemonRunning: true, agents: [agent], cooldowns: [cooldown], questions: [question], web: "http://localhost:3860" });
     expect(json.backends).toContainEqual(backend);
     // The running daemon's mode wins over the file (the file says tools).
     expect(json.orchestratorAccess).toBe("full");
     const human = await status();
     for (const text of ["Review changes", "client-a", "Sol / sol / high", "working", "quota remaining 0",
-      `resets ${time}`, `until ${time}`, `last activity ${time}`, "Continue?", "1. Yes"]) {
+      `resets ${time}`, `until ${time}`, `last activity ${time}`, "Continue?", "1. Yes", "web: http://localhost:3860"]) {
       expect(human).toContain(text);
     }
   } finally {

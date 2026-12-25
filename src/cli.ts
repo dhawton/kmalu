@@ -21,6 +21,7 @@ const USAGE = `usage:
   kmalu start [dir]                          start the daemon in the background and open the orchestrator view
   kmalu stop [dir]                           stop the daemon and all its agents
   kmalu restart [dir]                        restart the daemon on the installed binary; agents and asks come back
+  kmalu web [dir] [--no-open]                open the web page (a one-time login link; needs the daemon)
   kmalu daemon [dir]                         run the daemon in the foreground (one per workspace)
   kmalu tools                                MCP tool relay that backends start (needs KMALU_SOCKET, KMALU_TOKEN_FILE)`;
 
@@ -41,6 +42,7 @@ export async function main(argv: string[], out = console.log, err = console.erro
       const dir = resolve(rest[0] ?? ".");
       const r = await check(dir, { state: new FileState(statePath(dir)).load() });
       if (r.report.length) out(`chains for ${dir}:\n${r.report.join("\n")}`);
+      for (const note of r.notes) out(`note: ${note}`);
       if (!r.ok) {
         err(`kmalu check: ${r.problems.length} problem(s):\n${r.problems.map((p) => `  ${p}`).join("\n")}`);
         return 1;
@@ -111,6 +113,10 @@ export async function main(argv: string[], out = console.log, err = console.erro
     case "tools": {
       const { relayMain } = await import("./daemon/relay");
       return relayMain();
+    }
+    case "web": {
+      const { webMain } = await import("./web/command");
+      return webMain(rest, out, err);
     }
     case "view": {
       const { viewMain } = await import("./view/command");

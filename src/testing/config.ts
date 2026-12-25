@@ -4,7 +4,8 @@ export const defaultsRaw = Bun.TOML.parse(await Bun.file(DEFAULTS_PATH).text());
 
 /** A config in memory: the default roster plus a kmalu.toml given as an object. */
 export function makeConfig(workspace: Record<string, unknown>, dir = "/tmp/kmalu-test"): Config {
-  return parseConfig(dir, { name: "test", prompt: "AGENTS.md", ...workspace }, defaultsRaw);
+  // Tests never serve the web page unless they ask (no fixed ports in tests).
+  return parseConfig(dir, { name: "test", prompt: "AGENTS.md", web: { listen: "off" }, ...workspace }, defaultsRaw);
 }
 
 export const ALL = ["openai", "anthropic", "openrouter", "opencode-go"];

@@ -1,6 +1,7 @@
 // The kmalu daemon: one process per workspace. It holds the bus, the router, every agent's loop and the socket that
 // views and tool relays connect to.
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { ClaudeBackend } from "../backend/claude";
 import { CodexBackend } from "../backend/codex";
@@ -25,6 +26,9 @@ import { checkPlanPath, writeWorkspaceMarkdown } from "../tools/workspace-files"
 import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
 import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
+import { formatVersion, getVersion } from "../version";
+import { listenPlan } from "../web/listen";
+import { WebServer } from "../web/server";
 
 export { CLI_PATH } from "../self";
 
@@ -57,6 +61,8 @@ export interface DaemonOptions {
   platform?: string;
   cgroup?: string;
   grantClock?: () => number;
+  /** Where the web page's log lines go. Default: stderr (the daemon log). */
+  webLog?: (line: string) => void;
 }
 
 interface SavedAgent {
@@ -119,6 +125,8 @@ export class Daemon {
   private tools = new Map<string, Map<string, ToolDef>>();
   private calls = new Map<string, AbortController>();
   private server?: SocketServer;
+  /** The web page server, while it runs. */
+  web?: WebServer;
   private lock?: { release(): void };
   private healthTimer?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setInterval>;
@@ -170,6 +178,40 @@ export class Daemon {
       }
       throw e;
     }
+    this.startWeb();
+  }
+
+  /** The web page. It never stops the daemon: a port it cannot open is logged and the daemon runs without it. */
+  private startWeb() {
+    const log = this.opts.webLog ?? ((line: string) => console.error(line));
+    let plan;
+    try {
+      plan = listenPlan(this.config.workspace.web.listen);
+    } catch (e) {
+      log(`kmalu web: ${(e as Error).message}. Running without the web page.`);
+      return;
+    }
+    if (!plan) return;
+    const web = new WebServer({
+      plan,
+      dir: this.dir,
+      log,
+      bridge: {
+        open: (c) => this.onClient(c, { type: "hello", v: PROTOCOL_VERSION, client: "view" }),
+        message: (c, m) => this.onClient(c, m),
+        closed: (c) => this.onClosed(c),
+      },
+      info: () => ({
+        workspace: this.config.workspace.name,
+        profile: this.config.workspace.name,
+        owner: this.owner,
+        machine: hostname(),
+        version: formatVersion(getVersion()),
+        pid: process.pid,
+        workspaces: [{ name: this.config.workspace.name, machine: hostname(), local: true }],
+      }),
+    });
+    if (web.start()) this.web = web;
   }
 
   private async boot() {
@@ -260,6 +302,8 @@ export class Daemon {
       this.save();
     } finally {
       // Release the socket and the lock even when a step failed, so a replacement is not left waiting.
+      this.web?.stop();
+      this.web = undefined;
       this.server?.stop();
       this.lock?.release();
       this.stoppedPromise.resolve();
@@ -844,7 +888,7 @@ export class Daemon {
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}) });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);
@@ -904,6 +948,10 @@ export class Daemon {
         }
         c.send({ type: "ok", re: "restart" });
         return;
+      case "web_login":
+        if (c.state.kind !== "cli") return fail("CLI required");
+        if (!this.web?.url) return fail("the web page is off. Set [web] listen in kmalu.toml, or see the daemon log");
+        return c.send({ type: "web_login", url: this.web.loginUrl() });
       default:
         return fail(`a ${String(c.state.kind)} client cannot send ${m.type}`);
     }
