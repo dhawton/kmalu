@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref, watchEffect } from "vue";
+import { computed, ref, watchEffect } from "vue";
 import logo from "../../assets/logo.svg";
-import { age, connect, follow, now, store } from "./store";
+import { age, connect, follow, now, prs, send, store } from "./store";
 import Agent from "./Agent.vue";
 import Health from "./Health.vue";
 import Icon from "./Icon.vue";
+import IntakeTable from "./IntakeTable.vue";
+import Project from "./Project.vue";
 import Overview from "./Overview.vue";
 
 const light = ref(localStorage.getItem("theme") === "light");
@@ -13,13 +15,26 @@ watchEffect(() => {
   localStorage.setItem("theme", light.value ? "light" : "dark");
 });
 
-const health = ref(false);
+const page = ref("Overview");
+const project = ref("");
+const github = computed(() => {
+  const { error, fetched } = store.intake;
+  if (error) return error;
+  if (store.refreshing) return "Refreshing…";
+  if (!fetched) return "";
+  const time = age(fetched);
+  return time === "now" ? "just now" : time.replace(/m$/, " min") + " ago";
+});
 function route() {
-  const id = location.hash.match(/^#\/agent\/([^/]+)$/)?.[1];
-  health.value = location.hash === "#/health";
-  try { follow(id ? decodeURIComponent(id) : ""); }
-  catch { follow(""); }
-  document.title = "kmalu · " + (store.agentId || (health.value ? "Health" : "Overview"));
+  const match = location.hash.match(/^#\/(agent|project)\/([^/]*)$/);
+  let name = "";
+  try { name = decodeURIComponent(match?.[2] ?? ""); }
+  catch { name = ""; }
+  follow(match?.[1] === "agent" ? name : "");
+  project.value = name;
+  page.value = match?.[1] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
+    : location.hash === "#/health" ? "Health" : "Overview";
+  document.title = "kmalu · " + (name || (page.value === "Project" ? "Other" : page.value));
   window.scrollTo(0, 0);
 }
 route();
@@ -37,10 +52,16 @@ connect();
         <span v-if="store.info" class="badge mint">{{ store.info.workspace }}</span>
         <div class="sep"></div>
         <nav>
-          <a class="navlink" :class="{active: !store.agentId && !health}" href="#/"><Icon name="grid" />Overview</a>
-          <a class="navlink" :class="{active: health}" href="#/health"><Icon name="pulse" />Health</a>
+          <a class="navlink" :class="{active: !store.agentId && page === 'Overview'}" href="#/"><Icon name="grid" />Overview</a>
+          <a class="navlink" :class="{active: page === 'Pull requests'}" href="#/prs"><Icon name="pr" />Pull requests<span class="counter">{{ prs.length }}</span></a>
+          <a class="navlink" :class="{active: page === 'Health'}" href="#/health"><Icon name="pulse" />Health</a>
         </nav>
         <div class="flex tools">
+          <div class="flex github sub small">
+            <span :class="{red: store.intake.error}" :title="store.intake.error ?? store.intake.fetched">GitHub {{ github }}</span>
+            <button class="iconbtn ghost" aria-label="Refresh GitHub" :disabled="!store.live || store.refreshing"
+              @click="store.refreshing = send({ type: 'intake_refresh' })"><Icon name="refresh" /></button>
+          </div>
           <span class="flex live sub" role="status"><i class="dot online" :class="store.live ? 'green' : 'amber'"></i>
             {{ store.live ? "Live" : "Offline, reconnecting" }}
           </span>
@@ -53,7 +74,12 @@ connect();
     <div class="frame">
       <main v-if="store.ready">
         <Agent v-if="store.agentId" :key="store.agentId" />
-        <Health v-else-if="health" />
+        <Health v-else-if="page === 'Health'" />
+        <Project v-else-if="page === 'Project'" :key="project" :name="project" />
+        <template v-else-if="page === 'Pull requests'">
+          <h1 class="pagehead flex">Pull requests<span class="counter">{{ prs.length }}</span></h1>
+          <IntakeTable mode="prs" :items="prs" />
+        </template>
         <Overview v-else />
         <section v-if="store.notices.length">
           <div class="sectionhead"><h2><Icon name="inbox" />Notices</h2></div>

@@ -1,5 +1,8 @@
 // Run mock:web and dev:web in separate terminals, then open the Vite URL.
-import { PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type OpenQuestion, type TranscriptEntry } from "../../src/daemon/protocol";
+import {
+  PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type IntakeItem, type IntakeState,
+  type OpenQuestion, type ProjectRepos, type QueueItem, type QueueState, type TranscriptEntry,
+} from "../../src/daemon/protocol";
 
 const ago = (minutes = 0) => new Date(Date.now() - minutes * 60000).toISOString();
 const workspace = "personal", machine = "laptop", owner = "demo";
@@ -24,6 +27,64 @@ const entries: TranscriptEntry[] = [
   { ts: ago(3), type: "turn_end", stopReason: "done" },
 ];
 
+const projects: ProjectRepos[] = [
+  { name: "demo", repos: ["demo/importer"] },
+  { name: "work", repos: ["demo/dashboard"] },
+];
+
+function item(project: string, number: number, title: string, extra: Partial<IntakeItem> = {}): IntakeItem {
+  const repo = projects.find(p => p.name === project)?.repos[0] ?? "demo/tools";
+  const kind = extra.ci ? "pr" : "issue";
+  return { kind, project, repo, number, title, url: `https://github.com/${repo}/${kind === "pr" ? "pull" : "issues"}/${number}`,
+    author: "contributor", labels: [], assignees: [], assignedToMe: false, created: ago(number * 20), updated: ago(number), ...extra };
+}
+const assigned = { assignedToMe: true, assignees: [owner] };
+const issue = item("demo", 36, "Handle empty columns", { labels: ["bug"] });
+const pull = item("work", 57, "Show import history", { ci: "passing", review: "approved", mergeable: "yes" });
+const intake: IntakeState = {
+  fetched: ago(3),
+  items: [
+    item("demo", 42, "Preview the first ten rows", { ...assigned, labels: ["feature"], milestone: "v2" }),
+    item("work", 12, "Paginate long reports", { ci: "pending", review: "review_required", mergeable: "unknown", needsMe: "review" }),
+    item("demo", 47, "Support tab separators", { author: owner, ci: "passing", review: "none", mergeable: "yes", needsMe: "lgtm" }),
+    item("", 14, "Document setup steps", { labels: ["docs"] }),
+    item("work", 25, "Fix keyboard navigation", { ci: "failing", review: "changes_requested", mergeable: "no" }),
+    issue, pull,
+    item("", 98, "Update test fixtures", { draft: true, ci: "none", review: "none", mergeable: "unknown" }),
+  ],
+};
+
+let sequence = 0;
+const queue: QueueItem[] = [];
+function add(project: string, title: string, state: QueueState, extra: Partial<QueueItem> = {}) {
+  const id = "q" + ++sequence;
+  const order = Math.max(-1, ...queue.filter(q => q.state === state).map(q => q.order)) + 1;
+  queue.push({ id, project, title, state, order,
+    source: { kind: "asked" }, addedBy: "orchestrator", added: ago(320), ...extra });
+}
+add("demo", "Validate file headers", "done", { done: ago(36) });
+add("demo", "Check imported rows", "working", { task: "t1", agent: "w1", started: ago(14) });
+add("demo", issue.title, "next", { source: { kind: "issue", repo: issue.repo, url: issue.url, number: issue.number } });
+add("demo", "Benchmark large files", "queued", { source: { kind: "plan", file: "performance.md" } });
+add("demo", "Add a sample file", "queued");
+add("work", pull.title, "review", { started: ago(80), pr: { repo: pull.repo, url: pull.url, number: pull.number } });
+add("work", "Save report filters", "next");
+add("work", "Rebuild search index", "dropped", { done: ago(90) });
+
+function move(message: Extract<ClientMessage, { type: "queue_move" }>) {
+  const q = queue.find(q => q.id === message.id);
+  if (!q) return "Unknown queue item";
+  const state = message.state ?? q.state;
+  if (message.state === "working") return "Start a task to move to working";
+  const group = queue.filter(other => other !== q && other.state === state).sort((a, b) => a.order - b.order);
+  const index = message.before ? group.findIndex(other => other.id === message.before) : group.length;
+  if (index < 0) return "Expected another item in the same state";
+  q.state = state;
+  q.done = state === "done" || state === "dropped" ? ago() : undefined;
+  group.splice(index, 0, q);
+  group.forEach((other, i) => other.order = i);
+}
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.KMALU_WEB_PORT ?? 3860),
@@ -37,16 +98,42 @@ const server = Bun.serve({
   websocket: {
     data: {} as { agent: string },
     open(ws) {
+      ws.subscribe("updates");
       ws.send(JSON.stringify({ type: "welcome", v: PROTOCOL_VERSION, workspace, profile: workspace, pid: process.pid, owner } satisfies DaemonMessage));
     },
     async message(ws, data) {
       const m: ClientMessage = JSON.parse(String(data));
       const send = (message: DaemonMessage) => ws.send(JSON.stringify(message));
+      const error = (message: string) => { send({ type: "error", re: m.type, message }); };
+      const update = (message: DaemonMessage) => {
+        send({ type: "ok", re: m.type });
+        server.publish("updates", JSON.stringify(message));
+      };
       switch (m.type) {
         case "status":
-          send({ type: "status", agents, questions,
+          send({ type: "status", agents, questions, projects, intake, queue,
             backends: [{ backend: "opencode", provider: "demo", ok: true, checkedAt: ago(4) }],
             cooldowns: [{ model: "Large", provider: "demo", until: ago(-10), reason: "rate_limit" }] });
+          break;
+        case "queue_add": {
+          if (!m.title.trim() || m.title.length > 200 || /[\r\n]/.test(m.title)) return error("Invalid title");
+          if (m.project && !projects.some(p => p.name === m.project)) return error("Unknown project");
+          const existing = queue.find(q => q.source.url === m.source?.url && q.state !== "done" && q.state !== "dropped");
+          if (m.source?.url && existing) return error("already in the queue as " + existing.id);
+          add(m.project, m.title.trim(), m.state ?? "queued", { source: m.source ?? { kind: "asked" }, addedBy: "user", added: ago() });
+          update({ type: "queue", items: queue });
+          break;
+        }
+        case "queue_move": {
+          const problem = move(m);
+          if (problem) return error(problem);
+          update({ type: "queue", items: queue });
+          break;
+        }
+        case "intake_refresh":
+          intake.fetched = ago();
+          delete intake.error;
+          update({ type: "intake", intake });
           break;
         case "subscribe":
           ws.data.agent = m.agent;
