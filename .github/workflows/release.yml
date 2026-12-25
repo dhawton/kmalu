@@ -27,6 +27,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test src
       - run: bun run typecheck
+      - run: bun run build:web
       - name: Build standalone binaries
         run: |
           bun scripts/generate-version.ts

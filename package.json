@@ -9,7 +9,11 @@
   },
   "scripts": {
     "test": "bun test src",
-    "typecheck": "bunx tsc --noEmit"
+    "typecheck": "bunx tsc --noEmit",
+    "build:web": "bun scripts/build-web.ts",
+    "dev:web": "vite web --config web/vite.config.ts",
+    "mock:web": "bun web/dev/mock.ts",
+    "typecheck:web": "bun web/typecheck.cjs --noEmit -p web"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -18,6 +22,11 @@
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "@types/bun": "latest",
-    "typescript": "^7"
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "^7",
+    "typescript6": "npm:typescript@6.0.3",
+    "vite": "8.4.2",
+    "vue": "3.5.47",
+    "vue-tsc": "3.4.1"
   }
 }

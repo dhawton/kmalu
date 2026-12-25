@@ -62,6 +62,14 @@ try {
     if (info.status !== 200 || body.workspace !== "smoke") throw new Error(`/api/info: got ${info.status} ${JSON.stringify(body)}`);
     const anon = await fetch(`${web}/api/info`);
     if (anon.status !== 401) throw new Error(`/api/info without a session: expected 401, got ${anon.status}`);
+    const page = await fetch(`${web}/`, { headers: { Cookie: cookie } });
+    const html = await page.text();
+    const script = html.match(/<script[^>]+src="(\/assets\/[^"]+\.js)"/)?.[1];
+    if (page.status !== 200 || !html.includes('id="app"') || !script) throw new Error("expected the built Vue page at /");
+    const js = await fetch(web + script, { headers: { Cookie: cookie } });
+    if (js.status !== 200 || !js.headers.get("content-type")?.includes("javascript") || !(await js.text()).length) {
+      throw new Error(`expected JavaScript at ${script}`);
+    }
     console.log(`smoke: web ok (${web})`);
   }
 

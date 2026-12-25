@@ -20,6 +20,8 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      - run: bun run typecheck:web
+      - run: bun run build:web
       - run: bun test src
       - run: bun run typecheck
       - name: Smoke test the standalone binary
