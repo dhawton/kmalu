@@ -76,12 +76,15 @@ in kmalu.toml: `lgtm = "comment"` posts `/lgtm` (default), `"merge"` runs `gh pr
 
 The orchestrator can call `workspace_read` with no arguments to list the workspace root, with
 `{ "path": "notes", "list": true }` to list a subfolder, or with `{ "path": "notes/spec.md" }` to read a file.
+A file over 64 KiB (up to 4 MiB) comes in parts of up to 64 KiB. The last line of each part says which lines it holds
+and where the next part starts ("[lines 1-949 of 1166. Read on with offset 950.]"). `offset` (first line, from 1) and
+`limit` (lines) read any part of any file. A listing marks such files "read in parts".
 In an umbrella project (`umbrella = true`) `task_start` takes `repo`, a direct child folder that is a Git repo; the worktree and branch come from it. A read-only task may omit `repo` and then runs in the umbrella folder with no worktree and no branch.
 
 Use `attach` on `task_start` to append up to eight explicitly named workspace files to the worker brief.
 Paths are relative to the daemon workspace. Listing, reading, and attaching exclude `.kmalu`, symbolic links,
 and protected key and login paths. Follow the workspace's `AGENTS.md` restrictions when selecting files.
-Files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 128 KiB combined.
+Attached files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 128 KiB combined.
 
 ## Worker sandboxes
 

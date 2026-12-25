@@ -266,9 +266,9 @@ export class DaemonHost implements Host {
       .join("\n");
   }
 
-  async workspaceRead(i: { path?: string; list?: boolean }): Promise<string> {
+  async workspaceRead(i: { path?: string; list?: boolean; offset?: number; limit?: number }): Promise<string> {
     if (i.list || i.path === undefined) return listWorkspace(this.d.config.dir, i.path);
-    return readWorkspaceFile(this.d.config.dir, i.path);
+    return readWorkspaceFile(this.d.config.dir, i.path, { offset: i.offset, limit: i.limit });
   }
 
   // ---- GitHub -------------------------------------------------------------------------------------------------------

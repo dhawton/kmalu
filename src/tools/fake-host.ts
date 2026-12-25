@@ -26,7 +26,7 @@ export class FakeHost implements Host {
     this.rec("ghRead", i);
     return `gh ${i.kind} ${i.action} ${i.number ?? ""}`.trim();
   }
-  async workspaceRead(i: { path?: string; list?: boolean }) {
+  async workspaceRead(i: { path?: string; list?: boolean; offset?: number; limit?: number }) {
     this.rec("workspaceRead", i);
     return `workspace ${i.list ? "list" : "read"} ${i.path ?? "."}`;
   }

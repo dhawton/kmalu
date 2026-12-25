@@ -47,7 +47,7 @@ export interface Host {
   /** Read-only GitHub query. */
   ghRead(input: GhReadInput): Promise<string>;
   /** Read-only: list a workspace folder (no `path` = the root) or read one text file of the workspace. */
-  workspaceRead(input: { path?: string; list?: boolean }): Promise<string>;
+  workspaceRead(input: { path?: string; list?: boolean; offset?: number; limit?: number }): Promise<string>;
   /** True only when the user said "lgtm <pr>" for this PR number. */
   prApproved(pr: number, repo?: string): Promise<boolean>;
   /** Does the project's `lgtm` action (comment, merge or off). */
