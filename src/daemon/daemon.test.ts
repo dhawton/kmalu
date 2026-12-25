@@ -13,6 +13,7 @@ import { CLI_PATH, Daemon, DaemonLockedError, defaultBackend, type DaemonOptions
 import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
+import { planMain } from "./command";
 import { daemonCommand } from "./launch";
 import { fill, ORCHESTRATOR_QUEUE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
@@ -569,6 +570,8 @@ describe("daemon", () => {
     await until(() => d.questions().length === 1);
     const q = d.questions()[0]!;
     expect(q.options).toEqual(["yes", "no"]);
+    expect(q).toMatchObject({ kind: "approval", agent: ORCH, from: ORCH, tool: "mail_reply" });
+    expect(q.input).toContain('"body": "hi"');
     expect(q.text).toContain('run "mail_reply"');
     expect(q.text).toContain("Your organization requires approval for this tool");
     expect(q.text).toContain('"body": "hi"');
@@ -582,6 +585,13 @@ describe("daemon", () => {
     d.userReply(d.questions()[0]!.id, "no");
     await until(() => answers.length === 2);
     expect(answers[1]).toEqual({ allow: false, message: "The user said no." });
+
+    // A no may carry a reason for the agent.
+    d.userInput(ORCH, "send a third time");
+    await until(() => d.questions().length === 1);
+    d.userReply(d.questions()[0]!.id, "no: wait for the review");
+    await until(() => answers.length === 3);
+    expect(answers[2]).toEqual({ allow: false, message: "The user said no: wait for the review" });
     await d.runners.get(ORCH)!.whenIdle();
     // The answers went to the waiting tool calls; the orchestrator got no reply message.
     expect(fakes.inputs(ORCH).some((i) => i.includes("reply"))).toBe(false);
@@ -607,6 +617,8 @@ describe("daemon", () => {
     await until(() => d.questions().length === 2);
     const [q1, q2] = d.questions();
     expect(q1).toMatchObject({ text: "#7: Close #7?", options: ["Keep open: A worker finishes it.", "Close"] });
+    // Claude's question tool stays a normal question.
+    expect(q1!.kind).toBeUndefined();
     expect(q2!.options).toEqual(["a", "b", "c"]);
     d.userReply(q1!.id, "Keep open: A worker finishes it.");
     expect(answers).toEqual([]);
@@ -1009,6 +1021,90 @@ describe("daemon", () => {
     expect(seen.at(-1)!.key).toBe("sol");
     expect(fakes.last(ORCH)!.starts.at(-1)!.systemPrompt).not.toContain("Planning mode");
     expect(again.d.bus.log.read().some((e) => e.kind === "event" && e.text.includes("Opus planning mode off, now Sol"))).toBe(true);
+  });
+
+  test("planning mode from a view: plan_start and plan_done run the daemon code, errors come back, status and pushes follow", async () => {
+    const config = workspace();
+    const inputs: string[] = [];
+    const fakes = new FakeAgents({ [ORCH]: async (t) => void inputs.push(t.input.split("\n\n").at(-1)!) });
+    const { d } = await start(config, fakes);
+    const orch = d.runners.get(ORCH)!;
+    const view = await connect(d.socketPath);
+    const got: DaemonMessage[] = [];
+    view.on((m) => got.push(m));
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    const reply = async (m: Parameters<typeof view.send>[0]) => {
+      const n = got.length;
+      view.send(m);
+      await until(() => got.slice(n).some((x) => (x.type === "ok" || x.type === "error") && x.re === m.type), `reply to ${m.type}`);
+      return got.slice(n).find((x) => (x.type === "ok" || x.type === "error") && x.re === m.type)!;
+    };
+    const status = async () => {
+      const n = got.length;
+      view.send({ type: "status" });
+      await until(() => got.slice(n).some((x) => x.type === "status"));
+      return got.slice(n).find((x) => x.type === "status") as Extract<DaemonMessage, { type: "status" }>;
+    };
+
+    expect((await status()).planning).toBeUndefined();
+    expect(await reply({ type: "plan_done" })).toMatchObject({ type: "error", message: "Planning mode is off." });
+    expect(await reply({ type: "plan_start", topic: "  " })).toMatchObject({ type: "error" });
+    expect(await reply({ type: "plan_start", topic: "Login", file: "../x.md" })).toMatchObject({ type: "error" });
+
+    // Start: the orchestrator gets the opening input; the views get a planning push.
+    expect(await reply({ type: "plan_start", topic: "Login flow" })).toEqual({ type: "ok", re: "plan_start" });
+    const push = got.find((m) => m.type === "planning");
+    expect(push).toMatchObject({ type: "planning", planning: { topic: "Login flow" } });
+    const file = d.planning!.file;
+    expect(push).toMatchObject({ planning: { file, since: d.planning!.since } });
+    expect((await status()).planning).toEqual({ topic: "Login flow", file, since: d.planning!.since });
+    await until(() => inputs.some((i) => i.includes("planning mode is on (Alex started it). Topic: Login flow")), "opening input");
+    await orch.whenIdle();
+    expect(d.status().find((a) => a.id === ORCH)!.model).toMatchObject({ key: "opus", mode: "planning" });
+
+    expect(await reply({ type: "plan_start", topic: "Other" })).toMatchObject({ type: "error", message: expect.stringContaining("on already for: Login flow") });
+    // Not saved: refused with the reason; planning stays on.
+    expect(await reply({ type: "plan_done" })).toMatchObject({ type: "error", message: expect.stringContaining("not saved") });
+    expect(d.planning?.topic).toBe("Login flow");
+
+    // Saved: the orchestrator is told to start the work for the plan.
+    d.planSave("# Login\n");
+    let n = got.length;
+    expect(await reply({ type: "plan_done" })).toEqual({ type: "ok", re: "plan_done" });
+    expect(got.slice(n).find((m) => m.type === "planning")).toEqual({ type: "planning", planning: null });
+    expect(d.planning).toBeUndefined();
+    expect(orch.assignment).toEqual({ chain: "orchestrator" });
+    await until(() => inputs.some((i) => i.includes(`Alex ended planning mode for: Login flow. Start the work for the plan now with task_start, with "${file}" in attach.`)), "start work input");
+    await orch.whenIdle();
+    expect((await status()).planning).toBeUndefined();
+
+    // Force drops an unsaved plan, and the orchestrator is told not to start work.
+    expect(await reply({ type: "plan_start", topic: "Search" })).toEqual({ type: "ok", re: "plan_start" });
+    await orch.whenIdle();
+    n = got.length;
+    expect(await reply({ type: "plan_done", force: true })).toEqual({ type: "ok", re: "plan_done" });
+    expect(got.slice(n).find((m) => m.type === "planning")).toEqual({ type: "planning", planning: null });
+    await until(() => inputs.some((i) => i.includes("Alex dropped the plan for: Search")), "drop input");
+    view.close();
+  });
+
+  test("kmalu plan start and done talk to the daemon; errors and bad usage exit non-zero", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({ [ORCH]: async () => {} });
+    const { d } = await start(config, fakes);
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (...args: string[]) => planMain(args, (l) => out.push(l), (l) => err.push(l));
+    expect(await run("start")).toBe(2);
+    expect(await run("done", "--file", "x.md")).toBe(2);
+    expect(await run("start", "Search", "--file", "plans/search.md", config.dir)).toBe(0);
+    expect(out.at(-1)).toBe("kmalu: planning mode is on: Search (plan file plans/search.md)");
+    expect(d.planning?.file).toBe("plans/search.md");
+    expect(await run("done", config.dir)).toBe(1);
+    expect(err.at(-1)).toContain("not saved");
+    expect(await run("done", "--force", config.dir)).toBe(0);
+    expect(d.planning).toBeUndefined();
   });
 
   test("covered escalation: a stuck worker on GLM with OpenAI and Anthropic out moves to Grok high", async () => {

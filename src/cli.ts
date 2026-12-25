@@ -22,6 +22,8 @@ const USAGE = `usage:
   kmalu stop [dir]                           stop the daemon and all its agents
   kmalu restart [dir]                        restart the daemon on the installed binary; agents and asks come back
   kmalu web [dir] [--no-open]                open the web page (a one-time login link; needs the daemon)
+  kmalu plan start "<topic>" [--file x.md] [dir]  start planning mode with the orchestrator (needs the daemon)
+  kmalu plan done [--force] [dir]            end planning mode: start the work, or drop the plan with --force
   kmalu daemon [dir]                         run the daemon in the foreground (one per workspace)
   kmalu tools                                MCP tool relay that backends start (needs KMALU_SOCKET, KMALU_TOKEN_FILE)`;
 
@@ -117,6 +119,10 @@ export async function main(argv: string[], out = console.log, err = console.erro
     case "web": {
       const { webMain } = await import("./web/command");
       return webMain(rest, out, err);
+    }
+    case "plan": {
+      const { planMain } = await import("./daemon/command");
+      return planMain(rest, out, err);
     }
     case "view": {
       const { viewMain } = await import("./view/command");

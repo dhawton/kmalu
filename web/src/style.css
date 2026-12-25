@@ -1017,3 +1017,25 @@ body:has(.expanded), body:has(dialog[open]) { overflow: hidden; }
   .chartrow { padding: 12px; gap: 15px; }
   #demand .seg button { padding-inline: 6px; }
 }
+
+/* Approvals and planning mode */
+.toolname { color: var(--amber); }
+.toolinput { margin-top: 6px; }
+pre.toolinput, .toolinput pre {
+  background: var(--bg);
+  border-radius: 7px;
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow: auto;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.toolinput summary { cursor: pointer; }
+.toolinput pre { margin-top: 6px; }
+.planning { margin: -6px 0 16px; display: grid; gap: 8px; }
+.planning .flex { gap: 8px; }
+.planning .note { padding: 6px 0; }
+.planform input { font-size: 13px; padding: 6px 9px; min-width: 200px; }
+.planned { margin-top: 8px; gap: 6px; }
+.planned code { overflow-wrap: anywhere; }

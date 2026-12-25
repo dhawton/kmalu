@@ -59,7 +59,7 @@ So the server checks every request:
   a Content-Security-Policy that allows only the page's own scripts and connections.
 - A WebSocket frame may be at most 1 MiB.
 - The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply`,
-  `intake_refresh`, `queue_add` and `queue_move`. Anything else (for example `shutdown` or grants) gets an error and
+  `intake_refresh`, `queue_add`, `queue_move`, `plan_start` and `plan_done`. Anything else (for example `shutdown` or grants) gets an error and
   is not passed on. The server checks the field types first; the daemon checks the rest.
 
 Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file
@@ -82,6 +82,31 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
 - `/assets/*`: the hashed build files. A missing one is a 404.
 - Other paths: the built page (`web/`, built into `src/web/assets.generated.ts`). Without a build, `/` shows a short
   note: run `bun run build:web`.
+
+## Approvals
+
+A CLI tool call that waits for your yes or no (see "Permission prompts" in `daemon.md`) is an approval. Questions
+from agents and from Claude's own question tool stay questions.
+
+- **Needs me** on the Overview shows approvals first, apart from the questions. Each shows the agent, the tool and
+  its input in a small code block. Long input is folded: click **Input** to open it.
+- **Allow** sends `user_reply` with "yes". **Deny** sends "no". **Reason…** opens a field: **Deny** then sends
+  "no: <reason>", and the agent gets "The user said no: <reason>".
+- An agent's page shows its own approvals the same way.
+- The tab title starts with the count of open questions and approvals, for example `(2) kmalu · Overview`.
+
+## Planning
+
+Planning mode of the orchestrator (see "Planning mode" in `daemon.md`) shows on the page:
+
+- The workspace card and the orchestrator's page show a **Planning: <topic>** badge and the plan file.
+- On the orchestrator's page, **Plan** asks for a topic and, if you want, an existing plan file. It sends
+  `plan_start`.
+- **Start the work** sends `plan_done`: the orchestrator starts the work for the plan.
+- **Drop plan** asks you to confirm on the page, then sends `plan_done` with `force: true`. Planning ends and no work
+  starts. A saved plan file stays.
+- When the plan file is not saved yet, **Start the work** shows the reason and offers **Drop plan**.
+- The server checks the fields: `topic` must be a string, `file` a string, `force` true or false.
 
 ## GitHub data
 

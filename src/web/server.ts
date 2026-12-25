@@ -39,7 +39,7 @@ export interface WebOptions {
 }
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;
@@ -230,6 +230,7 @@ function badFields(m: Record<string, unknown>): string | null {
     user_reply: ["re", "text"],
     queue_add: ["project", "title"],
     queue_move: ["id"],
+    plan_start: ["topic"],
   };
   for (const f of need[m.type as string] ?? []) if (typeof m[f] !== "string") return `${f} must be a string`;
   if (m.type === "subscribe" && m.tail !== undefined && (typeof m.tail !== "number" || !Number.isInteger(m.tail) || m.tail < 0)) return "tail must be a whole number";
@@ -242,6 +243,8 @@ function badFields(m: Record<string, unknown>): string | null {
     if (m.state !== undefined && typeof m.state !== "string") return "state must be a string";
     if (m.before !== undefined && typeof m.before !== "string") return "before must be a string";
   }
+  if (m.type === "plan_start" && m.file !== undefined && typeof m.file !== "string") return "file must be a string";
+  if (m.type === "plan_done" && m.force !== undefined && typeof m.force !== "boolean") return "force must be true or false";
   return null;
 }
 

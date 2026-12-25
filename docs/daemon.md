@@ -9,6 +9,7 @@ kmalu restart [dir]  restart the daemon on the installed binary; agents, tasks, 
 kmalu daemon [dir]   the daemon in the foreground (launchd runs this)
 kmalu status [dir]   live status from the daemon
 kmalu web [dir]      open the web page the daemon serves (see web.md)
+kmalu plan start|done  start or end planning mode (see "Planning mode")
 ```
 
 ## Files in `<workspace>/.kmalu/`
@@ -149,7 +150,11 @@ gates ("Your organization requires approval for this tool"). kmalu starts the Cl
 `--permission-prompt-tool stdio`, so the CLI sends each such prompt to kmalu as a `can_use_tool` request:
 
 - `kmalu view` shows it as a yes/no question in the orchestrator's pane, with the tool, the reason and the input.
-- `y` lets the tool run with its input unchanged. `n` denies it, and the model gets "The user said no.".
+  The web page shows it under **Needs me** as an approval (see `web.md`).
+- In the open questions it has `kind: "approval"`, `agent`, `tool` and `input` (the input as text, up to 4000
+  characters).
+- `y` lets the tool run with its input unchanged. `n` denies it, and the model gets "The user said no.". The answer
+  "no: <reason>" denies it with a reason: the model gets "The user said no: <reason>".
 - The answer goes back to the waiting tool call. It is not a message to the orchestrator.
 - The tool's timeout does not run while the prompt waits. If the turn ends first (Ctrl-C), the prompt closes with a no.
 - Claude's own question tool (`AskUserQuestion`) is not an approval: each of its questions shows as a normal
@@ -167,6 +172,20 @@ Plan work with the orchestrator before it starts, on a stronger model, without s
 3. The planning model asks questions and gives options. After each decision it saves the whole plan with `plan_save`.
 4. When you say "go" (or "start the work", "planning done"), it calls `plan_done` and starts the tasks with the plan
    file in `attach`. From its next turn it runs on its normal model again.
+
+You can also start and end planning yourself, without asking the orchestrator:
+
+```
+kmalu plan start "<topic>" [--file plans/x.md] [dir]   like plan_start; the orchestrator opens the planning
+kmalu plan done [dir]                                   like plan_done; the orchestrator starts the work for the plan
+kmalu plan done --force [dir]                           drop the plan: planning ends and no work starts
+```
+
+The web page has the same buttons (see `web.md`). They send `plan_start { topic, file? }` and
+`plan_done { force? }` over the socket and run the same daemon code as the tools. The orchestrator gets a kmalu
+input that says you started or ended planning. `plan_done` without `force` is refused while the plan file is not
+saved. The answer is `ok`, or `error` with the reason. The `status` reply has `planning` (`{ topic, file, since }`)
+while it is on, and every view gets `{ type: "planning", planning }` when it starts or ends (`null` when off).
 
 - The orchestrator keeps every tool during planning: it still answers workers, runs reviews and starts other tasks.
 - The plan file is the record. A long chat gets summarized; the file does not. Workers read the file, not the chat.

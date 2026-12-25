@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, agentUrl, colors, incoming, stateName, store } from "./store";
+import { age, agentUrl, approvals, asks, colors, incoming, stateName, store } from "./store";
 import Agents from "./Agents.vue";
+import Approval from "./Approval.vue";
 import Demand from "./Demand.vue";
 import FlowBoard from "./FlowBoard.vue";
 import IntakeTable from "./IntakeTable.vue";
@@ -28,6 +29,10 @@ const count = computed(() => failed.value.length + store.questions.length);
         <h3>{{ workspace.name }}</h3>
         <span v-if="workspace.local && orch" class="pill" :class="colors[orch.state]">{{ stateName(orch.state) }}</span>
       </div>
+      <div v-if="workspace.local && store.planning" class="flex wrap planned" :title="store.planning.file">
+        <span class="pill purple"><Icon name="pen" :size="12" />Planning: {{ store.planning.topic }}</span>
+        <code class="small sub">{{ store.planning.file }}</code>
+      </div>
       <div class="flex machine"><Icon name="mac" :size="14" />{{ workspace.machine }}</div>
       <div v-if="workspace.local" class="flex model wrap">
         <Icon class="mint" name="star" :size="14" />{{ modelName(orch?.model) ?? "—" }}
@@ -38,7 +43,8 @@ const count = computed(() => failed.value.length + store.questions.length);
   <section>
     <div class="sectionhead"><h2><Icon class="sub" name="inbox" :size="20" />Needs me<span class="counter amber">{{ count }}</span></h2></div>
     <div class="panel">
-      <Question v-for="q in store.questions" :key="q.id" :question="q" />
+      <Approval v-for="q in approvals" :key="q.id" :approval="q" />
+      <Question v-for="q in asks" :key="q.id" :question="q" />
       <a v-for="a in failed" :key="a.id" class="row request" :href="agentUrl(a.id)">
         <span class="type red"><Icon name="alert" />Failed</span>
         <span class="projtag"><i class="dot red"></i>{{ a.id }}</span>
