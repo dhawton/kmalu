@@ -72,6 +72,7 @@ export class Renewal {
   async check(now = Date.now()) {
     if (now < (this.state.retryAt ?? 0)) return;
     const { signal } = this.controller;
+    const before = this.state.retryAt;
     try {
       let pair;
       try {
@@ -98,6 +99,17 @@ export class Renewal {
       this.save();
       return issued;
     } catch (e) {
+      // Stopped by a daemon stop or restart: not a failure. Drop the backoff, so the next daemon orders at once.
+      if (signal.aborted) {
+        this.state.retryAt = before;
+        this.log("kmalu web: ACME order stopped with the daemon. The next start tries again.");
+        try {
+          this.save();
+        } catch {
+          this.log("kmalu web: could not save ACME renewal state");
+        }
+        return;
+      }
       this.state.error = (e as Error).message;
       this.log(`kmalu web: ACME renewal failed: ${this.state.error}. Keeping the current certificate.`);
       try {
