@@ -1,7 +1,9 @@
 import { computed, reactive, ref } from "vue";
 import type {
-  AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, OpenQuestion, TranscriptEntry,
+  AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, IntakeItem, IntakeState,
+  OpenQuestion, ProjectRepos, QueueItem, TranscriptEntry,
 } from "../../src/daemon/protocol";
+import { incomingItems, pullRequests } from "./flow";
 import { findAgent, modelName } from "../../src/view/adapter";
 
 export interface Info {
@@ -22,6 +24,10 @@ export const store = reactive({
   live: false,
   ready: false,
   agents: [] as AgentStatus[],
+  projects: [] as ProjectRepos[],
+  queue: [] as QueueItem[],
+  intake: { items: [] } as IntakeState,
+  refreshing: false,
   questions: [] as OpenQuestion[],
   backends: [] as BackendHealth[],
   cooldowns: [] as Cooldown[],
@@ -33,6 +39,10 @@ export const store = reactive({
 
 export const current = computed(() => findAgent(store.agents, store.agentId));
 export const agentUrl = (id: string) => "#/agent/" + encodeURIComponent(id);
+
+export const projectUrl = (name: string) => "#/project/" + encodeURIComponent(name);
+export const incoming = computed(() => incomingItems(store.intake.items, store.queue));
+export const prs = computed(() => pullRequests(store.intake.items));
 
 export const now = ref(Date.now());
 
@@ -55,12 +65,17 @@ let socket: WebSocket | undefined;
 let delay = 1000;
 let toastTimer: number;
 
-type Request = Extract<ClientMessage, { type: "status" | "subscribe" | "unsubscribe" | "interrupt" | "input" | "user_reply" }>;
+type Request = Extract<ClientMessage, { type: "status" | "subscribe" | "unsubscribe" | "interrupt" | "input" | "user_reply"
+  | "queue_add" | "queue_move" | "intake_refresh" }>;
 
 export function send(message: Request) {
   if (!store.live || socket?.readyState !== WebSocket.OPEN) return false;
   socket.send(JSON.stringify(message));
   return true;
+}
+
+export function enqueue({ project, title, kind, url, repo, number }: IntakeItem) {
+  send({ type: "queue_add", project, title: title.slice(0, 200), source: { kind, url, repo, number } });
 }
 
 export function follow(id: string) {
@@ -121,14 +136,25 @@ export function receive(message: DaemonMessage) {
     case "status":
       store.ready = true;
       store.agents = message.agents;
+      store.projects = message.projects ?? [];
+      store.queue = message.queue ?? [];
+      store.intake = message.intake ?? { items: [] };
       store.questions = message.questions;
       store.backends = message.backends ?? [];
       store.cooldowns = message.cooldowns ?? [];
       break;
+    case "queue": store.queue = message.items; break;
+    case "intake": store.intake = message.intake; break;
+    case "ok":
+      if (message.re === "intake_refresh") store.refreshing = false;
+      break;
     case "agents": store.agents = message.agents; break;
     case "questions": store.questions = message.questions; break;
     case "notice": notify(message.text, message.at); break;
-    case "error": notify(message.message, new Date().toISOString()); break;
+    case "error":
+      if (!message.re || message.re === "intake_refresh") store.refreshing = false;
+      notify(message.message, new Date().toISOString());
+      break;
     case "history":
       if (message.agent === (current.value?.id ?? store.agentId)) store.lines = message.entries;
       break;
@@ -158,6 +184,7 @@ export async function connect() {
     ws.onmessage = ({ data }) => receive(JSON.parse(data));
     ws.onclose = async () => {
       store.live = false;
+      store.refreshing = false;
       // Browsers hide the handshake status. Distinguish a refusal from an unreachable daemon.
       if (!opened) {
         try {

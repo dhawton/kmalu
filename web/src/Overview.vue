@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, agentUrl, colors, stateName, store } from "./store";
+import { age, agentUrl, colors, incoming, stateName, store } from "./store";
+import Agents from "./Agents.vue";
+import FlowBoard from "./FlowBoard.vue";
+import IntakeTable from "./IntakeTable.vue";
 import Icon from "./Icon.vue";
 import Landscape from "./Landscape.vue";
 import Question from "./Question.vue";
@@ -46,24 +49,10 @@ const count = computed(() => failed.value.length + store.questions.length);
       <div v-if="!count" class="empty"><Icon name="done" :size="21" />You're all caught up</div>
     </div>
   </section>
+  <FlowBoard />
   <section>
-    <div class="sectionhead"><h2><Icon class="sub" name="people" :size="20" />Agents<span class="counter">{{ store.agents.length }}</span></h2></div>
-    <div class="panel tablewrap">
-      <table>
-        <thead><tr>
-          <th>Agent</th><th>Role</th><th>State</th><th>Model</th><th>Project</th><th>Task</th><th>Branch</th><th>Last activity</th>
-        </tr></thead>
-        <tbody>
-          <tr v-for="a in store.agents" :key="a.id" class="tr">
-            <td><a :href="agentUrl(a.id)" class="agent-link"><strong>{{ a.id }}</strong></a></td>
-            <td>{{ a.role }}</td>
-            <td><span class="pill" :class="colors[a.state]" :title="a.detail">{{ stateName(a.state) }}</span></td>
-            <td><span class="flex"><Icon v-if="a.model" class="mint" name="star" :size="14" />{{ modelName(a.model) ?? "—" }}</span></td>
-            <td>{{ a.project ?? "—" }}</td><td class="description">{{ a.task ?? "—" }}</td>
-            <td><code>{{ a.branch ?? "—" }}</code></td><td><time :title="a.lastActivity">{{ age(a.lastActivity) }}</time></td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <div class="sectionhead"><h2><Icon class="sub" name="inbox" :size="20" />Incoming<span class="counter">{{ incoming.length }}</span></h2></div>
+    <IntakeTable mode="incoming" :items="incoming" />
   </section>
+  <Agents :agents="store.agents" />
 </template>
