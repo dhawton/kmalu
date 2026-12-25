@@ -1,5 +1,6 @@
 // `kmalu web [dir] [--no-open]`: a one-time login link for the web page, opened in the browser.
 import { resolve } from "node:path";
+import { certificateNotes } from "./tls";
 import { cliClient } from "../daemon/command";
 
 type Print = (s: string) => void;
@@ -33,6 +34,9 @@ export async function webMain(args: string[], out: Print, err: Print, o: { open?
     }
     if (m.type !== "web_login") return 1;
     out(m.url);
+    if (m.wildcard) out(`Use a DNS name under ${m.wildcard} that points to this machine. Replace the first label if needed.`);
+    if (m.certificate) for (const note of certificateNotes(m.certificate)) out(note);
+    if (m.alternatives?.length) out(`Other addresses: ${m.alternatives.join(", ")}`);
     const cmd = noOpen ? null : openCommand(m.url);
     if (cmd) {
       try {

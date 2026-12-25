@@ -7,6 +7,7 @@ import {
 } from "../daemon/protocol";
 import { nextLine } from "../queue/queue";
 import { effectiveRoute, FileState, MemoryState, resolveItems, Router, statePath } from "../router";
+import { certificateNotes } from "../web/tls";
 import { formatVersion, getVersion } from "../version";
 
 // Optional v1 fields. Older daemons can still answer the same status request.
@@ -125,6 +126,7 @@ async function collectStatus(dir: string) {
     daemonRunning: live !== null,
     // The URL of the web page, while the daemon serves it.
     web: live?.web ?? null,
+    webCertificate: live?.webCertificate,
     // The running daemon read its config at start: its mode is the effective one. Without a daemon, the config's.
     orchestratorAccess: live?.orchestratorAccess ?? config.workspace.orchestrator.access,
     orchestratorConnectors: config.workspace.orchestrator.connectors,
@@ -144,6 +146,7 @@ function formatStatus(status: Awaited<ReturnType<typeof collectStatus>>): string
     `Workspace ${status.profile} (${status.workspace})`,
     status.daemonRunning ? "Daemon running" : "Daemon is not running. Showing config and saved router state.",
     ...(status.daemonRunning ? [`web: ${status.web ?? "off"}`] : []),
+    ...(status.webCertificate ? certificateNotes(status.webCertificate) : []),
     `Orchestrator access ${status.orchestratorAccess}${status.orchestratorConnectors ? ", own connectors on" : ""}`,
     nextLine(status.queue) ?? "Next: none",
     "Agents",

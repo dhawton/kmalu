@@ -8,7 +8,7 @@ The daemon serves a web page for its workspace. The page shows the same agents, 
 ```
 kmalu web [dir]             print a login link and open it in the browser
 kmalu web [dir] --no-open   only print the link
-kmalu status [dir]          shows `web: http://localhost:<port>`
+kmalu status [dir]          shows the page URL and any TLS certificate
 ```
 
 The login link works once and for 10 minutes. It gives the browser a session cookie for 30 days. The session
@@ -28,9 +28,73 @@ group = ["../work"]         # optional: other workspaces on this machine on the 
 - No `[web]` block: the page is on, at `127.0.0.1:3860`. When 3860 is in use, the daemon tries 3861, 3862 and so on
   up to 3869.
 - A port you set is used as it is. When it is in use, the daemon logs it and runs without the web page.
-- Only `127.0.0.1`, `[::1]` and `localhost` are allowed for now. Another address is a config error: LAN listening
-  needs TLS, which comes in a later version.
+- Loopback addresses such as `127.0.0.1`, `[::1]` and `localhost` use HTTP. A LAN address always uses HTTPS.
 - The web page never stops the daemon. A port it cannot open is one line in `.kmalu/daemon.log`.
+
+## Open the page on the LAN
+
+Set the address of the machine that runs the daemon. List the **clients** that may connect, one IP address
+or CIDR range per entry. Keep the list as small as possible.
+
+```toml
+[web]
+listen = "192.168.1.20:3860"
+allow = ["192.168.1.0/24", "10.0.0.5", "fd00::/8"]
+```
+
+Use `0.0.0.0:3860` or `[::]:3860` to listen on all interfaces. Put brackets around an IPv6 listen address.
+A LAN listener needs at least one entry in `allow`. Loopback clients are always allowed. An IPv4 address
+mapped into IPv6 counts as IPv4. The daemon checks the peer on each request, including WebSocket upgrades.
+A firewall may also need to allow the port from these clients.
+
+Restart the daemon. Run `kmalu web --no-open` on that machine and open the first line on the other machine.
+Keep the login link private. If the `.local` name does not resolve, replace it with a listed LAN address.
+On the first visit, compare the browser's SHA-256 certificate fingerprint with the one from `kmalu web`
+or `kmalu status`. Accept the self-signed certificate only if they match.
+
+The daemon keeps the key in `.kmalu/web.key` (mode 0600) and the certificate in `.kmalu/web.crt`.
+On start it signs a new certificate with the same key if the names or addresses changed or fewer than
+30 days remain. Check the new fingerprint before accepting it. To supply your own PEM files, set both
+`tls_cert` and `tls_key` in `[web]`. Relative paths start at the workspace folder.
+
+## Let's Encrypt with DNS-01
+
+Use a domain you control. In your internal DNS, point the page name at the daemon's LAN address with an A
+or AAAA record. The daemon needs to write temporary TXT records in public DNS and query the authoritative
+name servers directly. The page can stay on the LAN.
+
+**Certificate Transparency logs are public.** Anyone can see the names in a Let's Encrypt certificate.
+A wildcard such as `*.lan.example.com` keeps individual host names out of the logs.
+
+Add this block below the LAN settings. Leave out `tls_cert` and `tls_key`. Enabling ACME registers an
+account and agrees to the [Let's Encrypt subscriber agreement](https://letsencrypt.org/repository/).
+
+```toml
+[web.acme]
+names = ["kmalu.lan.example.com"]
+email = "ops@example.com"            # optional
+provider = "cloudflare"
+token_env = "CLOUDFLARE_API_TOKEN"
+# staging = true                     # test certificates are untrusted
+```
+
+Give the daemon a Cloudflare API token with DNS Edit and Zone Read for this zone. Set the named
+environment variable or replace `token_env` with `token_file = "~/.config/kmalu/cf-token"` (mode 0600).
+Never put the token in `kmalu.toml`.
+
+For another DNS provider, set `provider = "exec"` and `hook = "/path/to/dns-hook"` and omit both token
+settings. The hook gets `set <fqdn> <txt-value>` to add a TXT record and `unset <fqdn> <txt-value>` to
+remove just that value. Exit with zero on success.
+
+The first name goes in the login link. For a wildcard the link uses `kmalu` as the first label.
+Choose one label under the wildcard and make sure the name resolves before opening the link.
+
+The daemon checks on start and every 12 hours. It renews with fewer than 30 days left and backs off
+after errors. Until the first certificate is ready it serves a self-signed one. It saves the account key,
+server key and certificate in `.kmalu/acme/`. The web listener reopens on the same port with the new
+certificate. The page reconnects and your session stays signed in. If the new listener fails, the daemon
+tries the previous certificate again and logs the result. `kmalu check` reports the files on disk.
+`kmalu status` shows the active certificate and the last renewal error, if any.
 
 ## Ports below 1024
 
@@ -48,11 +112,12 @@ use a port of 1024 or more. `kmalu check` says so too.
 
 ## Security
 
-The page listens on loopback only, but other programs and web pages on the same machine can reach loopback too.
-So the server checks every request:
+Other programs and web pages on the same machine can reach loopback too.
 
-- `Host` must be `localhost:<port>`, `127.0.0.1:<port>` or `[::1]:<port>`. Else 403. This stops DNS rebinding (a
-  web page on another name that points to 127.0.0.1).
+- To guard against DNS rebinding, the server checks the host and port. It accepts loopback names. A LAN listener
+  also accepts the machine's name, its `.local` name, its addresses and any configured ACME names.
+- After 10 failed login attempts in a minute, that address must wait for the rest of the minute.
+- HTTPS sessions have a `Secure` cookie and use `wss://` for the WebSocket.
 - `Origin` must be the page's own origin on the WebSocket and on every request that is not GET or HEAD. Else 403.
 - `/api/*` and `/ws` need the session cookie (`HttpOnly`, `SameSite=Strict`). Else 401. The cookie is named
   `kmalu_session_<port>`: browsers share cookies across ports, so each workspace's page needs its own name.

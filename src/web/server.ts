@@ -2,11 +2,16 @@
 // daemon protocol as a `view` client. See docs/web.md.
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
-import type { ClientMessage, GroupMember } from "../daemon/protocol";
+import type { WebListenerConfig } from "../config/schema";
+import type { ClientMessage, GroupMember, WebCertificate } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
+import type { issueCertificate } from "./acme";
 import { assets as builtAssets } from "./assets.generated";
 import { readCookie, sessionCookie, SESSION_TTL_MS, WebAuth } from "./auth";
-import { linuxPortFix, MACOS_LOW_PORT, urlHost, type ListenPlan } from "./listen";
+import { allowedClients, canonicalIP, isLoopback } from "./ip";
+import { acceptsHost, bracket, linuxPortFix, MACOS_LOW_PORT, webNames, type ListenPlan } from "./listen";
+import { Renewal } from "./renew";
+import { certificateInfo, webTLS, type TlsPair } from "./tls";
 
 /** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
 export interface WebBridge {
@@ -30,6 +35,10 @@ export interface WebInfo {
 
 export interface WebOptions {
   plan: ListenPlan;
+  web?: WebListenerConfig;
+  /** Tests can simulate a remote peer without trusting any forwarding headers. */
+  clientAddress?: (peer: string) => string;
+  issue?: typeof issueCertificate;
   /** The workspace's `.kmalu` folder (for `web-sessions.json`). */
   dir: string;
   bridge: WebBridge;
@@ -68,7 +77,21 @@ let connSeq = 1_000_000;
 export class WebServer {
   readonly auth: WebAuth;
   private server?: Server<WsData>;
-  private hosts = new Set<string>();
+  private hosts: string[] = [];
+  private allows?: (ip: string) => boolean;
+  private refused = new Set<string>();
+  private nextPrune = 0;
+  private failures = new Map<string, { count: number; until: number }>();
+  private renewal?: Renewal;
+  private active?: TlsPair & { source: WebCertificate["source"] };
+  private activationError?: string;
+  alternatives?: string[];
+  wildcard?: string;
+
+  get certificate() {
+    return this.active && certificateInfo(this.active.x509, this.active.source, this.activationError ?? this.renewal?.error);
+  }
+
   private assets: Record<string, { file: string; type: string }>;
   /** The URL to open, e.g. `http://localhost:3860`. Set while the server runs. */
   url?: string;
@@ -82,9 +105,33 @@ export class WebServer {
   /** Opens the port. Returns false (after one log line) when the page cannot run; the daemon goes on without it. */
   start(): boolean {
     const { host, ports, fallback } = this.opts.plan;
+    const { web = {}, dir, log } = this.opts;
+    let names, tls;
+    try {
+      names = webNames(host, web.acme?.names);
+      if (!isLoopback(host)) {
+        this.allows = allowedClients(web.allow ?? []);
+        let saved;
+        if (web.acme) {
+          this.renewal = new Renewal(dir, web.acme, log, this.opts.issue);
+          try {
+            saved = this.renewal.saved();
+          } catch (e) {
+            log(`kmalu web: cannot load ACME certificate: ${(e as Error).message}`);
+          }
+          if (!saved) log("kmalu web: using a self-signed certificate until an ACME certificate is available.");
+        }
+        const pair = saved ?? webTLS(dir, web, names.sans, log);
+        tls = pair.tls;
+        this.active = { ...pair, source: saved ? "acme" : web.tls_cert ? "own" : "self-signed" };
+      }
+    } catch (e) {
+      log(`kmalu web: ${(e as Error).message}. Running without the web page.`);
+      return false;
+    }
     for (const [i, port] of ports.entries()) {
       try {
-        this.server = this.serve(host, port);
+        this.server = this.serve(host, port, tls);
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
         if (code === "EADDRINUSE" && i < ports.length - 1) continue;
@@ -105,15 +152,55 @@ export class WebServer {
     }
     const port = this.server!.port!;
     this.port = port;
-    this.hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`]);
-    this.url = `http://${urlHost(host)}:${port}`;
+    this.hosts = names.hosts;
+    this.url = `${tls ? "https" : "http"}://${bracket(names.primary)}:${port}`;
+    if (tls) {
+      this.alternatives = names.sans
+        .filter((name) => name !== names.primary && !name.startsWith("*."))
+        .filter((name) => host !== "0.0.0.0" || !name.includes(":"))
+        .filter((name) => !canonicalIP(name) || host === "::" || host === "0.0.0.0" || name === host)
+        .map((name) => `https://${bracket(name)}:${port}`);
+      if (web.acme?.names[0]?.startsWith("*.")) this.wildcard = web.acme.names[0];
+      this.renewal?.start((pair) => this.activate(pair));
+    }
     return true;
+  }
+
+  /** Bun reloads handlers only. Rebind the actual port so existing links and cookies still work. */
+  private async activate(pair: TlsPair) {
+    const previous = this.active;
+    const server = this.server;
+    if (!server || !previous || previous.x509.fingerprint256 === pair.x509.fingerprint256) return;
+    const { plan: { host }, log } = this.opts;
+    const port = server.port!;
+    try {
+      await server.stop(true);
+      if (this.server !== server) return; // the daemon stopped during the swap
+      this.server = this.serve(host, port, pair.tls);
+      this.active = { ...pair, source: "acme" };
+      this.activationError = undefined;
+      log(`kmalu web: serving the new ACME certificate on ${bracket(host)}:${port}.`);
+    } catch (e) {
+      if (this.server !== server) return;
+      this.activationError = `cannot serve the new ACME certificate: ${(e as Error).message}`;
+      try {
+        this.server = this.serve(host, port, previous.tls);
+        log(`kmalu web: ${this.activationError}. Restored the previous certificate.`);
+      } catch (fallback) {
+        this.server = undefined;
+        this.url = undefined;
+        this.active = undefined;
+        log(`kmalu web: ${this.activationError}. Could not restore the previous listener: ${(fallback as Error).message}. Running without the web page.`);
+      }
+    }
   }
 
   stop() {
     this.server?.stop(true);
     this.server = undefined;
     this.url = undefined;
+    this.active = undefined;
+    return this.renewal?.stop();
   }
 
   /** A one-time login link. */
@@ -122,9 +209,10 @@ export class WebServer {
     return `${this.url}/login?token=${this.auth.newToken()}`;
   }
 
-  private serve(host: string, port: number): Server<WsData> {
+  private serve(host: string, port: number, tls?: { cert: string; key: string }): Server<WsData> {
     return Bun.serve<WsData>({
       hostname: host,
+      tls,
       port,
       fetch: (req, server) => this.fetch(req, server),
       websocket: {
@@ -139,37 +227,60 @@ export class WebServer {
   }
 
   private fetch(req: Request, server: Server<WsData>): Response | undefined {
+    const peer = server.requestIP(req)?.address ?? "";
+    const ip = canonicalIP(this.opts.clientAddress?.(peer) ?? peer);
+    if (!ip || (this.allows && !this.allows(ip))) {
+      const address = ip ?? "unknown";
+      if (!this.refused.has(address) && this.refused.size < 4096) {
+        this.refused.add(address);
+        this.opts.log(`kmalu web: refused client ${address}`);
+      }
+      return secure(new Response(null, { status: 403 }));
+    }
+    const tls = !!this.active;
     const host = (req.headers.get("host") ?? "").toLowerCase();
     // Only our own host names: a page on another name that resolves to 127.0.0.1 (DNS rebinding) gets nothing.
-    if (!this.hosts.has(host)) return secure(text(403, "Forbidden: unknown host.\n"));
+    if (!acceptsHost(this.hosts, host, this.port!, tls)) return secure(text(403, "Forbidden: unknown host.\n"));
+    const respond = (res: Response) => secure(res, host, tls);
     const url = new URL(req.url);
     const path = url.pathname;
     const isRead = req.method === "GET" || req.method === "HEAD";
-    if ((!isRead || path === "/ws") && req.headers.get("origin") !== `http://${host}`) {
-      return secure(text(403, "Forbidden: bad origin.\n"), host);
+    const origin = req.headers.get("origin");
+    const expected = new URL(`${tls ? "https" : "http"}://${host}`).origin;
+    if ((!isRead || path === "/ws" || (tls && origin !== null)) && origin !== expected) {
+      return respond(text(403, "Forbidden: bad origin.\n"));
     }
     const signedIn = () => this.auth.check(readCookie(req.headers.get("cookie"), sessionCookie(this.port!)));
 
     if (path === "/login") {
-      if (!isRead) return secure(text(405, "Method not allowed.\n"), host);
-      if (!this.auth.useToken(url.searchParams.get("token"))) {
-        return secure(new Response(USED_LINK_PAGE, { status: 403, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }), host);
+      if (!isRead) return respond(text(405, "Method not allowed.\n"));
+      const now = (this.opts.now ?? Date.now)();
+      if (now >= this.nextPrune) {
+        for (const [address, entry] of this.failures) if (entry.until <= now) this.failures.delete(address);
+        this.nextPrune = now + 60_000;
       }
-      const cookie = `${sessionCookie(this.port!)}=${this.auth.newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`;
-      return secure(new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": cookie, "Cache-Control": "no-store" } }), host);
+      const last = this.failures.get(ip);
+      if (last && last.until > now && last.count >= 10) return respond(text(429, "Too many attempts. Try again later.\n"));
+      if (!this.auth.useToken(url.searchParams.get("token"))) {
+        if (last && last.until > now) last.count++;
+        else this.failures.set(ip, { count: 1, until: now + 60_000 });
+        return respond(new Response(USED_LINK_PAGE, { status: 403, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }));
+      }
+      const cookie = `${sessionCookie(this.port!)}=${this.auth.newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}${tls ? "; Secure" : ""}`;
+      return respond(new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": cookie, "Cache-Control": "no-store" } }));
     }
     if (path === "/ws") {
-      if (!signedIn()) return secure(json(401, { error: "login" }), host);
+      if (!signedIn()) return respond(json(401, { error: "login" }));
       if (server.upgrade(req, { data: {} })) return undefined;
-      return secure(text(400, "Expected a WebSocket upgrade.\n"), host);
+      return respond(text(400, "Expected a WebSocket upgrade.\n"));
     }
     if (path === "/api" || path.startsWith("/api/")) {
-      if (!signedIn()) return secure(json(401, { error: "login" }), host);
-      if (path === "/api/info" && isRead) return secure(json(200, this.opts.info()), host);
-      return secure(json(404, { error: "not found" }), host);
+      if (!signedIn()) return respond(json(401, { error: "login" }));
+      if (path === "/api/info" && isRead) return respond(json(200, this.opts.info()));
+      return respond(json(404, { error: "not found" }));
     }
-    if (!isRead) return secure(text(405, "Method not allowed.\n"), host);
-    return secure(this.asset(path), host);
+    if (!isRead) return respond(text(405, "Method not allowed.\n"));
+    return respond(this.asset(path));
   }
 
   private asset(path: string): Response {
@@ -259,13 +370,13 @@ function json(status: number, body: unknown): Response {
 }
 
 /** Security headers on every response. `host` (already checked) lets the page open its own WebSocket. */
-function secure(res: Response, host?: string): Response {
+function secure(res: Response, host?: string, tls = false): Response {
   const h = res.headers;
   h.set("X-Content-Type-Options", "nosniff");
   h.set("X-Frame-Options", "DENY");
   h.set("Referrer-Policy", "no-referrer");
   // `connect-src 'self'` covers same-origin ws:// in current Chrome and Firefox (CSP 3). Older engines do not: name it.
-  const ws = host ? ` ws://${host}` : "";
+  const ws = host ? ` ${tls ? "wss" : "ws"}://${host}` : "";
   h.set("Content-Security-Policy", `default-src 'self'; connect-src 'self'${ws}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`);
   return res;
 }

@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { CHAIN_NAMES, ConfigError, expandPath, loadConfig, type Config } from "./config";
 import { resolvePromptPath } from "./config/prompt-path";
 import { describe, resolveChain, type RouterState } from "./router";
-import { listenPlan, lowPortHint, type PortEnv } from "./web/listen";
+import { isLoopback } from "./web/ip";
+import { tlsNotes } from "./web/renew";
+import { listenPlan, lowPortHint, webNames, type PortEnv } from "./web/listen";
 
 export interface CheckResult {
   ok: boolean;
@@ -45,7 +47,20 @@ export async function check(dir: string, opts: { defaultsPath?: string; state?: 
   }
   const plan = listenPlan(config.workspace.web.listen);
   const hint = plan ? lowPortHint(plan.ports[0]!, opts.portEnv) : null;
-  return { ok: problems.length === 0, problems, report, notes: hint ? [hint] : [] };
+  const notes = hint ? [hint] : [];
+  if (plan && !isLoopback(plan.host)) {
+    const web = config.workspace.web;
+    notes.push(`web: allowed clients: loopback, ${web.allow!.join(", ")}`);
+    try {
+      notes.push(...tlsNotes(join(config.dir, ".kmalu"), web, webNames(plan.host, web.acme?.names).sans));
+    } catch (e) {
+      notes.push(`web: ${(e as Error).message}`);
+    }
+    if ((opts.portEnv?.platform ?? process.platform) === "linux") {
+      notes.push(`web: a firewall like ufw may need to allow TCP port ${plan.ports[0] || "shown by kmalu status"} from these clients.`);
+    }
+  }
+  return { ok: problems.length === 0, problems, report, notes };
 }
 
 function isDir(p: string) {
