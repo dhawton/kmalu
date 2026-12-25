@@ -24,7 +24,7 @@ import type { Herd } from "./herdr";
 import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { QueueError, WorkQueue } from "../queue/queue";
 import { checkPlanPath, writeWorkspaceMarkdown } from "../tools/workspace-files";
-import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion, type QueueItem } from "./protocol";
+import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion, type PlanningStatus, type QueueItem } from "./protocol";
 import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
@@ -594,8 +594,10 @@ export class Daemon {
    * out of models), with the planning section in its prompt. It keeps every orchestrator tool. The switch happens at
    * its next turn edge; kmalu queues a turn so the planning model opens the planning.
    */
-  planStart(topic: string, file?: string): string {
-    if (this.planning) throw new BusError(`Planning mode is on already for: ${this.planning.topic}. Call plan_done first.`);
+  planStart(topic: string, file?: string, by?: "user"): string {
+    topic = topic.trim();
+    if (!topic || topic.length > 200 || /[\r\n]/.test(topic)) throw new BusError("The topic must be one line of 1 to 200 characters.");
+    if (this.planning) throw new BusError(`Planning mode is on already for: ${this.planning.topic}. ${by ? "End it first" : "Call plan_done first"}.`);
     const r = this.runners.get(ORCH);
     if (!r) throw new BusError("no orchestrator");
     const day = new Date().toISOString().slice(0, 10);
@@ -613,8 +615,10 @@ export class Daemon {
     this.planningNotice(`kmalu: planning mode on: ${topic} (plan file ${path})`);
     this.save();
     this.pushAgents();
+    this.pushPlanning();
     const read = exists ? ` The plan file exists already: read it with workspace_read and go on from it.` : "";
-    r.input(`kmalu: planning mode is on. Topic: ${topic}. Plan file: ${path}.${read} Plan with ${this.owner} now: say in short what you understood, then ask your first questions.`, "kmalu");
+    const who = by ? ` (${this.owner} started it)` : "";
+    r.input(`kmalu: planning mode is on${who}. Topic: ${topic}. Plan file: ${path}.${read} Plan with ${this.owner} now: say in short what you understood, then ask your first questions.`, "kmalu");
     return `Planning mode is on for: ${topic}. Plan file: ${path}${exists ? " (exists)" : " (new)"}. From your next turn you run on ${next?.name ?? "the planning model"}, which opens the planning. End this turn now with one short line to ${this.owner}.`;
   }
 
@@ -631,12 +635,19 @@ export class Daemon {
     return `saved ${this.planning.file} (${n} bytes)`;
   }
 
-  /** plan_done: back to the assignment from before planning and the normal prompt, from the next turn edge. */
-  planDone(force = false): string {
+  /**
+   * plan_done: back to the assignment from before planning and the normal prompt, from the next turn edge. `by` the
+   * user: the orchestrator gets an input to start the work for the plan (or, with `force`, that the plan is dropped).
+   */
+  planDone(force = false, by?: "user"): string {
     const p = this.planning;
     if (!p) throw new BusError("Planning mode is off.");
     const saved = existsSync(join(this.config.dir, p.file));
-    if (!saved && !force) throw new BusError(`The plan file ${p.file} does not exist. Save the plan with plan_save first, or call plan_done with force: true to drop it.`);
+    if (!saved && !force) {
+      throw new BusError(by
+        ? `The plan file ${p.file} is not saved yet. Ask the orchestrator to save the plan, or drop the plan.`
+        : `The plan file ${p.file} does not exist. Save the plan with plan_save first, or call plan_done with force: true to drop it.`);
+    }
     const r = this.runners.get(ORCH)!;
     this.planning = undefined;
     r.assignment = p.before;
@@ -647,6 +658,13 @@ export class Daemon {
     this.planningNotice(`kmalu: planning mode off: ${p.topic}`);
     this.save();
     this.pushAgents();
+    this.pushPlanning();
+    if (by) {
+      r.input(force
+        ? `kmalu: ${this.owner} dropped the plan for: ${p.topic}. Planning mode is off. Do not start work for this plan.`
+        : `kmalu: ${this.owner} ended planning mode for: ${p.topic}. Start the work for the plan now with task_start, with "${p.file}" in attach.`, "kmalu");
+      return force ? "Planning mode is off. The plan was dropped." : "Planning mode is off. The orchestrator starts the work.";
+    }
     return saved
       ? `Planning mode is off. This turn still runs on the planning model; from your next turn you run on the orchestrator model. Start the work for the plan now with task_start, with "${p.file}" in attach.`
       : "Planning mode is off. No plan was saved.";
@@ -670,7 +688,7 @@ export class Daemon {
 
   // Permission prompts from a CLI (a tool that needs approval). They show as questions and never reach the bus: the
   // answer goes back to the waiting tool call, not to the orchestrator as a message.
-  private permissions = new Map<string, { agent: string; at: string; text: string; options: string[]; answer: (text: string) => void; cancel: () => void }>();
+  private permissions = new Map<string, { agent: string; at: string; text: string; options: string[]; approval?: { tool: string; input: string }; answer: (text: string) => void; cancel: () => void }>();
 
   private askPermission(agent: string, tool: string, input: unknown, reason?: string) {
     return new Promise<PermissionAnswer>((resolve) => {
@@ -700,11 +718,12 @@ export class Daemon {
       let shown = JSON.stringify(input, null, 2) ?? "";
       if (shown.length > 4000) shown = `${shown.slice(0, 4000)}…`;
       const text = `Allow ${agent} to run "${tool}"?${reason ? `\n${reason}` : ""}\nInput: ${shown}`;
-      this.permissions.set(id, { agent, at, text, options: ["yes", "no"],
+      this.permissions.set(id, { agent, at, text, options: ["yes", "no"], approval: { tool, input: shown },
         cancel: () => resolve({ allow: false, message: "The turn ended before the user answered." }),
         answer: (text) => {
           const allow = /^(1|yes|y)$/.test(text.trim().toLowerCase());
-          resolve(allow ? { allow } : { allow, message: "The user said no." });
+          const reason = denyReason(text);
+          resolve(allow ? { allow } : { allow, message: reason ? `The user said no: ${reason}` : "The user said no." });
         } });
       this.notice(`kmalu: ${agent} waits for your approval to run ${tool}`);
       this.pushQuestions();
@@ -922,8 +941,17 @@ export class Daemon {
   questions(): OpenQuestion[] {
     return [
       ...this.bus.openQuestions().map((q) => ({ id: q.id, from: q.from, at: q.at, text: q.text, options: q.options })),
-      ...[...this.permissions].map(([id, p]) => ({ id, from: p.agent, at: p.at, text: p.text, options: p.options })),
+      ...[...this.permissions].map(([id, p]): OpenQuestion => ({
+        id, from: p.agent, at: p.at, text: p.text, options: p.options,
+        ...(p.approval ? { kind: "approval", agent: p.agent, tool: p.approval.tool, input: p.approval.input } : {}),
+      })),
     ];
+  }
+
+  /** Planning mode as clients see it. */
+  planningStatus(): PlanningStatus | undefined {
+    const p = this.planning;
+    return p ? { topic: p.topic, file: p.file, since: p.since } : undefined;
   }
 
   // ---- socket -----------------------------------------------------------------------------------------------------
@@ -947,6 +975,13 @@ export class Daemon {
     if (!this.loaded) return;
     const agents = this.status();
     for (const c of this.views()) c.send({ type: "agents", agents });
+  }
+
+  /** Pushed when planning mode starts or ends. */
+  private pushPlanning() {
+    if (!this.loaded) return;
+    const planning = this.planningStatus() ?? null;
+    for (const c of this.views()) c.send({ type: "planning", planning });
   }
 
   /** Pushed on every change of the work queue. */
@@ -1018,7 +1053,7 @@ export class Daemon {
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics() });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics(), ...(this.planning ? { planning: this.planningStatus() } : {}) });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);
@@ -1089,6 +1124,15 @@ export class Daemon {
         } catch (e) {
           if (e instanceof QueueError) return fail(e.message);
           throw e;
+        }
+        return c.send({ type: "ok", re: m.type });
+      case "plan_start":
+      case "plan_done":
+        try {
+          if (m.type === "plan_start") this.planStart(m.topic, m.file, "user");
+          else this.planDone(!!m.force, "user");
+        } catch (e) {
+          return fail((e as Error).message);
         }
         return c.send({ type: "ok", re: m.type });
       case "web_login":
@@ -1186,6 +1230,14 @@ export function lgtmPrs(text: string): string[] {
 }
 
 type PermissionAnswer = { allow: boolean; message?: string; input?: unknown };
+
+/** The reason in a no to an approval: "no: <reason>" gives the reason; other text that is not yes or no is the reason. */
+export function denyReason(text: string): string {
+  const t = text.trim();
+  if (/^(1|yes|y)$/i.test(t)) return "";
+  const m = /^(?:2|no|n)\b\s*[:,.-]?\s*([\s\S]*)$/i.exec(t);
+  return (m ? m[1]! : t).trim().slice(0, 1000);
+}
 
 /**
  * Claude's AskUserQuestion input as kmalu questions. Each option shows as "label: description"; `pick` turns the

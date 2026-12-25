@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, colors, current, send, stateName, store } from "./store";
+import { age, colors, current, isApproval, send, stateName, store } from "./store";
+import Approval from "./Approval.vue";
 import Icon from "./Icon.vue";
 import Markdown from "./Markdown";
+import Planning from "./Planning.vue";
 import Question from "./Question.vue";
 
 const draft = ref("");
@@ -56,6 +58,7 @@ function submit() {
         <Icon name="stop" />Interrupt
       </button>
     </div>
+    <Planning v-if="current.role === 'orchestrator'" />
     <div class="agent">
       <div ref="chat" class="panel chat">
         <template v-for="(line, index) in store.lines" :key="index">
@@ -85,7 +88,10 @@ function submit() {
           </div>
         </template>
         <div v-if="current.detail" class="row note" :class="colors[current.state]">{{ current.detail }}</div>
-        <Question v-for="q in questions" :key="q.id" :question="q" />
+        <template v-for="q in questions" :key="q.id">
+          <Approval v-if="isApproval(q)" :approval="q" />
+          <Question v-else :question="q" />
+        </template>
         <form class="composer" @submit.prevent="submit">
           <textarea v-model="draft" aria-label="Message agent" :placeholder="'Message ' + current.id + '…'"
             @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit"></textarea>

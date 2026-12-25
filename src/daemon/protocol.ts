@@ -76,7 +76,10 @@ export interface Cooldown {
   reason: string;
 }
 
-/** A question to the user (from `ask_user`, or from the outward-action guard). Shown as options 1/2/3. */
+/**
+ * A question to the user (from `ask_user`, the outward-action guard or Claude's question tool), or an approval: a CLI
+ * tool call that waits for the user's yes or no. Shown as options 1/2/3.
+ */
 export interface OpenQuestion {
   /** Message id. Answer with `user_reply { re: id }`. */
   id: string;
@@ -85,6 +88,21 @@ export interface OpenQuestion {
   text: string;
   /** Up to 3 options. Empty: free text answer. */
   options: string[];
+  /** "approval": options are yes / no. Answer "yes" to allow, "no" or "no: <reason>" to deny. Absent: a question. */
+  kind?: "question" | "approval";
+  /** Approvals: the agent that waits, the tool and its input as text (capped at 4000 characters). */
+  agent?: string;
+  tool?: string;
+  input?: string;
+}
+
+/** The orchestrator's planning mode, while it is on. */
+export interface PlanningStatus {
+  topic: string;
+  /** The plan file, relative to the workspace. */
+  file: string;
+  /** ISO time. */
+  since: string;
 }
 
 // ---- work queue (docs/daemon.md, "Work queue") --------------------------------------------------------------------
@@ -291,6 +309,17 @@ export type ClientMessage =
    * put it just before that item (same state); absent = at the end of the state. Answered with `ok` and a `queue` push.
    */
   | { type: "queue_move"; id: string; state?: QueueState; before?: string }
+  /**
+   * Start planning mode for the user (like the `plan_start` tool). `file`: go on with an existing plan file. Answered
+   * with `ok` and a `planning` push, or `error` (planning is on already, bad file).
+   */
+  | { type: "plan_start"; topic: string; file?: string }
+  /**
+   * End planning mode for the user (like the `plan_done` tool): the orchestrator starts the work for the plan. With
+   * `force`, the plan is dropped and no work starts. Answered with `ok` and a `planning` push, or `error` (planning is
+   * off, the plan file is not saved and no `force`).
+   */
+  | { type: "plan_done"; force?: boolean }
   // tool relay
   /** The tools of the relay's agent. Answered with `tools`. */
   | { type: "tools_list"; id: string }
@@ -314,7 +343,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics; planning?: PlanningStatus }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
@@ -327,6 +356,8 @@ export type DaemonMessage =
   | { type: "notice"; text: string; at: string }
   /** Pushed to every view when the intake data changes (each poll, good or failed). */
   | { type: "intake"; intake: IntakeState }
+  /** Pushed to every view when planning mode starts or ends. `null`: off. */
+  | { type: "planning"; planning: PlanningStatus | null }
   /** Pushed to every view when the metrics change, at most once every 10 s. */
   | { type: "metrics"; metrics: Metrics }
   /** The login link for `web_login` (valid once, for 10 minutes). */

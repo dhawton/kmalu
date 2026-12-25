@@ -1,7 +1,7 @@
 // Run mock:web and dev:web in separate terminals, then open the Vite URL.
 import {
   PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type IntakeItem, type IntakeState,
-  type Metrics, type OpenQuestion, type ProjectRepos, type QueueItem, type QueueState, type TranscriptEntry,
+  type Metrics, type OpenQuestion, type PlanningStatus, type ProjectRepos, type QueueItem, type QueueState, type TranscriptEntry,
 } from "../../src/daemon/protocol";
 import { demandParts } from "../../src/metrics/metrics";
 
@@ -19,7 +19,14 @@ const agents: AgentStatus[] = [
 ];
 let questions: OpenQuestion[] = [
   { id: "q1", from: "orch", text: "How should the importer handle duplicate rows?", at: ago(2), options: ["Skip", "Overwrite"] },
+  approval("perm-1", "w1", "Bash", { command: "bun test src/import", description: "Run the import tests" }),
+  approval("perm-2", "w1", "Write", { file_path: "src/import/rows.ts", content: Array.from({ length: 30 }, (_, i) => `export const row${i} = ${i};`).join("\n") }),
 ];
+function approval(id: string, agent: string, tool: string, input: unknown): OpenQuestion {
+  const shown = JSON.stringify(input, null, 2);
+  return { id, from: agent, at: ago(1), text: `Allow ${agent} to run "${tool}"?\nInput: ${shown}`, options: ["yes", "no"], kind: "approval", agent, tool, input: shown };
+}
+let planning: PlanningStatus | null = { topic: "Import preview", file: "plans/2026-12-25-import-preview.md", since: ago(30) };
 const entries: TranscriptEntry[] = [
   { ts: ago(5), type: "user", text: "Check the sample data." },
   { ts: ago(4), type: "tool_call", id: "1", name: "read", input: { file: "sample.csv" } },
@@ -136,7 +143,7 @@ const server = Bun.serve({
       };
       switch (m.type) {
         case "status":
-          send({ type: "status", agents, questions, projects, intake, queue, metrics: metrics(),
+          send({ type: "status", agents, questions, projects, intake, queue, metrics: metrics(), ...(planning ? { planning } : {}),
             backends: [{ backend: "opencode", provider: "demo", ok: true, checkedAt: ago(4) }],
             cooldowns: [{ model: "Large", provider: "demo", until: ago(-10), reason: "rate_limit" }] });
           break;
@@ -159,6 +166,26 @@ const server = Bun.serve({
           intake.fetched = ago();
           delete intake.error;
           update({ type: "intake", intake });
+          break;
+        case "plan_start": {
+          if (planning) return error(`Planning mode is on already for: ${planning.topic}. End it first.`);
+          const slug = m.topic.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "plan";
+          planning = { topic: m.topic.trim(), file: m.file || `plans/2026-12-25-${slug}.md`, since: ago() };
+          agents[0]!.model = { ...model, mode: "planning" };
+          update({ type: "planning", planning });
+          server.publish("updates", JSON.stringify({ type: "agents", agents }));
+          break;
+        }
+        case "plan_done":
+          if (!planning) return error("Planning mode is off.");
+          // The mock says a plan whose topic has "draft" in it is not saved.
+          if (!m.force && /draft/i.test(planning.topic)) {
+            return error(`The plan file ${planning.file} is not saved yet. Ask the orchestrator to save the plan, or drop the plan.`);
+          }
+          planning = null;
+          agents[0]!.model = model;
+          update({ type: "planning", planning });
+          server.publish("updates", JSON.stringify({ type: "agents", agents }));
           break;
         case "subscribe":
           ws.data.agent = m.agent;

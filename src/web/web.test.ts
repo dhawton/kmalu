@@ -309,6 +309,35 @@ describe("web server", () => {
     ws.close();
   });
 
+  test("the page may send plan_start and plan_done; bad fields are refused here", async () => {
+    expect(WEB_ALLOWED.has("plan_start")).toBe(true);
+    expect(WEB_ALLOWED.has("plan_done")).toBe(true);
+    const { s, got } = server();
+    const cookie = await login(s);
+    const { ws, next, opened } = openWs(s, { Cookie: cookie, Origin: base(s) });
+    await opened;
+    expect((await next()).type).toBe("welcome");
+    const bad: [Record<string, unknown>, string][] = [
+      [{ type: "plan_start" }, "topic must be a string"],
+      [{ type: "plan_start", topic: 3 }, "topic must be a string"],
+      [{ type: "plan_start", topic: "Login", file: 1 }, "file must be a string"],
+      [{ type: "plan_done", force: "yes" }, "force must be true or false"],
+    ];
+    for (const [m, message] of bad) {
+      ws.send(JSON.stringify(m));
+      expect(await next()).toEqual({ type: "error", message, re: m.type as string });
+    }
+    const start = { type: "plan_start", topic: "Login", file: "plans/login.md" };
+    const done = { type: "plan_done", force: true };
+    ws.send(JSON.stringify(start));
+    ws.send(JSON.stringify({ type: "plan_done" }));
+    ws.send(JSON.stringify(done));
+    ws.send(JSON.stringify({ type: "status" }));
+    expect((await next()).type).toBe("status");
+    expect(got).toEqual([start, { type: "plan_done" }, done, { type: "status" }] as ClientMessage[]);
+    ws.close();
+  });
+
   test("a frame over 1 MiB closes the WebSocket", async () => {
     const { s, got } = server();
     const cookie = await login(s);

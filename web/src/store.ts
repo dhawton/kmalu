@@ -1,7 +1,7 @@
 import { computed, reactive, ref } from "vue";
 import type {
   AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, IntakeItem, IntakeState,
-  Metrics, OpenQuestion, ProjectRepos, QueueItem, TranscriptEntry,
+  Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry,
 } from "../../src/daemon/protocol";
 import { incomingItems, pullRequests } from "./flow";
 import { findAgent, modelName } from "../../src/view/adapter";
@@ -30,6 +30,9 @@ export const store = reactive({
   metrics: undefined as Metrics | undefined,
   refreshing: false,
   questions: [] as OpenQuestion[],
+  planning: null as PlanningStatus | null,
+  /** The last refusal of plan_start or plan_done, shown next to the planning buttons. */
+  planError: "",
   backends: [] as BackendHealth[],
   cooldowns: [] as Cooldown[],
   notices: [] as { text: string; at: string }[],
@@ -40,6 +43,14 @@ export const store = reactive({
 
 export const current = computed(() => findAgent(store.agents, store.agentId));
 export const agentUrl = (id: string) => "#/agent/" + encodeURIComponent(id);
+
+/** Needs me: approvals (a tool call waits for yes or no) apart from questions. */
+export const isApproval = (q: OpenQuestion) => q.kind === "approval";
+export const approvals = computed(() => store.questions.filter(isApproval));
+export const asks = computed(() => store.questions.filter(q => !isApproval(q)));
+
+/** The tab title: a count first when questions or approvals wait for the user. */
+export const pageTitle = (title: string, waiting: number) => (waiting ? `(${waiting}) ` : "") + title;
 
 export const projectUrl = (name: string) => "#/project/" + encodeURIComponent(name);
 export const incoming = computed(() => incomingItems(store.intake.items, store.queue));
@@ -67,7 +78,7 @@ let delay = 1000;
 let toastTimer: number;
 
 type Request = Extract<ClientMessage, { type: "status" | "subscribe" | "unsubscribe" | "interrupt" | "input" | "user_reply"
-  | "queue_add" | "queue_move" | "intake_refresh" }>;
+  | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
 
 export function send(message: Request) {
   if (!store.live || socket?.readyState !== WebSocket.OPEN) return false;
@@ -144,18 +155,25 @@ export function receive(message: DaemonMessage) {
       store.questions = message.questions;
       store.backends = message.backends ?? [];
       store.cooldowns = message.cooldowns ?? [];
+      store.planning = message.planning ?? null;
+      break;
+    case "planning":
+      store.planning = message.planning;
+      store.planError = "";
       break;
     case "metrics": store.metrics = message.metrics; break;
     case "queue": store.queue = message.items; break;
     case "intake": store.intake = message.intake; break;
     case "ok":
       if (message.re === "intake_refresh") store.refreshing = false;
+      if (message.re === "plan_start" || message.re === "plan_done") store.planError = "";
       break;
     case "agents": store.agents = message.agents; break;
     case "questions": store.questions = message.questions; break;
     case "notice": notify(message.text, message.at); break;
     case "error":
       if (!message.re || message.re === "intake_refresh") store.refreshing = false;
+      if (message.re === "plan_start" || message.re === "plan_done") store.planError = message.message;
       notify(message.message, new Date().toISOString());
       break;
     case "history":

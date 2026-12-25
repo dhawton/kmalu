@@ -180,3 +180,50 @@ export async function restartMain(args: string[], out: Print, err: Print, o: { t
   err(`kmalu restart: the new daemon did not come up in time. See ${log}. Start it with: kmalu start ${dir}`);
   return 1;
 }
+
+const PLAN_USAGE = 'usage: kmalu plan start "<topic>" [--file <plan.md>] [dir] | kmalu plan done [--force] [dir]';
+
+/** `kmalu plan start|done`: planning mode of the orchestrator, like the page's Plan and Start the work buttons. */
+export async function planMain(args: string[], out: Print, err: Print): Promise<number> {
+  const [sub, ...rest] = args;
+  const flag = (name: string) => rest.indexOf(name);
+  const fileAt = flag("--file");
+  const file = fileAt >= 0 ? rest[fileAt + 1] : undefined;
+  const force = flag("--force") >= 0;
+  const words = rest.filter((a, i) => !a.startsWith("--") && (fileAt < 0 || i !== fileAt + 1));
+  const topic = sub === "start" ? words.shift() : undefined;
+  const ok = sub === "start" ? !!topic?.trim() && !force && (fileAt < 0 || !!file) : sub === "done" && fileAt < 0;
+  if (!ok || words.length > 1 || rest.some((a) => a.startsWith("--") && a !== "--file" && a !== "--force")) {
+    err(PLAN_USAGE);
+    return 2;
+  }
+  const dir = resolve(words[0] ?? ".");
+  const c = await cliClient(dir);
+  if (!c) {
+    err(`kmalu plan: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
+    return 1;
+  }
+  try {
+    const type = sub === "start" ? "plan_start" : "plan_done";
+    c.send(sub === "start" ? { type: "plan_start", topic: topic!, ...(file ? { file } : {}) } : { type: "plan_done", ...(force ? { force } : {}) });
+    const m = await c.wait((x) => (x.type === "ok" || x.type === "error") && x.re === type, 5000);
+    if (m.type === "error") {
+      err(`kmalu plan: ${m.message}`);
+      return 1;
+    }
+    if (sub === "done") {
+      out(force ? "kmalu: planning mode is off. The plan was dropped." : "kmalu: planning mode is off. The orchestrator starts the work.");
+      return 0;
+    }
+    c.send({ type: "status" });
+    const st = await c.wait((x) => x.type === "status", 5000);
+    const p = st.type === "status" ? st.planning : undefined;
+    out(`kmalu: planning mode is on: ${p?.topic ?? topic}${p ? ` (plan file ${p.file})` : ""}`);
+    return 0;
+  } catch (e) {
+    err(`kmalu plan: ${(e as Error).message}`);
+    return 1;
+  } finally {
+    c.close();
+  }
+}

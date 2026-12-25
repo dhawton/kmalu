@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
 import logo from "../../assets/logo.svg";
-import { age, connect, follow, now, prs, send, store } from "./store";
+import { age, connect, follow, now, pageTitle, prs, send, store } from "./store";
 import Agent from "./Agent.vue";
 import Health from "./Health.vue";
 import Icon from "./Icon.vue";
@@ -16,6 +16,8 @@ watchEffect(() => {
 });
 
 const page = ref("Overview");
+const title = ref("kmalu");
+watchEffect(() => document.title = pageTitle(title.value, store.questions.length));
 const project = ref("");
 const github = computed(() => {
   const { error, fetched } = store.intake;
@@ -34,7 +36,7 @@ function route() {
   project.value = name;
   page.value = match?.[1] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
     : location.hash === "#/health" ? "Health" : "Overview";
-  document.title = "kmalu · " + (name || (page.value === "Project" ? "Other" : page.value));
+  title.value = "kmalu · " + (name || (page.value === "Project" ? "Other" : page.value));
   window.scrollTo(0, 0);
 }
 route();

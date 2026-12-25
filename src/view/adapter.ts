@@ -69,8 +69,8 @@ export function agentEvents(e: AgentEvent): ViewEvent[] {
   }
 }
 
-/** The guard asks "Allow the outward action ...?" with exactly yes / no. Show that as a yes/no prompt. */
+/** Approvals, and the guard's "Allow the outward action ...?" with exactly yes / no, show as a yes/no prompt. */
 export function questionEvent(q: OpenQuestion): ViewEvent {
-  const approval = q.options.length === 2 && q.options[0] === "yes" && q.options[1] === "no";
+  const approval = q.kind === "approval" || (q.options.length === 2 && q.options[0] === "yes" && q.options[1] === "no");
   return { kind: "question", id: q.id, text: q.text, options: approval ? [] : q.options.slice(0, 9), approval };
 }
