@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AgentStatus, IntakeItem, QueueItem, QueueState } from "../../src/daemon/protocol";
 import { board, incomingItems, pullRequests } from "./flow";
-import { incoming, receive, store } from "./store";
+import { incoming, receive, space } from "./store";
 
 const now = Date.parse("2026-03-20T12:00:00Z");
 const ago = (hours: number) => new Date(now - hours * 3600000).toISOString();
@@ -62,15 +62,15 @@ test("queue and intake pushes update the initial status and a fresh status clear
   const status = { type: "status" as const, agents: [], questions: [] };
   const pr = item(1);
   receive({ ...status, projects: [{ name: "demo", repos: [pr.repo] }], intake: { items: [pr] } });
-  expect(store.projects[0]?.name).toBe("demo");
-  expect(incoming.value).toEqual([pr]);
+  expect(space().projects[0]?.name).toBe("demo");
+  expect(incoming.value).toEqual([{ ...pr, workspace: "" }]);
   receive({ type: "queue", items: [task("q1", "queued", { source: { kind: "pr", url: pr.url } })] });
   expect(incoming.value).toBeEmpty();
   receive({ type: "intake", intake: { items: [pr, item(2)], error: "Offline" } });
-  expect(incoming.value).toEqual([item(2)]);
-  expect(store.intake.error).toBe("Offline");
+  expect(incoming.value).toEqual([{ ...item(2), workspace: "" }]);
+  expect(space().intake.error).toBe("Offline");
   receive(status);
-  expect(store.projects).toBeEmpty();
-  expect(store.queue).toBeEmpty();
+  expect(space().projects).toBeEmpty();
+  expect(space().queue).toBeEmpty();
   expect(incoming.value).toBeEmpty();
 });

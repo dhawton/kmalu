@@ -459,6 +459,24 @@ main {
 .workspace .online {
   margin-right: 2px;
 }
+.workspaces .workspace.off {
+  --art: var(--muted);
+}
+.workspace .reason {
+  margin-top: 15px;
+  padding-right: 20px;
+}
+.wstag {
+  margin-left: 6px;
+  font-weight: 500;
+}
+.reqtitle .wstag {
+  margin: 0 8px 0 0;
+}
+.wshead {
+  margin-top: 25px;
+  font-size: 18px;
+}
 
 section {
   margin-top: 25px;

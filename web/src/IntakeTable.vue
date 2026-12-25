@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { IntakeItem } from "../../src/daemon/protocol";
 import { externalUrl } from "./flow";
-import { age, enqueue, store } from "./store";
+import { age, enqueue, live, type Tagged } from "./store";
 import Icon from "./Icon.vue";
 import ProjectLink from "./ProjectLink.vue";
 
-defineProps<{ items: IntakeItem[]; mode: "incoming" | "issues" | "prs" }>();
+defineProps<{ items: Tagged<IntakeItem>[]; mode: "incoming" | "issues" | "prs" }>();
 
 const ciColors = { passing: "green", failing: "red", pending: "amber", none: "sub" };
 const reviews = { approved: "Approved", changes_requested: "Changes requested", review_required: "Review required", none: "None" };
@@ -25,8 +25,8 @@ const reviews = { approved: "Approved", changes_requested: "Changes requested", 
         <th>Author</th><th>Age</th><th v-if="mode === 'incoming'"></th>
       </tr></thead>
       <tbody>
-        <tr v-for="item in items" :key="item.url" class="tr">
-          <td><ProjectLink :name="item.project" /></td>
+        <tr v-for="item in items" :key="item.workspace + '/' + item.url" class="tr">
+          <td><ProjectLink :name="item.project" :workspace="item.workspace" labeled /></td>
           <td class="description">
             <a class="link" :href="externalUrl(item.url)">
               <Icon class="sub" :name="item.kind" :size="15" />{{ item.title }}
@@ -53,7 +53,7 @@ const reviews = { approved: "Approved", changes_requested: "Changes requested", 
           <td>@{{ item.author }}</td>
           <td><time :title="item.created">{{ age(item.created) }}</time></td>
           <td v-if="mode === 'incoming'">
-            <button class="btn sm good" :disabled="!store.live" @click="enqueue(item)"><Icon name="plus" :size="14" />Queue</button>
+            <button class="btn sm good" :disabled="!live(item.workspace)" @click="enqueue(item)"><Icon name="plus" :size="14" />Queue</button>
           </td>
         </tr>
       </tbody>

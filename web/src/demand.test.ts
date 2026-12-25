@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { DemandRow, Metrics } from "../../src/daemon/protocol";
 import { change, chart, sortedDemand, waitTime } from "./demand";
-import { receive, store } from "./store";
+import { receive, space } from "./store";
 
 function row(project: string, start: number, score: number): DemandRow {
   return { project, score, parts: { incoming: score, prs: 0, queued: 0, questions: 0, assigned: 0 },
@@ -48,9 +48,9 @@ test("status and live pushes replace metrics, reconnecting without metrics clear
   const status = { type: "status" as const, agents: [], questions: [] };
   const metrics: Metrics = { demand: [row("demo", 1, 2)], projects: [], updated: "2026-03-20T12:00:00Z" };
   receive({ ...status, metrics });
-  expect(store.metrics).toEqual(metrics);
+  expect(space().metrics).toEqual(metrics);
   receive({ type: "metrics", metrics: { ...metrics, demand: [row("demo", 1, 3)] } });
-  expect(store.metrics?.demand[0]?.score).toBe(3);
+  expect(space().metrics?.demand[0]?.score).toBe(3);
   receive(status);
-  expect(store.metrics).toBeUndefined();
+  expect(space().metrics).toBeUndefined();
 });

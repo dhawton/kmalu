@@ -2,7 +2,7 @@
 // daemon protocol as a `view` client. See docs/web.md.
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
-import type { ClientMessage } from "../daemon/protocol";
+import type { ClientMessage, GroupMember } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
 import { assets as builtAssets } from "./assets.generated";
 import { readCookie, sessionCookie, SESSION_TTL_MS, WebAuth } from "./auth";
@@ -24,7 +24,8 @@ export interface WebInfo {
   machine: string;
   version: string;
   pid: number;
-  workspaces: { name: string; machine: string; local: boolean }[];
+  /** Every workspace of the page, the own one first (docs/web.md, "Grouped pages"). */
+  workspaces: GroupMember[];
 }
 
 export interface WebOptions {
@@ -233,6 +234,7 @@ function badFields(m: Record<string, unknown>): string | null {
     plan_start: ["topic"],
   };
   for (const f of need[m.type as string] ?? []) if (typeof m[f] !== "string") return `${f} must be a string`;
+  if (m.workspace !== undefined && typeof m.workspace !== "string") return "workspace must be a string";
   if (m.type === "subscribe" && m.tail !== undefined && (typeof m.tail !== "number" || !Number.isInteger(m.tail) || m.tail < 0)) return "tail must be a whole number";
   if (m.type === "input" && m.id !== undefined && typeof m.id !== "string") return "id must be a string";
   if (m.type === "queue_add") {

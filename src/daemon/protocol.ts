@@ -12,6 +12,11 @@
 //      to the relay through the private file named by KMALU_TOKEN_FILE. The relay acts as that agent only and may send
 //      `tools_list`, `tool_call` and `tool_cancel`.
 //   3. A view or CLI sends `hello { client: "view" | "cli" }` with no token. It may not call tools.
+//   4. Grouped web pages (docs/web.md, "Grouped pages"): the daemon that serves the page connects to each other
+//      workspace in its `[web] group` as `hello { client: "view", group: "<its own workspace folder>" }`. The other
+//      daemon answers `error` and closes unless its own `[web] group` lists that folder (real paths compared). Its
+//      `welcome` has `group`: the real paths of the folders in its own `[web] group`; the serving daemon checks that
+//      its folder is in it too. A `group` client may send only the message types the web page may send.
 //
 // Versioning: `v` in `hello` and `welcome` is PROTOCOL_VERSION. The daemon refuses a client whose major version
 // differs. A change that only adds optional fields or new message types does not bump the version; a client must
@@ -274,7 +279,8 @@ export type ClientMessage =
   | GrantRequest
   /** Interactive CLI acknowledges the validated operation on this connection. */
   | { type: "grant_confirm"; id: string }
-  | { type: "hello"; v: number; client: "view" | "tools" | "cli"; token?: string }
+  /** `group`: the web page of this workspace folder asks (see "Session" above). View clients only. */
+  | { type: "hello"; v: number; client: "view" | "tools" | "cli"; token?: string; group?: string }
   // view / cli
   /** All agents and the open questions. Answered with `status`. */
   | { type: "status" }
@@ -339,7 +345,8 @@ export interface ToolInfo {
 export type DaemonMessage =
   | { type: "grant_prompt"; id: string; action: string }
   | { type: "grant_result"; text: string }
-  | { type: "welcome"; v: number; workspace: string; profile: string; pid: number; owner: string; agent?: string }
+  /** `group`: the real paths of the folders in this daemon's `[web] group` (absent: an older daemon). */
+  | { type: "welcome"; v: number; workspace: string; profile: string; pid: number; owner: string; agent?: string; group?: string[] }
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
@@ -363,7 +370,38 @@ export type DaemonMessage =
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string }
   | { type: "tools"; id: string; tools: ToolInfo[] }
-  | { type: "tool_result"; id: string; text: string; isError?: boolean };
+  | { type: "tool_result"; id: string; text: string; isError?: boolean }
+  /** Web page only: the state of a grouped workspace changed (the web server sends it, not a daemon). */
+  | { type: "peer"; peer: GroupMember };
+
+// ---- grouped web pages (docs/web.md, "Grouped pages") -------------------------------------------------------------
+
+/**
+ * One workspace of a web page. `state`: online (connected and grouped), not_grouped (the other side does not list
+ * this workspace, or its kmalu is too old), offline (no daemon answers), connecting (not checked yet).
+ */
+export interface GroupMember {
+  /** The workspace label: its name from kmalu.toml. */
+  name: string;
+  machine: string;
+  /** Always true: a group never spans machines. */
+  local: boolean;
+  /** The page's own workspace (the daemon that serves it). */
+  own?: boolean;
+  /** The workspace folder (real path). */
+  dir: string;
+  state: "online" | "not_grouped" | "offline" | "connecting";
+  online: boolean;
+  grouped: boolean;
+  /** Why not online, one line. */
+  reason?: string;
+}
+
+/**
+ * Between the web server and the browser, every message carries `workspace`: the label of the workspace it comes
+ * from or goes to. A browser message without it goes to the page's own workspace.
+ */
+export type ForWorkspace<T> = T & { workspace?: string };
 
 // ---- helpers ----------------------------------------------------------------------------------------------------
 
