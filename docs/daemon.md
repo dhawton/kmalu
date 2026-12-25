@@ -24,6 +24,7 @@ kmalu web [dir]      open the web page the daemon serves (see web.md)
 | `daemon.log` | Output of a daemon started by `kmalu start`. |
 | `web-sessions.json` | Web page sessions: SHA-256 of each cookie and its expiry. Mode 0600. See `web.md`. |
 | `projects.json` | GitHub intake results and each project's repos. Mode 0600. See "Intake". |
+| `queue.json` | The work queue. Mode 0600. See "Work queue" below. |
 
 ## Agents
 
@@ -176,6 +177,39 @@ Plan work with the orchestrator before it starts, on a stronger model, without s
 - The view header shows the mode next to the model ("Opus (high) · planning"). `kmalu status` shows it too.
 - Planning mode is saved in `daemon-state.json`: a restart keeps it.
 - Planning mode changes the model and the prompt only. The orchestrator gets no shell and no edit tool.
+
+## Work queue
+
+The work queue says what is queued, next, being worked, in review and done. The web page shows it. The orchestrator
+and the user fill it. kmalu moves an item when its task starts and closes.
+
+Each item has an id (`q1`, `q2`, ...; never used twice), a project key (or none), a one-line title (200 characters at
+most), a source (a GitHub issue or PR, a plan file, or `asked`) and a state:
+
+| State | What |
+|---|---|
+| `queued` | Waits. The default for a new item. |
+| `next` | To do next, in order. |
+| `working` | A task works on it. Only `task_start` sets this. |
+| `review` | The task closed with a PR. |
+| `done` | Finished. |
+| `dropped` | Will not be done. |
+
+- The orchestrator has `queue_add`, `queue_move` and `queue_list`. Its prompt tells it to keep the queue in order.
+- `queue_move` with `before` puts an item just before another item of the same state. Without `before`, the item
+  goes to the end of its state.
+- An item with a GitHub URL is in the queue only once while it is open: a second add gets "already in the queue as q7".
+- `task_start` with `queue: "q3"` makes the item `working` and links it to the task and its worker.
+- When `ship` opens or finds the task's PR, the item shows it at once.
+- `task_close` moves the item on. With a PR (from `ship`, or found with `gh pr view <branch>` at close): `review`.
+  Without a PR, when the worker reported done: `done`. Else the task counts as cancelled: back to `next`, unlinked.
+- A worker with no model left puts its item back to `next`. When the worker runs again, the item is `working` again.
+- `done` and `dropped` items go away after 30 days. A broken `queue.json` is kept aside as `queue.json.bad-<time>`, and
+  the queue starts empty.
+- Views and the web page get a `queue` message with all items on each change, and `queue` in the `status` reply. They
+  may send `queue_add` and `queue_move` (`src/daemon/protocol.ts`). An item they add counts as added by the user.
+- `kmalu status` shows a `Next:` line: the first 3 items in `next`, then in `queued`. Without a daemon it reads
+  `queue.json`. `kmalu view` shows the same line under its status line when the pane has room.
 
 ## Restart
 

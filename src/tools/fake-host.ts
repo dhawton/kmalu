@@ -1,4 +1,4 @@
-import type { GhReadInput, Host, ReviewRunInput, ShipInput, TaskStartInput } from "./host";
+import type { GhReadInput, Host, QueueAddInput, QueueMoveInput, ReviewRunInput, ShipInput, TaskStartInput } from "./host";
 
 /** A Host for tests: records every call and answers with fixed text. */
 export class FakeHost implements Host {
@@ -75,5 +75,17 @@ export class FakeHost implements Host {
   async ship(i: ShipInput) {
     this.rec("ship", i);
     return `shipped ${i.caller}: ${i.title}`;
+  }
+  async queueAdd(i: QueueAddInput) {
+    this.rec("queueAdd", i);
+    return `added q1: ${i.title}`;
+  }
+  async queueMove(i: QueueMoveInput) {
+    this.rec("queueMove", i);
+    return `moved ${i.id}`;
+  }
+  async queueList(i: { state?: string; project?: string }) {
+    this.rec("queueList", i);
+    return "the queue is empty";
   }
 }

@@ -21,9 +21,10 @@ import { AgentRunner, type RunnerHost } from "./agent";
 import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
-import { fill, ORCHESTRATOR_FULL_LINE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { QueueError, WorkQueue } from "../queue/queue";
 import { checkPlanPath, writeWorkspaceMarkdown } from "../tools/workspace-files";
-import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion } from "./protocol";
+import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion, type QueueItem } from "./protocol";
 import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
@@ -151,6 +152,8 @@ export class Daemon {
   readonly approvedPrs = new Set<string>();
   /** Planning mode of the orchestrator (saved, so a restart keeps it). */
   planning?: Planning;
+  /** The work queue (`.kmalu/queue.json`). */
+  queue!: WorkQueue;
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
@@ -239,6 +242,15 @@ export class Daemon {
     this.relay = relayConfig ? startRelay({ bus: this.bus, config: relayConfig, profile: this.config.workspace.name, queueFile: join(this.dir, "relay-queue.json"), log: (line) => this.notice(line) }) : null;
     (this as { guard: OutwardGuard }).guard = new OutwardGuard(this.bus, this.config.workspace.guards.outward_actions);
     this.host = new DaemonHost(this, this.opts.exec ?? realExec, this.opts.herd ?? null);
+    this.queue = new WorkQueue({ file: join(this.dir, "queue.json"), projects: () => Object.keys(this.config.workspace.projects), onChange: (items) => this.pushQueue(items) });
+    try {
+      this.queue.load();
+    } catch (e) {
+      // A broken queue file never stops the daemon: it is kept aside and the queue starts empty.
+      const bad = join(this.dir, `queue.json.bad-${Date.now()}`);
+      renameSync(join(this.dir, "queue.json"), bad);
+      console.error(`kmalu daemon: ${(e as Error).message}. Kept it as ${bad}; the work queue starts empty.`);
+    }
     this.scriptTools = this.loadScriptTools();
     this.makeIntake();
 
@@ -363,6 +375,7 @@ export class Daemon {
       const prompt = existsSync(path) ? fill(readFileSync(path, "utf8"), this.owner) : "";
       const parts = [prompt.trimEnd()];
       if (this.config.workspace.orchestrator.access === "full") parts.push(ORCHESTRATOR_FULL_LINE);
+      parts.push(fill(ORCHESTRATOR_QUEUE, this.owner));
       if (this.planning) parts.push(planningPrompt(this.planning.topic, this.planning.file, this.owner));
       return parts.length === 1 ? prompt : parts.filter(Boolean).join("\n\n");
     }
@@ -726,6 +739,8 @@ export class Daemon {
         this.runners.get(e.agent)?.kick();
         break;
       case "state":
+        // A failed worker that runs again works on its queue item again.
+        if (e.state === "working" && this.tasks.has(e.agent)) this.queue.taskResumed(e.agent);
         this.emitAgent(e.agent, { type: "state", state: e.state, ...(e.detail ? { detail: e.detail } : {}) });
         this.pushAgents();
         break;
@@ -861,6 +876,12 @@ export class Daemon {
     for (const c of this.views()) c.send({ type: "agents", agents });
   }
 
+  /** Pushed on every change of the work queue. */
+  private pushQueue(items: QueueItem[]) {
+    if (!this.loaded) return;
+    for (const c of this.views()) c.send({ type: "queue", items });
+  }
+
   /** Pushed when the open questions change (from a view, the phone or the orchestrator). */
   private pushQuestions() {
     if (!this.loaded) return;
@@ -916,7 +937,7 @@ export class Daemon {
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list() });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);
@@ -979,6 +1000,16 @@ export class Daemon {
       case "intake_refresh":
         void this.intake.refresh();
         return c.send({ type: "ok", re: "intake_refresh" });
+      case "queue_add":
+      case "queue_move":
+        try {
+          if (m.type === "queue_add") this.queue.add({ project: m.project, title: m.title, source: m.source, state: m.state }, "user");
+          else this.queue.move(m.id, { state: m.state, before: m.before });
+        } catch (e) {
+          if (e instanceof QueueError) return fail(e.message);
+          throw e;
+        }
+        return c.send({ type: "ok", re: m.type });
       case "web_login":
         if (c.state.kind !== "cli") return fail("CLI required");
         if (!this.web?.url) return fail("the web page is off. Set [web] listen in kmalu.toml, or see the daemon log");

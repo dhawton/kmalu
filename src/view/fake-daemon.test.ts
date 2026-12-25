@@ -71,6 +71,19 @@ async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s = screen(
 }
 
 describe("kmalu view against a fake daemon", () => {
+  test("a queue push shows the Next line in the header", async () => {
+    const d = fakeDaemon();
+    const { s } = await open(d, "orch");
+    await until(() => s.text().includes("orchestrator"));
+    const at = "2030-01-01T00:00:00.000Z";
+    d.push({ type: "queue", items: [
+      { id: "q1", project: "demo", title: "Fix login", source: { kind: "asked" }, state: "next", order: 1, addedBy: "user", added: at },
+      { id: "q2", project: "", title: "Done one", source: { kind: "asked" }, state: "done", order: 1, addedBy: "user", added: at },
+    ] });
+    await until(() => s.text().includes("Next: q1 Fix login (demo)"));
+    expect(s.text()).not.toContain("Done one");
+  });
+
   test("a pending release lookup does not block input and its notice survives normal refreshes", async () => {
     const d = fakeDaemon();
     const result = Promise.withResolvers<boolean>();

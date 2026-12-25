@@ -58,8 +58,9 @@ So the server checks every request:
 - Every response has `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
   a Content-Security-Policy that allows only the page's own scripts and connections.
 - A WebSocket frame may be at most 1 MiB.
-- The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply` and
-  `intake_refresh`. Anything else (for example `shutdown` or grants) gets an error and is not passed on.
+- The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply`,
+  `intake_refresh`, `queue_add` and `queue_move`. Anything else (for example `shutdown` or grants) gets an error and
+  is not passed on. The server checks the field types first; the daemon checks the rest.
 
 Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file
 alone cannot log in. Delete the file and restart the daemon to end all sessions.
@@ -71,6 +72,13 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
 - `GET /ws`: a WebSocket. The server does the protocol `hello` as a `view` client. The first message is the
   daemon's `welcome`, then the same messages `kmalu view` gets. One text frame is one JSON message
   (`src/daemon/protocol.ts`).
+- The work queue (see "Work queue" in `daemon.md`): the `status` reply has `queue`, and each change comes as
+  `{ type: "queue", items }`. The page changes it with:
+  - `{ type: "queue_add", project, title, source?, state? }`: a new item, added by the user. `state` is `queued`
+    (default) or `next`. `source` defaults to `{ kind: "asked" }`.
+  - `{ type: "queue_move", id, state?, before? }`: a new state (`queued`, `next`, `review`, `done` or `dropped`)
+    and/or a new place: just before item `before`, or at the end of the state.
+  - Both are answered with `ok` (`re` is the message type) and a `queue` message, or with `error`.
 - `/assets/*`: the hashed build files. A missing one is a 404.
 - Other paths: the built page (`web/`, built into `src/web/assets.generated.ts`). Without a build, `/` shows a short
   note: run `bun run build:web`.

@@ -17,6 +17,21 @@ export interface TaskStartInput {
   repo?: string;
   /** Workspace files (relative paths) to attach to the brief. */
   attach?: string[];
+  /** A work queue item id ("q3"): the item becomes working and is linked to the task. */
+  queue?: string;
+}
+
+export interface QueueAddInput {
+  project: string;
+  title: string;
+  source?: { kind: "issue" | "pr" | "plan" | "asked"; url?: string; repo?: string; number?: number; file?: string };
+  state?: "queued" | "next";
+}
+
+export interface QueueMoveInput {
+  id: string;
+  state?: "queued" | "next" | "working" | "review" | "done" | "dropped";
+  before?: string;
 }
 
 export interface GhReadInput {
@@ -69,6 +84,12 @@ export interface Host {
   ship(input: ShipInput): Promise<string>;
   /** The GitHub intake as a short text table (kind, repo#number, title, flags). No bodies. */
   intakeList(input: { project?: string; kind?: "issue" | "pr" }): Promise<string>;
+  /** Add an item to the work queue (added by the orchestrator). */
+  queueAdd(input: QueueAddInput): Promise<string>;
+  /** Move a work queue item to another state or place. */
+  queueMove(input: QueueMoveInput): Promise<string>;
+  /** The work queue as a short text table. */
+  queueList(input: { state?: QueueMoveInput["state"]; project?: string }): Promise<string>;
 }
 
 export interface ShipInput {

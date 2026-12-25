@@ -87,6 +87,49 @@ export interface OpenQuestion {
   options: string[];
 }
 
+// ---- work queue (docs/daemon.md, "Work queue") --------------------------------------------------------------------
+
+export type QueueState = "queued" | "next" | "working" | "review" | "done" | "dropped";
+
+export interface QueueSource {
+  /** asked = typed in by the user or the orchestrator. */
+  kind: "issue" | "pr" | "plan" | "asked";
+  /** GitHub URL (issue, pr). */
+  url?: string;
+  /** "owner/name" (issue, pr). */
+  repo?: string;
+  /** Issue or PR number. */
+  number?: number;
+  /** Plan file, relative to the workspace (plan). */
+  file?: string;
+}
+
+/** One piece of work in the queue. Saved in `.kmalu/queue.json`. */
+export interface QueueItem {
+  /** "q1", "q2", ... never reused. */
+  id: string;
+  /** A project key from kmalu.toml, or "" (no project). */
+  project: string;
+  /** One line, max 200 chars. */
+  title: string;
+  source: QueueSource;
+  state: QueueState;
+  /** Sort key inside a state, smaller first. */
+  order: number;
+  addedBy: "orchestrator" | "user";
+  /** ISO times. */
+  added: string;
+  started?: string;
+  /** When the item became done or dropped. */
+  done?: string;
+  /** Task id once started. */
+  task?: string;
+  /** The worker agent id once started. */
+  agent?: string;
+  /** The task's PR, when known. */
+  pr?: { repo: string; number: number; url: string };
+}
+
 /** One line of an agent's transcript (same shape as the session store's Entry). */
 export type TranscriptEntry =
   | { ts: string; type: "user"; text: string }
@@ -192,6 +235,13 @@ export type ClientMessage =
   | { type: "web_login" }
   /** Run the intake searches now. Answered with `ok`; an `intake` push follows when the poll ends. */
   | { type: "intake_refresh" }
+  /** Add to the work queue (`addedBy: "user"`). Answered with `ok` and a `queue` push. Default source `{ kind: "asked" }`, state "queued". */
+  | { type: "queue_add"; project: string; title: string; source?: QueueSource; state?: "queued" | "next" }
+  /**
+   * Move a queue item. `state`: queued, next, review, done or dropped (working comes only from task_start). `before`:
+   * put it just before that item (same state); absent = at the end of the state. Answered with `ok` and a `queue` push.
+   */
+  | { type: "queue_move"; id: string; state?: QueueState; before?: string }
   // tool relay
   /** The tools of the relay's agent. Answered with `tools`. */
   | { type: "tools_list"; id: string }
@@ -215,13 +265,15 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[] }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[] }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
   | { type: "questions"; questions: OpenQuestion[] }
   | { type: "history"; agent: string; entries: TranscriptEntry[] }
   | { type: "event"; agent: string; event: AgentEvent }
+  /** Pushed to every view when the work queue changes. All items, sorted by state, then order. */
+  | { type: "queue"; items: QueueItem[] }
   /** One-line notices for the user (model and route switches, failed agents). Pushed to every view. */
   | { type: "notice"; text: string; at: string }
   /** Pushed to every view when the intake data changes (each poll, good or failed). */

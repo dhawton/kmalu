@@ -8,7 +8,8 @@ import { TASK_ID, type Grant } from "../grants/policy";
 import { ORCH, type Message } from "../bus";
 import { expandPath } from "../config";
 import type { Assignment, Candidate } from "../router";
-import type { GhReadInput, Host, ReviewRunInput, ShipInput, TaskStartInput } from "../tools";
+import type { GhReadInput, Host, QueueAddInput, QueueMoveInput, ReviewRunInput, ShipInput, TaskStartInput } from "../tools";
+import { prFromUrl, queueTable } from "../queue/queue";
 import { attachWorkspaceFiles, listWorkspace, readWorkspaceFile, WorkspaceFileError } from "../tools/workspace-files";
 import type { Daemon } from "./daemon";
 import type { Herd } from "./herdr";
@@ -43,6 +44,10 @@ export interface TaskRec {
   created: { worktree: boolean; branch: boolean };
   pane?: string;
   at: string;
+  /** The task's PR, once ship opened or found it. */
+  pr?: { repo: string; number: number; url: string };
+  /** The worker sent a `report` of kind done. */
+  reported?: boolean;
 }
 
 interface Finding {
@@ -123,6 +128,10 @@ export class DaemonHost implements Host {
     const id = (i.id ?? `${i.project.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${crypto.randomUUID().slice(0, 4)}`).toLowerCase();
     if (!TASK_ID.test(id)) return `bad task id "${id}": use lower-case letters, digits, ".", "_" and "-"`;
     if (this.d.runners.has(id) || this.d.tasks.has(id)) return `task ${id} exists already`;
+    if (i.queue !== undefined) {
+      const why = this.d.queue.checkStart(i.queue);
+      if (why) return `cannot start ${id}: ${why}`;
+    }
     let attached = "";
     if (i.attach?.length) {
       try {
@@ -157,7 +166,7 @@ export class DaemonHost implements Host {
     const rec = { id, project: i.project, brief: attached ? `${i.brief}\n\n## Attached files\n${attached}` : i.brief, ...(i.type ? { type: i.type } : {}), ...(i.model ? { model: i.model } : {}), readOnly, at: new Date().toISOString() };
     if (cfg.umbrella && !child) {
       // Read-only and no repo: the worker runs in the umbrella folder. No worktree, no branch, nothing to remove later.
-      return this.launch({ ...rec, repo, worktree: root, branch: "", base: "", created: { worktree: false, branch: false } }, assignment, pick, "");
+      return this.launch({ ...rec, repo, worktree: root, branch: "", base: "", created: { worktree: false, branch: false } }, assignment, pick, "", i.queue);
     }
     const template = cfg.worktrees ?? join(cfg.folder, ".worktrees", cfg.umbrella ? "{repo}-{id}" : "{id}");
     const worktree = expandPath(fillWorktree(template, child ?? basename(repo), id), this.d.config.dir);
@@ -170,7 +179,7 @@ export class DaemonHost implements Host {
       ? await this.git(repo, "worktree", "add", worktree, branch)
       : await this.git(repo, "worktree", "add", "-b", branch, worktree, base);
     if (add.code !== 0) return `cannot start ${id}: git worktree add failed: ${(add.err || add.out).trim()}`;
-    return this.launch({ ...rec, repo, worktree, branch, base, ...(child ? { child } : {}), created: { worktree: true, branch: !hasBranch } }, assignment, pick, hasBranch ? " (branch existed: kept)" : "");
+    return this.launch({ ...rec, repo, worktree, branch, base, ...(child ? { child } : {}), created: { worktree: true, branch: !hasBranch } }, assignment, pick, hasBranch ? " (branch existed: kept)" : "", i.queue);
   }
 
   /** A direct child folder of the umbrella that is a git repo, by plain name. */
@@ -191,13 +200,23 @@ export class DaemonHost implements Host {
     return { ok: true, path };
   }
 
-  private async launch(task: TaskRec, assignment: Assignment, pick: Candidate, note: string): Promise<string> {
+  private async launch(task: TaskRec, assignment: Assignment, pick: Candidate, note: string, queue?: string): Promise<string> {
     const { id, worktree, branch, base, readOnly, project, model } = task;
     const i = { project, model };
     const where = branch ? `worktree ${worktree}, branch ${branch} from ${base}${note}` : `folder ${worktree}: no worktree, no branch`;
     this.d.tasks.set(id, task);
     task.pane = await this.openPane(this.tab("work_tab", i.project), worktree, id);
     const runner = this.d.addAgent({ id, role: "worker", cwd: worktree, assignment, task });
+    // Checked before the worktree was made; the queue may have changed while git ran.
+    let queued = "";
+    if (queue !== undefined) {
+      const why = this.d.queue.checkStart(queue);
+      if (why) queued = `queue item not linked: ${why}`;
+      else {
+        this.d.queue.start(queue, id, id);
+        queued = `queue item ${queue} is working`;
+      }
+    }
     runner.input(this.briefText(task), "kmalu");
     return [
       `started ${id}: ${pick.name}${pick.spec.effort ? ` (${pick.spec.effort})` : ""}, ${i.model ? `model "${i.model}"` : `chain ${assignment.chain}`}`,
@@ -205,6 +224,7 @@ export class DaemonHost implements Host {
       ...(task.child ? [`repo ${task.child}`] : []),
       task.pane ? `pane ${task.pane} in "${this.tab("work_tab", i.project)}"` : "no pane (not inside herdr)",
       readOnly ? "read-only task" : "",
+      queued,
     ].filter(Boolean).join("\n");
   }
 
@@ -230,6 +250,12 @@ export class DaemonHost implements Host {
       const dirty = (await this.git(t.worktree, "status", "--porcelain")).out.trim();
       if (dirty && !i.force) return `task ${i.id} has uncommitted changes in ${t.worktree}. Close with force: true to drop them.`;
     }
+    // The queue item moves on. A PR the worker made without ship is looked up while the branch still exists.
+    const item = this.d.queue.forTask(i.id);
+    if (item && !t.pr && t.branch && !t.readOnly) {
+      const found = await this.exec(["gh", "pr", "view", t.branch, "--json", "url", "--jq", ".url"], existsSync(t.worktree) ? t.worktree : t.repo);
+      if (found.code === 0) t.pr = prFromUrl(found.out);
+    }
     await this.d.removeAgent(i.id);
     if (t.pane && this.herd) await this.herd.closePane(t.pane);
     if (t.created.worktree && existsSync(t.worktree)) {
@@ -243,6 +269,10 @@ export class DaemonHost implements Host {
     }
     this.d.tasks.delete(i.id);
     this.d.save();
+    if (item) {
+      const state = this.d.queue.taskClosed(i.id, { pr: t.pr, finished: !!t.reported });
+      if (state) out.push(`queue item ${item.id} is ${state}${state === "review" && t.pr ? ` (PR ${t.pr.url})` : ""}`);
+    }
     return [`closed ${i.id}`, ...out].join("\n");
   }
 
@@ -344,6 +374,7 @@ export class DaemonHost implements Host {
     }
     const open = await this.exec(["gh", "pr", "view", t.branch, "--json", "url,state,isDraft", "--jq", "select(.state == \"OPEN\") | \"\\(.url) \\(.isDraft)\""], t.worktree);
     const [url, draft] = open.code === 0 ? open.out.trim().split(/\s+/) : [];
+    if (url) this.notePr(t, url);
     if (url) {
       // The PR stays in step with the branch: the title and body the worker sends now replace the old ones.
       const notes = [`pushed ${t.branch}; PR already open: ${url}`];
@@ -358,7 +389,41 @@ export class DaemonHost implements Host {
     const pr = await this.exec(["gh", "pr", "create", "--base", baseBranch, "--head", t.branch, "--title", i.title, "--body", i.body,
       ...(i.draft && !i.ready ? ["--draft"] : [])], t.worktree);
     if (pr.code !== 0) return `pushed ${t.branch}, but gh pr create failed: ${clip((pr.err || pr.out).trim())}`;
-    return `pushed ${t.branch}; opened ${pr.out.trim().split("\n").pop()}`;
+    const opened = pr.out.trim().split("\n").pop() ?? "";
+    this.notePr(t, opened);
+    return `pushed ${t.branch}; opened ${opened}`;
+  }
+
+  /** Keep the task's PR (saved with the task) and show it on its queue item. */
+  private notePr(t: TaskRec, url: string) {
+    const pr = prFromUrl(url);
+    if (!pr) return;
+    t.pr = pr;
+    this.d.save();
+    this.d.queue.setPr(t.id, pr);
+  }
+
+  // ---- work queue ---------------------------------------------------------------------------------------------------
+
+  async queueAdd(i: QueueAddInput): Promise<string> {
+    const item = this.d.queue.add(i, "orchestrator");
+    return `added ${item.id} (${item.state}${item.project ? `, ${item.project}` : ""}): ${item.title}`;
+  }
+
+  async queueMove(i: QueueMoveInput): Promise<string> {
+    const item = this.d.queue.move(i.id, { state: i.state, before: i.before });
+    const same = this.d.queue.list({ state: item.state });
+    const at = same.findIndex((x) => x.id === item.id) + 1;
+    return `${item.id} is ${item.state} (${at} of ${same.length})`;
+  }
+
+  async queueList(i: { state?: QueueMoveInput["state"]; project?: string }): Promise<string> {
+    const all = this.d.queue.list({ project: i.project });
+    if (i.state) return queueTable(all.filter((x) => x.state === i.state));
+    const closed = all.filter((x) => x.state === "done" || x.state === "dropped");
+    const done = closed.filter((x) => x.state === "done").length;
+    const hidden = closed.length ? `${done} done and ${closed.length - done} dropped not shown: give state to see them` : "";
+    return queueTable(all.filter((x) => x.state !== "done" && x.state !== "dropped"), hidden);
   }
 
   async restartApproved(): Promise<boolean> {
@@ -599,6 +664,11 @@ export class DaemonHost implements Host {
   /** A reviewer reported (bus `report` event). */
   onReport(m: Message & { type: "report" }) {
     if (m.kind !== "done") return;
+    const task = this.d.tasks.get(m.from);
+    if (task && !task.reported) {
+      task.reported = true;
+      this.d.save();
+    }
     for (const rec of this.reviews.values()) {
       const r = rec.reviewers.get(m.from);
       if (!r || r.result || r.error) continue;
@@ -610,6 +680,7 @@ export class DaemonHost implements Host {
 
   /** An agent has no model left. A reviewer counts as failed. */
   agentFailed(id: string) {
+    if (this.d.tasks.has(id)) this.d.queue.taskFailed(id);
     for (const rec of this.reviews.values()) {
       const r = rec.reviewers.get(id);
       if (!r || r.result || r.error) continue;
