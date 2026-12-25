@@ -1011,6 +1011,8 @@ describe("daemon", () => {
     await until(() => !!results.work, "work started").then(() => orch2.whenIdle());
     expect(results.done!.text).toContain("Planning mode is off");
     expect(results.work!.isError).toBe(false);
+    // task_start returns before the new worker gets its first input: wait for it.
+    await until(() => fakes.inputs("app-login").length > 0, "worker got its brief");
     expect(fakes.inputs("app-login").join("\n")).toContain("passkeys first");
     expect(again.d.planning).toBeUndefined();
     expect(orch2.assignment).toEqual({ chain: "orchestrator" });
