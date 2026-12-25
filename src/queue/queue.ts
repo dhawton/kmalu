@@ -35,12 +35,15 @@ export interface QueueOptions {
   projects: () => string[];
   /** Called after every change, with all items (sorted). */
   onChange?: (items: QueueItem[]) => void;
+  /** Called after a change for each item that was started (task_start) or became done. For the daily metrics. */
+  onEvent?: (kind: "started" | "done", item: QueueItem) => void;
   now?: () => number;
 }
 
 export class WorkQueue {
   private items: QueueItem[] = [];
   private next = 1;
+  private events: ["started" | "done", QueueItem][] = [];
   private now: () => number;
 
   constructor(private o: QueueOptions) {
@@ -140,6 +143,7 @@ export class WorkQueue {
     item.agent = agent;
     item.started = this.iso();
     delete item.pr;
+    this.events.push(["started", item]);
     this.changed();
   }
 
@@ -222,6 +226,7 @@ export class WorkQueue {
   private setState(item: QueueItem, state: QueueState) {
     if (item.state === state) return;
     item.state = state;
+    if (state === "done") this.events.push(["done", item]);
     if (state === "done" || state === "dropped") item.done = this.iso();
     else delete item.done;
   }
@@ -238,6 +243,7 @@ export class WorkQueue {
     this.prune();
     this.save();
     this.o.onChange?.(this.list());
+    for (const [kind, item] of this.events.splice(0)) this.o.onEvent?.(kind, structuredClone(item));
   }
 }
 

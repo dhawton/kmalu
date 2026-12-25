@@ -6,7 +6,8 @@ import type { Config } from "../config";
 import type { IntakeState } from "../daemon/protocol";
 import { makeConfig } from "../testing/config";
 import fixture from "./fixtures/search.json";
-import { ghSource, MAX_RESULTS, SEARCH_QUERY, searchAll, toItem, type Exec, type IntakeSource, type SearchNode, type SearchResponse } from "./github";
+import prFixture from "./fixtures/pr-states.json";
+import { ghSource, MAX_RESULTS, prStateQuery, prStates, SEARCH_QUERY, searchAll, toItem, type Exec, type IntakeSource, type PrStateResponse, type SearchNode, type SearchResponse } from "./github";
 import { Intake, sortItems } from "./intake";
 import { projectOf, projectRepos, repoFromRemote } from "./repos";
 
@@ -327,5 +328,83 @@ describe("Intake", () => {
     expect(f.calls.length).toBe(n);
     await i.refresh();
     expect(f.calls.length).toBe(n);
+  });
+});
+
+describe("PR states", () => {
+  const prs = [
+    { repo: "acme/app", number: 12 },
+    { repo: "acme/app", number: 13 },
+    { repo: "acme/suite-api", number: 4 },
+    { repo: "acme/gone", number: 1 },
+  ];
+
+  test("one query with an alias per PR asks only for state and mergedAt; owner and name are variables", () => {
+    const { query, vars } = prStateQuery(prs);
+    expect(vars).toEqual({ o0: "acme", n0: "app", o1: "acme", n1: "app", o2: "acme", n2: "suite-api", o3: "acme", n3: "gone" });
+    expect(query).toContain("p0: repository(owner: $o0, name: $n0) { pullRequest(number: 12) { state mergedAt } }");
+    expect(query).toContain("p3: repository(owner: $o3, name: $n3) { pullRequest(number: 1) { state mergedAt } }");
+    // The PR fields are state and mergedAt, nothing else: no body, title, comments or other text.
+    const fields = [...query.matchAll(/pullRequest\(number: \d+\) \{ ([^}]*) \}/g)].map((m) => m[1]!.trim());
+    expect(fields).toEqual(Array(4).fill("state mergedAt"));
+    expect(query).not.toMatch(/body|title|comment|description|text/i);
+    expect(query.replace(/\$?[on]\d+|p\d+|pullRequest|repository|number|owner|name|state|mergedAt|String|query/g, "")).toMatch(/^[\s(){}:!,\d]*$/);
+    expect(() => prStateQuery([{ repo: "nope", number: 1 }])).toThrow();
+    expect(() => prStateQuery([{ repo: "a/b", number: 1.5 }])).toThrow();
+  });
+
+  test("states in order; a PR GitHub did not give is undefined; no prStates method: all undefined", async () => {
+    const asked: { query: string; vars: Record<string, string> }[] = [];
+    const source: IntakeSource = {
+      search: async () => ({}),
+      prStates: async (query, vars) => {
+        asked.push({ query, vars });
+        return prFixture as PrStateResponse;
+      },
+    };
+    expect(await prStates(source, prs)).toEqual([{ state: "MERGED", mergedAt: "2026-12-24T10:00:00Z" }, { state: "CLOSED" }, { state: "OPEN" }, undefined]);
+    expect(asked).toHaveLength(1);
+    expect(await prStates(source, [])).toEqual([]);
+    expect(asked).toHaveLength(1);
+    expect(await prStates({ search: async () => ({}) }, prs)).toEqual([undefined, undefined, undefined, undefined]);
+    await expect(prStates({ search: async () => ({}), prStates: async () => ({ errors: [{ message: "bad" }] }) }, prs)).rejects.toThrow("PR state query failed: bad");
+  });
+
+  test("ghSource runs gh api graphql with the variables and keeps a partial answer", async () => {
+    const cmds: string[][] = [];
+    let answer = { code: 1, out: JSON.stringify(prFixture), err: "gh: Could not resolve" };
+    const src = ghSource(async (cmd) => {
+      cmds.push(cmd);
+      return answer;
+    }, "/w");
+    const { query, vars } = prStateQuery(prs.slice(0, 1));
+    expect((await src.prStates!(query, vars)).data?.p0?.pullRequest?.state).toBe("MERGED");
+    expect(cmds[0]).toEqual(["gh", "api", "graphql", "-f", `query=${query}`, "-f", "o0=acme", "-f", "n0=app"]);
+    answer = { code: 1, out: "", err: "HTTP 401: Bad credentials" };
+    await expect(src.prStates!(query, vars)).rejects.toThrow("gh api graphql failed: HTTP 401: Bad credentials");
+  });
+
+  test("afterPoll runs in each poll before onChange, also without blocks; its error is logged", async () => {
+    const order: string[] = [];
+    const logs: string[] = [];
+    const config = workspace([{ query: "mine" }]);
+    const f = fakeSource({ mine: [page] });
+    const i = new Intake({
+      config, file: join(config.dir, ".kmalu", "projects.json"), source: f.source, exec, intervalMs: 0,
+      onChange: () => order.push("change"),
+      afterPoll: async () => {
+        order.push("after");
+        throw new Error("boom");
+      },
+      log: (l) => logs.push(l),
+    });
+    await i.refresh();
+    expect(order).toEqual(["after", "change"]);
+    expect(logs).toContain("kmalu intake: boom");
+    const none = workspace();
+    let runs = 0;
+    const j = new Intake({ config: none, file: join(none.dir, ".kmalu", "projects.json"), source: f.source, exec, intervalMs: 0, onChange: () => {}, afterPoll: async () => void runs++ });
+    await j.refresh();
+    expect(runs).toBe(1);
   });
 });

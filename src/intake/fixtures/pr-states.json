@@ -1,0 +1,9 @@
+{
+  "data": {
+    "p0": { "pullRequest": { "state": "MERGED", "mergedAt": "2026-12-24T10:00:00Z" } },
+    "p1": { "pullRequest": { "state": "CLOSED", "mergedAt": null } },
+    "p2": { "pullRequest": { "state": "OPEN", "mergedAt": null } },
+    "p3": null
+  },
+  "errors": [{ "type": "NOT_FOUND", "path": ["p3"], "message": "Could not resolve to a Repository with the name 'acme/gone'." }]
+}

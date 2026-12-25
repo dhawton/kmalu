@@ -84,6 +84,10 @@ export class FakeHost implements Host {
     this.rec("queueMove", i);
     return `moved ${i.id}`;
   }
+  async demand() {
+    this.rec("demand", {});
+    return "demand table";
+  }
   async queueList(i: { state?: string; project?: string }) {
     this.rec("queueList", i);
     return "the queue is empty";

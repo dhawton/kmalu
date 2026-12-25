@@ -30,7 +30,8 @@ import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
 import { listenPlan } from "../web/listen";
 import { WebServer } from "../web/server";
-import { ghSource, Intake, type IntakeSource } from "../intake";
+import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
+import { MetricsTracker } from "../metrics/metrics";
 
 export { CLI_PATH } from "../self";
 
@@ -69,6 +70,10 @@ export interface DaemonOptions {
   intakeSource?: IntakeSource;
   /** Intake poll period. Default 5 minutes. 0: no timer (the poll at start and `intake_refresh` still run). */
   intakeIntervalMs?: number;
+  /** The metrics clock (day lines, push throttle). Default: Date.now. */
+  metricsNow?: () => number;
+  /** Runs a delayed metrics push. Default: setTimeout. */
+  metricsLater?: (fn: () => void, ms: number) => () => void;
 }
 
 interface SavedAgent {
@@ -154,6 +159,12 @@ export class Daemon {
   planning?: Planning;
   /** The work queue (`.kmalu/queue.json`). */
   queue!: WorkQueue;
+  /** Daily metrics and the demand score (`.kmalu/metrics.jsonl`). */
+  metrics!: MetricsTracker;
+  private intakeSource!: IntakeSource;
+  /** Open question ids already counted as asked. */
+  private seenQuestions = new Set<string>();
+  private metricsTimer?: ReturnType<typeof setInterval>;
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
@@ -242,7 +253,15 @@ export class Daemon {
     this.relay = relayConfig ? startRelay({ bus: this.bus, config: relayConfig, profile: this.config.workspace.name, queueFile: join(this.dir, "relay-queue.json"), log: (line) => this.notice(line) }) : null;
     (this as { guard: OutwardGuard }).guard = new OutwardGuard(this.bus, this.config.workspace.guards.outward_actions);
     this.host = new DaemonHost(this, this.opts.exec ?? realExec, this.opts.herd ?? null);
-    this.queue = new WorkQueue({ file: join(this.dir, "queue.json"), projects: () => Object.keys(this.config.workspace.projects), onChange: (items) => this.pushQueue(items) });
+    this.queue = new WorkQueue({
+      file: join(this.dir, "queue.json"),
+      projects: () => Object.keys(this.config.workspace.projects),
+      onChange: (items) => {
+        this.pushQueue(items);
+        this.metrics?.changed();
+      },
+      onEvent: (kind, item) => this.metrics?.count(item.project, kind),
+    });
     try {
       this.queue.load();
     } catch (e) {
@@ -253,6 +272,23 @@ export class Daemon {
     }
     this.scriptTools = this.loadScriptTools();
     this.makeIntake();
+    this.metrics = new MetricsTracker({
+      file: join(this.dir, "metrics.jsonl"),
+      input: () => ({
+        projects: Object.keys(this.config.workspace.projects),
+        intake: this.intake.state.items,
+        queue: this.queue.list(),
+        questions: this.questions().map((q) => ({ project: this.agentProject(q.from) })),
+      }),
+      push: (metrics) => {
+        if (!this.loaded) return;
+        for (const c of this.views()) c.send({ type: "metrics", metrics });
+      },
+      now: this.opts.metricsNow,
+      later: this.opts.metricsLater,
+      log: (line) => console.error(line),
+    });
+    this.metrics.load();
 
     const saved = this.loadState();
     if (!saved.agents.some((a) => a.id === ORCH)) {
@@ -297,6 +333,11 @@ export class Daemon {
     for (const r of this.runners.values()) if (this.bus.pendingCount(r.id)) r.kick();
     this.loaded = true;
     this.save();
+    // Questions open at start were counted before the restart.
+    this.seenQuestions = new Set(this.questions().map((q) => q.id));
+    this.metrics.changed();
+    // A new day gets its line even when nothing changes.
+    this.metricsTimer = setInterval(() => this.metrics.changed(), 10 * 60_000);
 
     if (this.opts.healthAtStart !== false) void this.checkHealth();
     const every = this.opts.healthIntervalMs ?? this.config.workspace.daemon.health_minutes * 60_000;
@@ -311,17 +352,45 @@ export class Daemon {
   /** Made before the socket opens (so `status` has it), started at the end of boot. */
   private makeIntake() {
     const exec = this.opts.exec ?? realExec;
+    this.intakeSource = this.opts.intakeSource ?? ghSource(exec, this.config.dir);
     this.intake = new Intake({
       config: this.config,
       file: join(this.dir, "projects.json"),
-      source: this.opts.intakeSource ?? ghSource(exec, this.config.dir),
+      source: this.intakeSource,
       exec,
       intervalMs: this.opts.intakeIntervalMs,
       onChange: (intake) => {
         for (const c of this.views()) c.send({ type: "intake", intake });
+        this.metrics.changed();
       },
+      afterPoll: () => this.checkReviews(),
       log: (line) => console.error(line),
     });
+  }
+
+  /**
+   * Queue items in review with a PR: one GraphQL query for all their PR states. MERGED: the item is done (and counts as
+   * merged). CLOSED: dropped.
+   */
+  async checkReviews(): Promise<void> {
+    const items = this.queue.list({ state: "review" }).filter((i) => i.pr);
+    if (!items.length) return;
+    const states = await prStates(this.intakeSource, items.map((i) => ({ repo: i.pr!.repo, number: i.pr!.number })));
+    if (this.stopping) return;
+    items.forEach((item, n) => {
+      const s = states[n]?.state;
+      if (s !== "MERGED" && s !== "CLOSED") return;
+      // The item may have moved while the query ran.
+      const now = this.queue.get(item.id);
+      if (now?.state !== "review" || now.pr?.url !== item.pr!.url) return;
+      this.queue.move(item.id, { state: s === "MERGED" ? "done" : "dropped" });
+      if (s === "MERGED") this.metrics.count(item.project, "merged");
+    });
+  }
+
+  /** The project of an agent's task; "" for the orchestrator and agents without a task. */
+  agentProject(id: string): string {
+    return this.tasks.get(id)?.project ?? "";
   }
 
   async stop(): Promise<void> {
@@ -331,7 +400,9 @@ export class Daemon {
     for (const cancel of this.confirmations.values()) cancel();
     clearInterval(this.healthTimer);
     clearInterval(this.retryTimer);
+    clearInterval(this.metricsTimer);
     this.intake?.stop();
+    this.metrics?.stop();
     try {
       const reviewsStopped = this.host?.stopAll();
       this.save();
@@ -655,6 +726,8 @@ export class Daemon {
   userReply(re: string, text: string) {
     const answer = text.trim().toLowerCase();
     const perm = this.permissions.get(re);
+    const asked = perm ?? this.bus.openQuestions().find((q) => q.id === re);
+    if (asked) this.metrics.questionAnswered(this.agentProject("agent" in asked ? asked.agent : asked.from), Date.now() - Date.parse(asked.at));
     if (perm) {
       this.permissions.delete(re);
       perm.answer(text);
@@ -890,6 +963,14 @@ export class Daemon {
     if (ids === this.questionIds) return;
     this.questionIds = ids;
     for (const c of this.views()) c.send({ type: "questions", questions });
+    for (const q of questions) {
+      if (this.seenQuestions.has(q.id)) continue;
+      this.seenQuestions.add(q.id);
+      this.metrics.count(this.agentProject(q.from), "questionsAsked");
+    }
+    const open = new Set(questions.map((q) => q.id));
+    for (const id of this.seenQuestions) if (!open.has(id)) this.seenQuestions.delete(id);
+    this.metrics.changed();
   }
 
   // Bind one confirmation to one validated request and socket. This guards against mistakes,
@@ -937,7 +1018,7 @@ export class Daemon {
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list() });
+        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics() });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);

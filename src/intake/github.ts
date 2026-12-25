@@ -64,9 +64,65 @@ export interface SearchResponse {
   errors?: { message?: string }[];
 }
 
+/** The answer to the PR state query: one alias (`p0`, `p1`, ...) per PR. */
+export interface PrStateResponse {
+  data?: Record<string, { pullRequest?: { state?: string; mergedAt?: string | null } | null } | null> | null;
+  errors?: { message?: string }[];
+}
+
 /** Runs one search page. The daemon's runs `gh api graphql`; tests feed fixture JSON. Throws on failure. */
 export interface IntakeSource {
   search(query: string, after?: string): Promise<SearchResponse>;
+  /**
+   * Runs the PR state query (`prStateQuery`) with its string variables. A partial answer (some PRs not found) is
+   * returned, not thrown. Absent: the review link is off.
+   */
+  prStates?(query: string, vars: Record<string, string>): Promise<PrStateResponse>;
+}
+
+/** A PR to look up. */
+export interface PrRef {
+  /** "owner/name" */
+  repo: string;
+  number: number;
+}
+
+/**
+ * One GraphQL query for the state of many PRs: an alias per PR, `state` and `mergedAt` only. Owner and name go in as
+ * variables (`o0`, `n0`, ...); the number is a checked whole number.
+ */
+export function prStateQuery(prs: PrRef[]): { query: string; vars: Record<string, string> } {
+  const vars: Record<string, string> = {};
+  const args: string[] = [];
+  const parts: string[] = [];
+  prs.forEach((pr, i) => {
+    const [owner, name] = pr.repo.split("/");
+    if (!owner || !name || !Number.isInteger(pr.number) || pr.number < 1) throw new Error(`bad PR ${pr.repo}#${pr.number}`);
+    vars[`o${i}`] = owner;
+    vars[`n${i}`] = name;
+    args.push(`$o${i}: String!, $n${i}: String!`);
+    parts.push(`  p${i}: repository(owner: $o${i}, name: $n${i}) { pullRequest(number: ${pr.number}) { state mergedAt } }`);
+  });
+  return { query: `query(${args.join(", ")}) {\n${parts.join("\n")}\n}`, vars };
+}
+
+export type PrState = { state: "OPEN" | "CLOSED" | "MERGED"; mergedAt?: string };
+
+/** The state of each PR, in the same order. Undefined for a PR GitHub did not give (gone, no access). */
+export async function prStates(source: IntakeSource, prs: PrRef[]): Promise<(PrState | undefined)[]> {
+  if (!prs.length || !source.prStates) return prs.map(() => undefined);
+  const { query, vars } = prStateQuery(prs);
+  const r = await source.prStates(query, vars);
+  if (!r.data) {
+    const why = r.errors?.map((e) => e.message).filter(Boolean).join("; ");
+    throw new Error(`PR state query failed: ${oneLine(why || "no data")}`);
+  }
+  return prs.map((_, i) => {
+    const pr = r.data?.[`p${i}`]?.pullRequest;
+    const state = pr?.state;
+    if (state !== "OPEN" && state !== "CLOSED" && state !== "MERGED") return undefined;
+    return { state, ...(pr?.mergedAt ? { mergedAt: pr.mergedAt } : {}) };
+  });
 }
 
 export type Exec = (cmd: string[], cwd: string) => Promise<{ code: number; out: string; err: string }>;
@@ -90,6 +146,21 @@ export function ghSource(exec: Exec, cwd: string): IntakeSource {
       }
       if (!parsed) throw new Error("gh api graphql gave no JSON");
       return parsed;
+    },
+    async prStates(query, vars) {
+      const cmd = ["gh", "api", "graphql", "-f", `query=${query}`];
+      for (const [k, v] of Object.entries(vars)) cmd.push("-f", `${k}=${v}`);
+      const r = await exec(cmd, cwd);
+      let parsed: PrStateResponse | undefined;
+      try {
+        parsed = JSON.parse(r.out) as PrStateResponse;
+      } catch {
+        parsed = undefined;
+      }
+      // gh exits non-zero when one PR is not found; the others are still in `data`.
+      if (parsed?.data) return parsed;
+      const why = parsed?.errors?.map((e) => e.message).filter(Boolean).join("; ") || r.err || r.out;
+      throw new Error(`gh api graphql failed: ${oneLine(why)}`);
     },
   };
 }
