@@ -12,7 +12,7 @@ import { makeConfig } from "../testing/config";
 import { SESSION_TTL_MS, TOKEN_TTL_MS, WebAuth } from "./auth";
 import { webMain } from "./command";
 import { LAN_ERROR, linuxPortFix, listenPlan, lowPortHint, parseListen } from "./listen";
-import { WebServer, type WebBridge } from "./server";
+import { WEB_ALLOWED, WebServer, type WebBridge } from "./server";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "kweb-")));
 
@@ -275,6 +275,37 @@ describe("web server", () => {
     ws.send(JSON.stringify({ type: "status" }));
     expect((await next()).type).toBe("status");
     expect(got.map((m) => m.type)).toEqual(["intake_refresh", "status"]);
+    ws.close();
+  });
+
+  test("the page may send queue_add and queue_move; bad fields are refused here", async () => {
+    expect(WEB_ALLOWED.has("queue_add")).toBe(true);
+    expect(WEB_ALLOWED.has("queue_move")).toBe(true);
+    const { s, got } = server();
+    const cookie = await login(s);
+    const { ws, next, opened } = openWs(s, { Cookie: cookie, Origin: base(s) });
+    await opened;
+    expect((await next()).type).toBe("welcome");
+    const bad: [Record<string, unknown>, string][] = [
+      [{ type: "queue_add", title: "x" }, "project must be a string"],
+      [{ type: "queue_add", project: "", title: 3 }, "title must be a string"],
+      [{ type: "queue_add", project: "", title: "x", state: "working" }, 'state must be "queued" or "next"'],
+      [{ type: "queue_add", project: "", title: "x", source: "issue" }, "source must be an object"],
+      [{ type: "queue_move" }, "id must be a string"],
+      [{ type: "queue_move", id: "q1", before: 2 }, "before must be a string"],
+      [{ type: "queue_move", id: "q1", state: 1 }, "state must be a string"],
+    ];
+    for (const [m, message] of bad) {
+      ws.send(JSON.stringify(m));
+      expect(await next()).toEqual({ type: "error", message, re: m.type as string });
+    }
+    const add = { type: "queue_add", project: "demo", title: "Fix login", source: { kind: "issue", url: "https://github.com/acme/app/issues/3" }, state: "next" };
+    const move = { type: "queue_move", id: "q1", state: "queued", before: "q2" };
+    ws.send(JSON.stringify(add));
+    ws.send(JSON.stringify(move));
+    ws.send(JSON.stringify({ type: "status" }));
+    expect((await next()).type).toBe("status");
+    expect(got).toEqual([add, move, { type: "status" }] as ClientMessage[]);
     ws.close();
   });
 

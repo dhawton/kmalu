@@ -7,6 +7,7 @@ import { agentEvents, entryEvents, findAgent, headerEvent, isOrchestrator, quest
 import { LineEditor } from "./input";
 import { initialState, oneLine, reduce, type ViewEvent, type ViewState } from "./model";
 import { Screen, type ScreenOut } from "./screen";
+import { nextLine } from "../queue/queue";
 
 export interface ViewOptions {
   dir: string;
@@ -48,6 +49,8 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   const done = new Promise<number>((r) => (exit = r));
   let finished = false;
   let updateAvailable = false;
+  /** The work queue's "Next: ..." line, or null. */
+  let queueLine: string | null = null;
   let stopUpdates: (() => void) | undefined;
   let sock: Awaited<ReturnType<typeof Bun.connect>> | null = null;
   /** Counts connections, so a late event of a dead socket is ignored. */
@@ -91,6 +94,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       partial: state.partial,
       updateAvailable,
       reconnecting,
+      queue: queueLine,
     });
   };
   /** The last notice shown, so the same notice from two sources (agent event and daemon) shows once. */
@@ -127,6 +131,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
           return;
         }
         agentId = a.id;
+        if (m.queue) queueLine = nextLine(m.queue);
         const first = !state.header.role || state.header.role === "?";
         const ids = new Set(m.questions.map((q) => q.id));
         const closed: ViewEvent[] = state.questions.filter((q) => !ids.has(q.id)).map((q) => ({ kind: "question_closed", id: q.id }));
@@ -142,6 +147,10 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         if (a) apply([headerEvent(a)]);
         break;
       }
+      case "queue":
+        queueLine = nextLine(m.items);
+        refresh();
+        break;
       case "questions": {
         const ids = new Set(m.questions.map((q) => q.id));
         const evs: ViewEvent[] = state.questions.filter((q) => !ids.has(q.id)).map((q) => ({ kind: "question_closed", id: q.id }));

@@ -5,12 +5,13 @@ import { ALL, BusError, USER, renderDelivery } from "../bus";
 import type { Role } from "../backend/types";
 import type { CallInfo, ToolContext, ToolDef, ToolOutput } from "./types";
 import { MAX_ATTACH_FILES, WorkspaceFileError } from "./workspace-files";
+import { QueueError } from "../queue/queue";
 
 export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
     "review_run", "workspace_read", "restart_daemon", "plan_start", "plan_save", "plan_done",
-    "intake_list",
+    "intake_list", "queue_add", "queue_move", "queue_list",
   ],
   worker: ["request_grant", "report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
@@ -38,7 +39,7 @@ function define<S extends z.ZodType>(
         const out = await run(input as z.infer<S>, call);
         return typeof out === "string" ? { text: out } : out;
       } catch (e) {
-        if (e instanceof BusError || e instanceof WorkspaceFileError) return { text: e.message, isError: true };
+        if (e instanceof BusError || e instanceof WorkspaceFileError || e instanceof QueueError) return { text: e.message, isError: true };
         throw e;
       }
     },
@@ -46,6 +47,14 @@ function define<S extends z.ZodType>(
 }
 
 const text = z.string().min(1);
+const queueSource = z.object({
+  kind: z.enum(["issue", "pr", "plan", "asked"]),
+  url: z.string().optional(),
+  repo: z.string().optional(),
+  number: z.number().int().positive().optional(),
+  file: z.string().optional(),
+});
+const queueState = z.enum(["queued", "next", "working", "review", "done", "dropped"]);
 const warn = (w: string[]) => (w.length ? `\n${w.join("\n")}` : "");
 
 export function builtinTools(ctx: ToolContext): ToolDef[] {
@@ -57,7 +66,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     // ---- orchestrator ---------------------------------------------------------------------------------------
     define(
       "task_start",
-      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one. Use \`attach\` for explicitly named files relative to the workspace. For an umbrella project, \`repo\` is the name of the repo folder inside it (required unless the task is read-only).`,
+      `Start a task: a worker in its own worktree. Set \`type\` to pick the model chain, or \`model\` when ${owner} names one. Use \`attach\` for explicitly named files relative to the workspace. For an umbrella project, \`repo\` is the name of the repo folder inside it (required unless the task is read-only). \`queue\`: the work queue item this task works on (e.g. "q3"); it becomes working.`,
       z.object({
         project: text,
         brief: text,
@@ -67,9 +76,10 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
         read_only: z.boolean().optional(),
         repo: z.string().optional(),
         attach: z.array(text).max(MAX_ATTACH_FILES).optional(),
+        queue: z.string().optional(),
       }),
       async (i) =>
-        host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only, repo: i.repo, attach: i.attach }),
+        host.taskStart({ project: i.project, brief: i.brief, type: i.type, model: i.model, id: i.id, readOnly: i.read_only, repo: i.repo, attach: i.attach, ...(i.queue ? { queue: i.queue } : {}) }),
     ),
     define(
       "workspace_read",
@@ -77,7 +87,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       z.object({ path: z.string().optional(), list: z.boolean().optional(), offset: z.number().int().min(1).optional(), limit: z.number().int().min(1).optional() }),
       (i) => host.workspaceRead(i),
     ),
-    define("task_close", "Close a task and its worker.", z.object({ id: text, force: z.boolean().optional() }), (i) =>
+    define("task_close", "Close a task and its worker. Its work queue item moves on: to review when the task has a PR, to done when the worker reported done, else back to next.", z.object({ id: text, force: z.boolean().optional() }), (i) =>
       host.taskClose(i),
     ),
     define("task_status", "Status of one task, or of all tasks.", z.object({ id: z.string().optional() }), (i) => host.taskStatus(i)),
@@ -190,6 +200,24 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       "List the GitHub issues and PRs from the workspace's [[intake]] searches (polled every 5 minutes): kind, repo#number, project, title and flags (assigned to you, review asked, CI, review state). Titles only, no bodies: read one with gh_read. `project: \"\"` lists the ones in no project.",
       z.object({ project: z.string().optional(), kind: z.enum(["issue", "pr"]).optional() }),
       (i) => host.intakeList(i),
+    ),
+    define(
+      "queue_add",
+      `Add work to the queue (${owner} sees it on the web page). \`project\`: a project key, or "" for none. \`title\`: one line. \`source\`: where it comes from (issue or pr with url, repo, number; plan with file; default asked). \`state\`: queued (default) or next.`,
+      z.object({ project: z.string(), title: text, source: queueSource.optional(), state: z.enum(["queued", "next"]).optional() }),
+      (i) => host.queueAdd(i),
+    ),
+    define(
+      "queue_move",
+      "Move a queue item. `state`: queued, next, review, done or dropped (working comes only from task_start with `queue`). `before`: put it just before that item (same state); without it, at the end of the state.",
+      z.object({ id: text, state: queueState.optional(), before: z.string().optional() }),
+      (i) => host.queueMove(i),
+    ),
+    define(
+      "queue_list",
+      "The work queue as a short table: working, review, next, queued. done and dropped show only when you ask for that `state`.",
+      z.object({ state: queueState.optional(), project: z.string().optional() }),
+      (i) => host.queueList(i),
     ),
 
     // ---- worker and reviewer --------------------------------------------------------------------------------

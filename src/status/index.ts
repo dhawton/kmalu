@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig } from "../config";
 import {
   encode, LineDecoder, PROTOCOL_VERSION, SOCKET_NAME,
-  type AgentStatus, type DaemonMessage,
+  type AgentStatus, type DaemonMessage, type QueueItem,
 } from "../daemon/protocol";
+import { nextLine } from "../queue/queue";
 import { effectiveRoute, FileState, MemoryState, resolveItems, Router, statePath } from "../router";
 import { formatVersion, getVersion } from "../version";
 
@@ -77,6 +79,16 @@ async function queryDaemon(dir: string): Promise<StatusReply | null> {
   }
 }
 
+/** The saved work queue, for when the daemon is not running. */
+function savedQueue(dir: string): QueueItem[] {
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, ".kmalu", "queue.json"), "utf8")) as { items?: QueueItem[] };
+    return Array.isArray(raw.items) ? raw.items : [];
+  } catch {
+    return [];
+  }
+}
+
 async function collectStatus(dir: string) {
   const [config, live] = await Promise.all([loadConfig(dir), queryDaemon(dir)]);
   const state = new FileState(statePath(dir)).load();
@@ -122,6 +134,7 @@ async function collectStatus(dir: string) {
     openWeights: { route: effectiveRoute(config, state), projects, openrouterSpent: state.openrouterSpent },
     grokWindows: windows,
     questions: live?.questions ?? [],
+    queue: live ? (live.queue ?? []) : savedQueue(dir),
   };
 }
 
@@ -132,6 +145,7 @@ function formatStatus(status: Awaited<ReturnType<typeof collectStatus>>): string
     status.daemonRunning ? "Daemon running" : "Daemon is not running. Showing config and saved router state.",
     ...(status.daemonRunning ? [`web: ${status.web ?? "off"}`] : []),
     `Orchestrator access ${status.orchestratorAccess}${status.orchestratorConnectors ? ", own connectors on" : ""}`,
+    nextLine(status.queue) ?? "Next: none",
     "Agents",
   ];
   for (const agent of status.agents) {

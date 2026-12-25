@@ -457,3 +457,15 @@ describe("tables", () => {
     }
   });
 });
+
+test("the work queue line shows under the status line when there is room", () => {
+  const out = { columns: 40, rows: 24, color: false, write() {} };
+  const screen = new Screen(out);
+  screen.update({ ...panel, queue: "Next: q2 Fix the login page (demo) · q3 Add docs" });
+  expect(screen.frame().slice(-5)).toEqual(["", "kmalu | orchestrator |… | ready | 0 open", "Next: q2 Fix the login page (demo) · q3…", "", "you> "]);
+  // A short pane drops the line first.
+  out.rows = 5;
+  expect(screen.frame()).not.toContain("Next: q2 Fix the login page (demo) · q3…");
+  expect(screen.frame().at(-1)).toBe("you> ");
+  screen.close();
+});

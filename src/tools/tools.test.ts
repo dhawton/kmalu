@@ -60,7 +60,7 @@ describe("tool sets", () => {
     const list = await names(client);
     expect(list).toEqual(
       // plan_save writes only the plan file of planning mode (a .md in the workspace), nothing else.
-      ["answer", "ask_user", "gh_read", "greet", "intake_list", "lgtm", "log", "order", "peers", "plan_done", "plan_save", "plan_start", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
+      ["answer", "ask_user", "gh_read", "greet", "intake_list", "lgtm", "log", "order", "peers", "plan_done", "plan_save", "plan_start", "queue_add", "queue_list", "queue_move", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
     );
     for (const n of list) expect(n).not.toMatch(/shell|bash|exec|edit|write|patch|command|terminal/i);
   });
@@ -83,6 +83,35 @@ describe("tool sets", () => {
   test("every tool has an object input schema", async () => {
     const { client } = await connect("orchestrator", "orch");
     for (const t of (await client.listTools()).tools) expect(t.inputSchema.type).toBe("object");
+  });
+});
+
+describe("work queue tools", () => {
+  test("queue_add, queue_move, queue_list and task_start queue reach the host", async () => {
+    const orch = await connect("orchestrator", "orch");
+    const source = { kind: "issue", url: "https://github.com/acme/app/issues/3", repo: "acme/app", number: 3 };
+    expect(await orch.call("queue_add", { project: "demo", title: "Fix login", source, state: "next" })).toEqual({ text: "added q1: Fix login", isError: false });
+    expect((await orch.call("queue_move", { id: "q1", state: "done", before: "q2" })).text).toBe("moved q1");
+    expect((await orch.call("queue_list", { state: "next", project: "demo" })).text).toBe("the queue is empty");
+    await orch.call("task_start", { project: "demo", brief: "b", queue: "q1" });
+    expect(host.calls.map((c) => [c.method, c.input])).toEqual([
+      ["queueAdd", { project: "demo", title: "Fix login", source, state: "next" }],
+      ["queueMove", { id: "q1", state: "done", before: "q2" }],
+      ["queueList", { state: "next", project: "demo" }],
+      ["taskStart", expect.objectContaining({ project: "demo", brief: "b", queue: "q1" })],
+    ]);
+  });
+
+  test("bad queue input is refused before the host", async () => {
+    const orch = await connect("orchestrator", "orch");
+    expect((await orch.call("queue_add", { project: "demo", title: "" })).isError).toBe(true);
+    expect((await orch.call("queue_add", { project: "demo", title: "x", state: "working" })).isError).toBe(true);
+    expect((await orch.call("queue_add", { project: "demo", title: "x", source: { kind: "mail" } })).isError).toBe(true);
+    expect((await orch.call("queue_move", { id: "q1", state: "later" })).isError).toBe(true);
+    expect((await orch.call("queue_list", { state: "soon" })).isError).toBe(true);
+    expect(host.calls).toEqual([]);
+    const worker = await connect("worker", "w1");
+    expect((await worker.call("queue_add", { project: "demo", title: "x" })).isError).toBe(true);
   });
 });
 

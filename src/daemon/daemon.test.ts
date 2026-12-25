@@ -14,7 +14,7 @@ import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
 import { daemonCommand } from "./launch";
-import { fill, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { fill, ORCHESTRATOR_QUEUE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
@@ -110,7 +110,7 @@ describe("daemon", () => {
 
     writeFileSync(join(custom, "reviewer.md"), "Custom reviewer for {owner}");
     expect(d.systemPrompt("reviewer")).toBe("Custom reviewer for Alex");
-    expect(d.systemPrompt("orchestrator")).toBe("You are the orchestrator for Alex.\n");
+    expect(d.systemPrompt("orchestrator")).toBe(`You are the orchestrator for Alex.\n\n${fill(ORCHESTRATOR_QUEUE, d.owner)}`);
   });
 
   test("uses internal prompt symlinks and falls back for links or paths outside the workspace", () => {
@@ -652,6 +652,8 @@ describe("daemon", () => {
     git(wt, "add", ".");
     git(wt, "commit", "-q", "-m", "Add a");
     expect(await d.host.ship({ caller: "app-20", title: "Add a", body: "Why." })).toBe("pushed kmalu/app-20; opened https://github.example/acme/app/pull/5");
+    // The PR is kept with the task, for its queue item.
+    expect(d.tasks.get("app-20")!.pr).toEqual({ repo: "acme/app", number: 5, url: "https://github.example/acme/app/pull/5" });
     expect(git(origin, "rev-parse", "refs/heads/kmalu/app-20")).toBe(git(wt, "rev-parse", "HEAD"));
     expect(calls.at(-1)).toEqual(["gh", "pr", "create", "--base", "main", "--head", "kmalu/app-20", "--title", "Add a", "--body", "Why."]);
 
@@ -1159,7 +1161,8 @@ describe("kmalu tools (the MCP relay process)", () => {
       expect(fakes.last("app-1")!.access.fullAccess).toBeUndefined();
       expect(d.systemPrompt("worker")).toBe(fill(WORKER_PROMPT, d.owner));
       expect(d.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, d.owner));
-      expect(d.systemPrompt("orchestrator")).toBe(full ? `You are the orchestrator for Alex.\n\n${line}` : "You are the orchestrator for Alex.\n");
+      const queue = fill(ORCHESTRATOR_QUEUE, d.owner);
+      expect(d.systemPrompt("orchestrator")).toBe(full ? `You are the orchestrator for Alex.\n\n${line}\n\n${queue}` : `You are the orchestrator for Alex.\n\n${queue}`);
     }
   });
 
@@ -1680,5 +1683,137 @@ describe("intake", () => {
     await Bun.sleep(80);
     expect(src.calls).toEqual([]);
     view.close();
+  });
+});
+
+describe("work queue", () => {
+  const url = "https://github.com/acme/app/issues/3";
+
+  test("views add and move items, get a queue push for each change, and the queue survives a restart", async () => {
+    const config = workspace();
+    const { d } = await start(config, new FakeAgents({}));
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    const ask = async (m: Parameters<typeof view.send>[0]) => {
+      const reply = view.wait((x) => x.type === "ok" || x.type === "error");
+      view.send(m);
+      return reply;
+    };
+
+    const pushed = view.wait((m) => m.type === "queue");
+    expect(await ask({ type: "queue_add", project: "app", title: "Fix login", source: { kind: "issue", url, repo: "acme/app", number: 3 }, state: "next" })).toEqual({ type: "ok", re: "queue_add" });
+    const push = await pushed;
+    expect(push.items).toEqual([expect.objectContaining({ id: "q1", project: "app", title: "Fix login", state: "next", addedBy: "user", source: { kind: "issue", url, repo: "acme/app", number: 3 } })]);
+
+    expect(await ask({ type: "queue_add", project: "app", title: "Again", source: { kind: "issue", url } })).toEqual({ type: "error", message: "already in the queue as q1", re: "queue_add" });
+    expect(await ask({ type: "queue_add", project: "nope", title: "x" })).toMatchObject({ type: "error", re: "queue_add", message: expect.stringContaining('unknown project "nope"') });
+    expect(await ask({ type: "queue_add", project: "", title: "Write docs" })).toEqual({ type: "ok", re: "queue_add" });
+    expect(await ask({ type: "queue_move", id: "q2", state: "next", before: "q1" })).toEqual({ type: "ok", re: "queue_move" });
+    expect(await ask({ type: "queue_move", id: "q1", state: "working" })).toMatchObject({ type: "error", re: "queue_move", message: expect.stringContaining("task_start") });
+
+    const status = view.wait((m) => m.type === "status");
+    view.send({ type: "status" });
+    expect((await status).queue!.map((i: { id: string }) => i.id)).toEqual(["q2", "q1"]);
+    view.close();
+
+    const file = join(d.dir, "queue.json");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const before = d.queue.list();
+    await d.stop();
+    const again = await start(config, new FakeAgents({}));
+    expect(again.d.queue.list()).toEqual(before);
+    expect(again.d.queue.add({ project: "", title: "c" }, "user").id).toBe("q3");
+  });
+
+  test("a broken queue file is kept aside and the daemon starts with an empty queue", async () => {
+    const config = workspace();
+    mkdirSync(join(config.dir, ".kmalu"), { recursive: true });
+    writeFileSync(join(config.dir, ".kmalu", "queue.json"), "{ broken");
+    const { d } = await start(config, new FakeAgents({}));
+    expect(d.queue.list()).toEqual([]);
+    expect(existsSync(join(d.dir, "queue.json"))).toBe(false);
+  });
+
+  test("the orchestrator's queue tools, through the relay", async () => {
+    const results: Record<string, { text: string; isError: boolean }> = {};
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        results.add = await t.call("queue_add", { project: "app", title: "Fix login", source: { kind: "issue", url, repo: "acme/app", number: 3 } });
+        results.dup = await t.call("queue_add", { project: "app", title: "Again", source: { kind: "issue", url } });
+        results.add2 = await t.call("queue_add", { project: "", title: "Write docs", state: "next" });
+        results.move = await t.call("queue_move", { id: "q1", state: "next", before: "q2" });
+        results.bad = await t.call("queue_move", { id: "q9", state: "next" });
+        results.drop = await t.call("queue_move", { id: "q2", state: "dropped" });
+        results.list = await t.call("queue_list", {});
+        results.dropped = await t.call("queue_list", { state: "dropped" });
+      },
+    });
+    const { d } = await start(workspace(), fakes);
+    d.runners.get(ORCH)!.input("go");
+    await d.runners.get(ORCH)!.whenIdle();
+    expect(results.add).toEqual({ text: "added q1 (queued, app): Fix login", isError: false });
+    expect(results.dup).toEqual({ text: "already in the queue as q1", isError: true });
+    expect(results.add2!.text).toBe("added q2 (next): Write docs");
+    expect(results.move!.text).toBe("q1 is next (1 of 2)");
+    expect(results.bad).toEqual({ text: "unknown queue item q9", isError: true });
+    expect(results.drop!.text).toBe("q2 is dropped (1 of 1)");
+    expect(results.list!.text).toBe([
+      "id  state  project  title      source      task",
+      "q1  next   app      Fix login  acme/app#3  -",
+      "(0 done and 1 dropped not shown: give state to see them)",
+    ].join("\n"));
+    expect(results.dropped!.text).toContain("q2  dropped");
+    expect(d.queue.get("q1")!.addedBy).toBe("orchestrator");
+  });
+
+  test("task_start with queue links the item; task close moves it to done, review or back to next", async () => {
+    const config = workspace();
+    const queueExec: Exec = async (cmd, cwd) => {
+      if (cmd[0] !== "gh") return realExec(cmd, cwd);
+      // The worker of app-pr opened a PR without ship: kmalu finds it at close.
+      if (cmd[2] === "view" && cmd[3] === "kmalu/app-pr") return { code: 0, out: "https://github.com/acme/app/pull/9\n", err: "" };
+      return { code: 1, out: "", err: "no pull requests found" };
+    };
+    const fakes = new FakeAgents({
+      "*worker": async (t) => void (await t.call("report", { kind: t.input.includes("finish me") ? "done" : "progress", text: "ok" })),
+    });
+    const { d } = await start(config, fakes, new FakeHerd(), { exec: queueExec });
+    for (const t of ["Done one", "PR one", "Cancelled one", "Failed one"]) d.queue.add({ project: "app", title: t }, "user");
+
+    // A bad item is refused before any worktree is made.
+    expect(await d.host.taskStart({ project: "app", brief: "x", id: "app-bad", queue: "q9" })).toBe("cannot start app-bad: unknown queue item q9");
+    expect(d.tasks.has("app-bad")).toBe(false);
+
+    const out = await d.host.taskStart({ project: "app", brief: "finish me", id: "app-done", queue: "q1" });
+    expect(out).toContain("queue item q1 is working");
+    expect(d.queue.get("q1")).toMatchObject({ state: "working", task: "app-done", agent: "app-done" });
+    expect(await d.host.taskStart({ project: "app", brief: "x", id: "app-two", queue: "q1" })).toBe("cannot start app-two: queue item q1 is working already (task app-done)");
+    await until(() => !!d.tasks.get("app-done")?.reported);
+    expect(await d.host.taskClose({ id: "app-done" })).toContain("queue item q1 is done");
+    expect(d.queue.get("q1")!.state).toBe("done");
+
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-pr", queue: "q2" });
+    await d.runners.get("app-pr")!.whenIdle();
+    expect(await d.host.taskClose({ id: "app-pr" })).toContain("queue item q2 is review (PR https://github.com/acme/app/pull/9)");
+    expect(d.queue.get("q2")).toMatchObject({ state: "review", pr: { repo: "acme/app", number: 9, url: "https://github.com/acme/app/pull/9" } });
+
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-cancel", queue: "q3" });
+    await d.runners.get("app-cancel")!.whenIdle();
+    expect(await d.host.taskClose({ id: "app-cancel" })).toContain("queue item q3 is next");
+    expect(d.queue.get("q3")!.task).toBeUndefined();
+
+    // A worker with no model left puts its item back to next; when it runs again, the item is working again.
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-fail", queue: "q4" });
+    await d.runners.get("app-fail")!.whenIdle();
+    d.host.agentFailed("app-fail");
+    expect(d.queue.get("q4")).toMatchObject({ state: "next", task: "app-fail" });
+    d.bus.setState("app-fail", "working");
+    expect(d.queue.get("q4")!.state).toBe("working");
+
+    // A task without a queue item does not ask GitHub at close.
+    await d.host.taskStart({ project: "app", brief: "x", id: "app-plain" });
+    await d.runners.get("app-plain")!.whenIdle();
+    expect(await d.host.taskClose({ id: "app-plain" })).not.toContain("queue");
   });
 });

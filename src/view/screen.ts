@@ -24,6 +24,8 @@ interface Panel {
   /** The daemon connection is lost and the view retries. Shown on the status line. */
   reconnecting?: boolean;
   updateAvailable?: boolean;
+  /** The work queue's "Next: ..." line. Shown under the status line when there is room. */
+  queue?: string | null;
 }
 
 /**
@@ -241,7 +243,9 @@ export class Screen {
     const spare = room - box.length - 3;
     if (showHeader) {
       const status = paint(title, "0;94;49", color);
-      if (spare >= 2) bottom.unshift("", status, "");
+      const queue = this.panel.queue ? paint(clip(clean(this.panel.queue), w), "2", color) : null;
+      if (queue && spare >= 3) bottom.unshift("", status, queue, "");
+      else if (spare >= 2) bottom.unshift("", status, "");
       else bottom.unshift(status);
     }
     if (question && spare < 0) {

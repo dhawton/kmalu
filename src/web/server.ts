@@ -39,7 +39,7 @@ export interface WebOptions {
 }
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;
@@ -228,10 +228,20 @@ function badFields(m: Record<string, unknown>): string | null {
     input: ["agent", "text"],
     interrupt: ["agent"],
     user_reply: ["re", "text"],
+    queue_add: ["project", "title"],
+    queue_move: ["id"],
   };
   for (const f of need[m.type as string] ?? []) if (typeof m[f] !== "string") return `${f} must be a string`;
   if (m.type === "subscribe" && m.tail !== undefined && (typeof m.tail !== "number" || !Number.isInteger(m.tail) || m.tail < 0)) return "tail must be a whole number";
   if (m.type === "input" && m.id !== undefined && typeof m.id !== "string") return "id must be a string";
+  if (m.type === "queue_add") {
+    if (m.state !== undefined && m.state !== "queued" && m.state !== "next") return 'state must be "queued" or "next"';
+    if (m.source !== undefined && (typeof m.source !== "object" || m.source === null || Array.isArray(m.source))) return "source must be an object";
+  }
+  if (m.type === "queue_move") {
+    if (m.state !== undefined && typeof m.state !== "string") return "state must be a string";
+    if (m.before !== undefined && typeof m.before !== "string") return "before must be a string";
+  }
   return null;
 }
 

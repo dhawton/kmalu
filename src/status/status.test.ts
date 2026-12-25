@@ -71,6 +71,10 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
     id: "w1", role: "worker", project: "client-a", state: "working", pending: 0,
     model: { key: "sol", name: "Sol", effort: "high" }, task: "Review changes", lastActivity: time,
   };
+  const item = (id: string, state: string, order: number, title: string, project = "") =>
+    ({ id, project, title, source: { kind: "asked" }, state, order, addedBy: "user", added: time });
+  const queue = [item("q1", "working", 1, "Busy"), item("q4", "next", 2, "Second"), item("q2", "next", 1, "First", "client-a"),
+    item("q3", "queued", 1, "Third"), item("q5", "queued", 2, "Fourth")];
   const server = Bun.listen<LineDecoder<ClientMessage>>({
     unix: join(dir, ".kmalu", SOCKET_NAME),
     socket: {
@@ -85,7 +89,7 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
           if (msg.type === "status") {
             peer.write(JSON.stringify({
               type: "status", agents: [agent], questions: [question], backends: [backend], cooldowns: [cooldown], orchestratorAccess: "full",
-              web: "http://localhost:3860",
+              web: "http://localhost:3860", queue,
             }) + "\n");
           }
         });
@@ -102,10 +106,22 @@ test("handshakes over the daemon socket and reports agents, backends, cooldowns 
     expect(json.orchestratorAccess).toBe("full");
     const human = await status();
     for (const text of ["Review changes", "client-a", "Sol / sol / high", "working", "quota remaining 0",
-      `resets ${time}`, `until ${time}`, `last activity ${time}`, "Continue?", "1. Yes", "web: http://localhost:3860"]) {
+      `resets ${time}`, `until ${time}`, `last activity ${time}`, "Continue?", "1. Yes", "web: http://localhost:3860",
+      "Next: q2 First (client-a) · q4 Second · q3 Third · +1 more"]) {
       expect(human).toContain(text);
     }
   } finally {
     server.stop(true);
   }
+});
+
+test("shows the saved work queue without a daemon", async () => {
+  expect(await status()).toContain("Next: none");
+  const at = "2030-01-02T03:04:05.000Z";
+  await Bun.write(join(dir, ".kmalu", "queue.json"), JSON.stringify({ v: 1, next: 3, items: [
+    { id: "q1", project: "", title: "Later", source: { kind: "asked" }, state: "queued", order: 1, addedBy: "user", added: at },
+    { id: "q2", project: "client-a", title: "Soon", source: { kind: "asked" }, state: "next", order: 1, addedBy: "orchestrator", added: at },
+  ] }));
+  expect(await status()).toContain("Next: q2 Soon (client-a) · q1 Later");
+  expect(JSON.parse(await status("--json")).queue).toHaveLength(2);
 });

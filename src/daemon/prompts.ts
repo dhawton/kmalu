@@ -60,6 +60,14 @@ export function fill(prompt: string, owner: string): string {
 export const ORCHESTRATOR_FULL_LINE =
   "You may run commands and read files yourself. Project code changes still go to workers.";
 
+/** Always added to the orchestrator prompt: the work queue. */
+export const ORCHESTRATOR_QUEUE = `## Work queue
+
+kmalu keeps a work queue that {owner} sees on the web page: queued, next, working, review, done. Keep it in order. Add
+what you plan to do with queue_add (or ask {owner} first), keep the next items in the right order with queue_move,
+and start a task for an item with task_start and \`queue\` set to its id. kmalu moves the item when the task starts
+and closes. Drop what will not be done. queue_list shows it.`;
+
 /** Added to the orchestrator prompt while planning mode is on. */
 export function planningPrompt(topic: string, file: string, owner: string): string {
   return `## Planning mode (on)
