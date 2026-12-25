@@ -8,6 +8,7 @@ kmalu stop [dir]     stop the daemon and all agents
 kmalu restart [dir]  restart the daemon on the installed binary; agents, tasks, asks and reviews come back
 kmalu daemon [dir]   the daemon in the foreground (launchd runs this)
 kmalu status [dir]   live status from the daemon
+kmalu web [dir]      open the web page the daemon serves (see web.md)
 ```
 
 ## Files in `<workspace>/.kmalu/`
@@ -21,6 +22,7 @@ kmalu status [dir]   live status from the daemon
 | `sessions/<agent>.jsonl` | kmalu's own transcript per agent (and its stored summary). |
 | `router-state.json` | Route and request windows. |
 | `daemon.log` | Output of a daemon started by `kmalu start`. |
+| `web-sessions.json` | Web page sessions: SHA-256 of each cookie and its expiry. Mode 0600. See `web.md`. |
 
 ## Agents
 

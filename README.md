@@ -23,6 +23,11 @@ hours, sharing the GitHub CLI cache across panes. When a newer binary is availab
 for this platform, the status line shows `Update available` if space permits.
 Checks never download binaries or send workspace data.
 
+## Web page
+
+The daemon also serves a web page on `http://localhost:386`. Run `kmalu web` to open it (a one-time login link).
+See `docs/web.md`.
+
 ## Config
 
 kmalu is a general engine. Each workspace repo holds a `kmalu.toml` (profile, projects, providers, model

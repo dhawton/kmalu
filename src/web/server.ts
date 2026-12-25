@@ -1,0 +1,254 @@
+// The web page server, run inside the daemon. HTTP for the page and /api, one WebSocket (/ws) that speaks the
+// daemon protocol as a `view` client. See docs/web.md.
+import { join } from "node:path";
+import type { Server, ServerWebSocket } from "bun";
+import type { ClientMessage } from "../daemon/protocol";
+import type { Conn } from "../daemon/server";
+import { assets as builtAssets } from "./assets.generated";
+import { readCookie, SESSION_COOKIE, SESSION_TTL_MS, WebAuth } from "./auth";
+import { linuxPortFix, MACOS_LOW_PORT, urlHost, type ListenPlan } from "./listen";
+
+/** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
+export interface WebBridge {
+  /** A new browser connection. The bridge does the protocol `hello` as a `view` client (it sends `welcome`). */
+  open(conn: Conn): void;
+  message(conn: Conn, msg: ClientMessage): void;
+  closed(conn: Conn): void;
+}
+
+/** `/api/info`. */
+export interface WebInfo {
+  workspace: string;
+  profile: string;
+  owner: string;
+  machine: string;
+  version: string;
+  pid: number;
+  workspaces: { name: string; machine: string; local: boolean }[];
+}
+
+export interface WebOptions {
+  plan: ListenPlan;
+  /** The workspace's `.kmalu` folder (for `web-sessions.json`). */
+  dir: string;
+  bridge: WebBridge;
+  info: () => WebInfo;
+  log: (line: string) => void;
+  assets?: Record<string, { file: string; type: string }>;
+  now?: () => number;
+}
+
+/** Message types a browser may send. Everything else gets an error and is not passed on. */
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply"]);
+
+/** Max size of one incoming WebSocket frame. */
+export const MAX_FRAME = 1024 * 1024;
+
+const FALLBACK_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>kmalu</title></head>
+<body style="font-family: system-ui, sans-serif; margin: 3rem">
+<p>The kmalu page is not built. Run <code>bun run build:web</code>.</p>
+</body></html>
+`;
+
+const USED_LINK_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>kmalu</title></head>
+<body style="font-family: system-ui, sans-serif; margin: 3rem">
+<p>This login link is used or old. Run <code>kmalu web</code> again.</p>
+</body></html>
+`;
+
+interface WsData {
+  conn?: Conn;
+}
+
+let connSeq = 1_000_000;
+
+export class WebServer {
+  readonly auth: WebAuth;
+  private server?: Server<WsData>;
+  private hosts = new Set<string>();
+  private assets: Record<string, { file: string; type: string }>;
+  /** The URL to open, e.g. `http://localhost:386`. Set while the server runs. */
+  url?: string;
+  port?: number;
+
+  constructor(private opts: WebOptions) {
+    this.auth = new WebAuth(join(opts.dir, "web-sessions.json"), opts.now);
+    this.assets = opts.assets ?? builtAssets;
+  }
+
+  /** Opens the port. Returns false (after one log line) when the page cannot run; the daemon goes on without it. */
+  start(): boolean {
+    const { host, ports, fallback } = this.opts.plan;
+    for (const [i, port] of ports.entries()) {
+      try {
+        this.server = this.serve(host, port);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "EADDRINUSE" && i < ports.length - 1) continue;
+        if (code === "EADDRINUSE") {
+          this.opts.log(fallback
+            ? `kmalu web: ports ${ports[0]}-${port} on ${host} are in use. Running without the web page.`
+            : `kmalu web: port ${port} on ${host} is in use. Running without the web page. Set another port in [web] listen.`);
+        } else if (code === "EACCES" && process.platform === "darwin") {
+          this.opts.log(`kmalu web: cannot open port ${port}: ${MACOS_LOW_PORT}. Running without the web page.`);
+        } else if (code === "EACCES" && process.platform === "linux") {
+          this.opts.log(`kmalu web: Linux lets only root open port ${port}. Running without the web page. To allow it, run: ${linuxPortFix(Math.min(port, 386))}`);
+        } else {
+          this.opts.log(`kmalu web: cannot listen on ${host}:${port}: ${(e as Error).message}. Running without the web page.`);
+        }
+        return false;
+      }
+      break;
+    }
+    const port = this.server!.port!;
+    this.port = port;
+    this.hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`]);
+    this.url = `http://${urlHost(host)}:${port}`;
+    return true;
+  }
+
+  stop() {
+    this.server?.stop(true);
+    this.server = undefined;
+    this.url = undefined;
+  }
+
+  /** A one-time login link. */
+  loginUrl(): string {
+    if (!this.url) throw new Error("the web page is off");
+    return `${this.url}/login?token=${this.auth.newToken()}`;
+  }
+
+  private serve(host: string, port: number): Server<WsData> {
+    return Bun.serve<WsData>({
+      hostname: host,
+      port,
+      fetch: (req, server) => this.fetch(req, server),
+      websocket: {
+        maxPayloadLength: MAX_FRAME,
+        open: (ws) => this.wsOpen(ws),
+        message: (ws, raw) => this.wsMessage(ws, raw),
+        close: (ws) => {
+          if (ws.data.conn) this.opts.bridge.closed(ws.data.conn);
+        },
+      },
+    });
+  }
+
+  private fetch(req: Request, server: Server<WsData>): Response | undefined {
+    const host = (req.headers.get("host") ?? "").toLowerCase();
+    // Only our own host names: a page on another name that resolves to 127.0.0.1 (DNS rebinding) gets nothing.
+    if (!this.hosts.has(host)) return secure(text(403, "Forbidden: unknown host.\n"));
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const isRead = req.method === "GET" || req.method === "HEAD";
+    if ((!isRead || path === "/ws") && req.headers.get("origin") !== `http://${host}`) {
+      return secure(text(403, "Forbidden: bad origin.\n"), host);
+    }
+    const signedIn = () => this.auth.check(readCookie(req.headers.get("cookie"), SESSION_COOKIE));
+
+    if (path === "/login") {
+      if (!isRead) return secure(text(405, "Method not allowed.\n"), host);
+      if (!this.auth.useToken(url.searchParams.get("token"))) {
+        return secure(new Response(USED_LINK_PAGE, { status: 403, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }), host);
+      }
+      const cookie = `${SESSION_COOKIE}=${this.auth.newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`;
+      return secure(new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": cookie, "Cache-Control": "no-store" } }), host);
+    }
+    if (path === "/ws") {
+      if (!signedIn()) return secure(json(401, { error: "login" }), host);
+      if (server.upgrade(req, { data: {} })) return undefined;
+      return secure(text(400, "Expected a WebSocket upgrade.\n"), host);
+    }
+    if (path === "/api" || path.startsWith("/api/")) {
+      if (!signedIn()) return secure(json(401, { error: "login" }), host);
+      if (path === "/api/info" && isRead) return secure(json(200, this.opts.info()), host);
+      return secure(json(404, { error: "not found" }), host);
+    }
+    if (!isRead) return secure(text(405, "Method not allowed.\n"), host);
+    return secure(this.asset(path), host);
+  }
+
+  private asset(path: string): Response {
+    let key = path === "/" ? "/index.html" : path;
+    let entry = this.assets[key];
+    if (!entry) {
+      key = "/index.html";
+      entry = this.assets[key];
+    }
+    if (!entry) return new Response(FALLBACK_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    const cache = key.startsWith("/assets/") ? "public, max-age=31536000, immutable" : key === "/index.html" ? "no-store" : "no-cache";
+    return new Response(Bun.file(entry.file), { headers: { "Content-Type": entry.type, "Cache-Control": cache } });
+  }
+
+  private wsOpen(ws: ServerWebSocket<WsData>) {
+    const conn: Conn = {
+      id: ++connSeq,
+      state: {},
+      send: (msg) => {
+        ws.send(JSON.stringify(msg));
+      },
+      close: () => ws.close(),
+    };
+    ws.data.conn = conn;
+    this.opts.bridge.open(conn);
+  }
+
+  private wsMessage(ws: ServerWebSocket<WsData>, raw: string | Buffer) {
+    const conn = ws.data.conn;
+    if (!conn) return;
+    let msg: unknown;
+    try {
+      msg = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
+    } catch {
+      return conn.send({ type: "error", message: "bad JSON" });
+    }
+    const type = msg && typeof msg === "object" && !Array.isArray(msg) ? (msg as { type?: unknown }).type : undefined;
+    if (typeof type !== "string") return conn.send({ type: "error", message: "a message needs a type" });
+    if (!WEB_ALLOWED.has(type)) return conn.send({ type: "error", message: "not allowed from the web page", re: type });
+    const bad = badFields(msg as Record<string, unknown>);
+    if (bad) return conn.send({ type: "error", message: bad, re: type });
+    try {
+      this.opts.bridge.message(conn, msg as ClientMessage);
+    } catch (e) {
+      conn.send({ type: "error", message: (e as Error).message, re: type });
+    }
+  }
+}
+
+/** The fields each allowed message needs, with their types. A text for the first wrong one, else null. */
+function badFields(m: Record<string, unknown>): string | null {
+  const need: Record<string, string[]> = {
+    subscribe: ["agent"],
+    unsubscribe: ["agent"],
+    input: ["agent", "text"],
+    interrupt: ["agent"],
+    user_reply: ["re", "text"],
+  };
+  for (const f of need[m.type as string] ?? []) if (typeof m[f] !== "string") return `${f} must be a string`;
+  if (m.type === "subscribe" && m.tail !== undefined && (typeof m.tail !== "number" || !Number.isInteger(m.tail) || m.tail < 0)) return "tail must be a whole number";
+  if (m.type === "input" && m.id !== undefined && typeof m.id !== "string") return "id must be a string";
+  return null;
+}
+
+function text(status: number, body: string): Response {
+  return new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+}
+
+/** Security headers on every response. `host` (already checked) lets the page open its own WebSocket. */
+function secure(res: Response, host?: string): Response {
+  const h = res.headers;
+  h.set("X-Content-Type-Options", "nosniff");
+  h.set("X-Frame-Options", "DENY");
+  h.set("Referrer-Policy", "no-referrer");
+  // `connect-src 'self'` covers same-origin ws:// in current Chrome and Firefox (CSP 3). Older engines do not: name it.
+  const ws = host ? ` ws://${host}` : "";
+  h.set("Content-Security-Policy", `default-src 'self'; connect-src 'self'${ws}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'`);
+  return res;
+}

@@ -1,0 +1,76 @@
+# The web page
+
+The daemon serves a web page for its workspace. The page shows the same agents, questions and live output as
+`kmalu view`, and you can type to agents and answer questions there. It runs inside the daemon: no other process.
+
+## Open it
+
+```
+kmalu web [dir]             print a login link and open it in the browser
+kmalu web [dir] --no-open   only print the link
+kmalu status [dir]          shows `web: http://localhost:<port>`
+```
+
+The login link works once and for 10 minutes. It gives the browser a session cookie for 30 days. The session
+stays valid when the daemon restarts. Run `kmalu web` again for a new link, or for another browser.
+
+On macOS `kmalu web` opens the link with `open`. On Linux it uses `xdg-open` when a display is set. Otherwise it
+only prints the link.
+
+## Config
+
+```toml
+[web]
+listen = "127.0.0.1:386"    # default. "off": no web page. Port 0: any free port
+```
+
+- No `[web]` block: the page is on, at `127.0.0.1:386`. When 386 is in use, the daemon tries 387, 388 and so on up
+  to 395.
+- A port you set is used as it is. When it is in use, the daemon logs it and runs without the web page.
+- Only `127.0.0.1`, `[::1]` and `localhost` are allowed for now. Another address is a config error: LAN listening
+  needs TLS, which comes in a later version.
+- The web page never stops the daemon. A port it cannot open is one line in `.kmalu/daemon.log`.
+
+## Ports below 1024
+
+Linux lets only root open ports below 1024. The daemon then logs the fix and runs without the web page.
+`kmalu check` shows the same hint. To allow normal users to open port 386 and up, run once:
+
+```
+echo 'net.ipv4.ip_unprivileged_port_start=386' | sudo tee /etc/sysctl.d/90-kmalu.conf && sudo sysctl --system
+```
+
+Or set a port of 1024 or more in `[web] listen`.
+
+macOS lets a normal user open a port below 1024 only on all addresses, never on `127.0.0.1` or `::1`. So on macOS,
+set a port of 1024 or more in `[web] listen`. `kmalu check` says so too.
+
+## Security
+
+The page listens on loopback only, but other programs and web pages on the same machine can reach loopback too.
+So the server checks every request:
+
+- `Host` must be `localhost:<port>`, `127.0.0.1:<port>` or `[::1]:<port>`. Else 403. This stops DNS rebinding (a
+  web page on another name that points to 127.0.0.1).
+- `Origin` must be the page's own origin on the WebSocket and on every request that is not GET or HEAD. Else 403.
+- `/api/*` and `/ws` need the session cookie (`HttpOnly`, `SameSite=Strict`). Else 401.
+- Every response has `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
+  a Content-Security-Policy that allows only the page's own scripts and connections.
+- A WebSocket frame may be at most 1 MiB.
+- The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt` and `user_reply`. Anything
+  else (for example `shutdown` or grants) gets an error and is not passed on.
+
+Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file
+alone cannot log in. Delete the file and restart the daemon to end all sessions.
+
+## How it works
+
+- `GET /login?token=...`: a good token sets the cookie and redirects to `/`.
+- `GET /api/info`: the workspace, owner, machine, version and pid.
+- `GET /ws`: a WebSocket. The server does the protocol `hello` as a `view` client. The first message is the
+  daemon's `welcome`, then the same messages `kmalu view` gets. One text frame is one JSON message
+  (`src/daemon/protocol.ts`).
+- Other paths: the built page (`web/`, built into `src/web/assets.generated.ts`). Without a build, `/` shows a short
+  note: run `bun run build:web`.
+
+The code is in `src/web/`.

@@ -10,7 +10,7 @@ let bin = Bun.argv[2] ? resolve(Bun.argv[2]) : undefined;
 const ws = join(root, "ws");
 mkdirSync(join(ws, "repo"), { recursive: true });
 writeFileSync(join(ws, "AGENTS.md"), "Smoke test.\n");
-writeFileSync(join(ws, "kmalu.toml"), `name = "smoke"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n\n[projects.demo]\nfolder = "${join(ws, "repo")}"\nworktrees = "${join(ws, "wt")}/{id}"\n`);
+writeFileSync(join(ws, "kmalu.toml"), `name = "smoke"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n\n[projects.demo]\nfolder = "${join(ws, "repo")}"\nworktrees = "${join(ws, "wt")}/{id}"\n\n[web]\nlisten = "127.0.0.1:0"\n`);
 
 function build(bin: string) {
   if (!Bun.spawnSync(["bun", "build", "--compile", "src/cli.ts", "--outfile", bin], { stdout: "inherit", stderr: "inherit" }).success) throw new Error("build failed");
@@ -47,6 +47,24 @@ try {
     try { status = run(bin, "status", ws, "--json"); if (status.includes('"agents"') && !status.includes("not running")) break; } catch { /* not up yet */ }
   }
   if (!status.includes('"agents"')) throw new Error("daemon did not answer status");
+
+  // ---- web page: login link, session cookie, /api/info ----
+  {
+    const web = (JSON.parse(status) as { web?: string }).web;
+    if (!web) throw new Error("status has no web URL");
+    const link = run(bin, "web", ws, "--no-open").trim().split("\n").at(-1)!;
+    if (!link.startsWith(`${web}/login?token=`)) throw new Error(`unexpected login link: ${link}`);
+    const login = await fetch(link, { redirect: "manual" });
+    const cookie = login.headers.get("set-cookie")?.split(";")[0];
+    if (login.status !== 303 || !cookie?.startsWith("kmalu_session=")) throw new Error(`login: expected 303 and a cookie, got ${login.status}`);
+    const info = await fetch(`${web}/api/info`, { headers: { Cookie: cookie } });
+    const body = (await info.json()) as { workspace?: string };
+    if (info.status !== 200 || body.workspace !== "smoke") throw new Error(`/api/info: got ${info.status} ${JSON.stringify(body)}`);
+    const anon = await fetch(`${web}/api/info`);
+    if (anon.status !== 401) throw new Error(`/api/info without a session: expected 401, got ${anon.status}`);
+    console.log(`smoke: web ok (${web})`);
+  }
+
   run(bin, "stop", ws);
   const code = await Promise.race([daemon.exited, Bun.sleep(10000).then(() => "timeout")]);
   if (code === "timeout") { daemon.kill(); throw new Error("daemon did not stop"); }

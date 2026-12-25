@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { RelayConfigSchema } from "../relay/config";
+import { parseListen } from "../web/listen";
 
 export const PROVIDERS = ["openai", "anthropic", "openrouter", "opencode-go"] as const;
 export const ROUTES = ["openrouter", "opencode-go"] as const;
@@ -145,6 +146,22 @@ export const WorkspaceSchema = z.strictObject({
       health_minutes: z.number().positive().default(60),
     })
     .default({ tool_timeout_minutes: 20, health_minutes: 60 }),
+  /**
+   * The web page, served by the daemon. `listen`: "127.0.0.1:<port>", "[::1]:<port>", "localhost:<port>" or "off".
+   * Absent: 127.0.0.1:386, and the next free port up to 395 when 386 is in use. Port 0: any free port.
+   * Only loopback addresses for now.
+   */
+  web: z
+    .strictObject({
+      listen: z
+        .string()
+        .superRefine((v, ctx) => {
+          const r = parseListen(v);
+          if (typeof r === "object" && "error" in r) ctx.addIssue({ code: "custom", message: r.error });
+        })
+        .optional(),
+    })
+    .default({}),
 });
 
 export type Workspace = z.infer<typeof WorkspaceSchema>;

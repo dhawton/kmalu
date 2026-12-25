@@ -141,6 +141,8 @@ export type ClientMessage =
   | { type: "shutdown" }
   /** Start a replacement daemon (the installed binary), then stop this one like `shutdown`. Answered with `ok`, or `error` and the daemon keeps running. */
   | { type: "restart" }
+  /** CLI only (`kmalu web`): a one-time login link for the web page. Answered with `web_login`, or `error` when the page is off. */
+  | { type: "web_login" }
   // tool relay
   /** The tools of the relay's agent. Answered with `tools`. */
   | { type: "tools_list"; id: string }
@@ -164,7 +166,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full" }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
@@ -173,6 +175,8 @@ export type DaemonMessage =
   | { type: "event"; agent: string; event: AgentEvent }
   /** One-line notices for the user (model and route switches, failed agents). Pushed to every view. */
   | { type: "notice"; text: string; at: string }
+  /** The login link for `web_login` (valid once, for 10 minutes). */
+  | { type: "web_login"; url: string }
   | { type: "tools"; id: string; tools: ToolInfo[] }
   | { type: "tool_result"; id: string; text: string; isError?: boolean };
 
