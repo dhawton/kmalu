@@ -8,9 +8,18 @@ export default defineConfig({
   build: { assetsInlineLimit: 0 },
   server: {
     proxy: {
-      "/api": target,
-      "/login": target,
-      "/ws": { target, ws: true },
+      "/api": { target, changeOrigin: true },
+      "/login": { target, changeOrigin: true },
+      "/ws": {
+        target, changeOrigin: true, ws: true,
+        configure(proxy) {
+          // Only translate the dev page's own origin. Keep the daemon's origin check for other sites.
+          proxy.on("proxyReqWs", (out, req) => {
+            if (req.headers.origin === `http://${req.headers.host}`) out.setHeader("Origin", target);
+            else out.removeHeader("Origin");
+          });
+        },
+      },
     },
   },
 });

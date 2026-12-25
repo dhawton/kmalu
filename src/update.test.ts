@@ -27,7 +27,7 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
     compiled = join(root, "compiled");
     // Give the test binary a known running version without changing the checkout.
     cpSync(import.meta.dir, join(root, "src"), { recursive: true });
-    for (const dir of ["assets", "defaults", "node_modules"]) {
+    for (const dir of ["assets", "defaults", "node_modules", "web"]) {
       symlinkSync(join(import.meta.dir, "..", dir), join(root, dir));
     }
     writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.9", build: "7", commit: "abc1234" };');

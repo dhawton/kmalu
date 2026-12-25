@@ -18,5 +18,6 @@ if (Bun.argv.includes("--reset")) {
     imports.push(`import ${name} from ${JSON.stringify("../../" + path)} with { type: "file" };`);
     entries.push(`  ${JSON.stringify("/" + file)}: { file: ${name}, type: ${JSON.stringify(Bun.file(path).type)} },`);
   }
-  await Bun.write(output, [header, ...imports, `${declaration} {`, ...entries, "};", ""].join("\n"));
+  // vue-tsc follows the protocol types here, but TypeScript 6 cannot type Bun file imports.
+  await Bun.write(output, [header, "// @ts-nocheck", ...imports, `${declaration} {`, ...entries, "};", ""].join("\n"));
 }
