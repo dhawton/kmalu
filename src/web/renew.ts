@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AcmeConfig, WebListenerConfig } from "../config/schema";
 import { issueCertificate } from "./acme";
 import { dnsProvider } from "./dns";
-import { atomicWrite, certificateInfo, certificateNotes, DAY, loadKey, localCertificate, matchesNames, needsRenewal, readPair } from "./tls";
+import { atomicWrite, certificateInfo, certificateNotes, DAY, loadKey, localCertificate, matchesNames, needsRenewal, readPair, type TlsPair } from "./tls";
 
 interface State {
   retryAt?: number;
@@ -48,9 +48,11 @@ export class Renewal {
     if (Date.parse(cert.validFrom) <= now && now < Date.parse(cert.validTo)) return pair;
   }
 
-  start() {
+  start(activate: (pair: TlsPair) => Promise<void>) {
     const run = () => {
-      this.running ??= this.check().finally(() => { this.running = undefined; });
+      this.running ??= this.check().then((pair) => {
+        if (pair && !this.controller.signal.aborted) return activate(pair);
+      }).finally(() => { this.running = undefined; });
     };
     this.timer = setInterval(run, DAY / 2);
     this.timer.unref();
@@ -77,7 +79,8 @@ export class Renewal {
       } catch (e) {
         this.log(`kmalu web: cannot use saved ACME pair: ${(e as Error).message}`);
       }
-      if (pair && !needsRenewal(pair.x509, this.config.names, now)) return;
+      // Retry an earlier failed listener swap with the saved pair, without placing another order.
+      if (pair && !needsRenewal(pair.x509, this.config.names, now)) return pair;
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       this.state.retryAt = now + DAY / 3;
       this.save();
@@ -85,15 +88,15 @@ export class Renewal {
       const account = createPrivateKey(loadKey(join(this.dir, "account.pem"), true));
       const key = loadKey(this.keyFile, true);
       const pem = await this.issue({ config: this.config, account, key: createPrivateKey(key), present, signal });
-      const { x509 } = readPair(pem, key);
+      const issued = readPair(pem, key);
+      const { x509 } = issued;
       if (!matchesNames(x509, this.config.names) || Date.parse(x509.validTo) <= now || Date.parse(x509.validFrom) > now) {
         throw new Error("issued certificate has unexpected names or validity");
       }
       atomicWrite(this.certFile, pem);
       this.state = { staging: !!this.config.staging, fingerprint: x509.fingerprint256 };
       this.save();
-      // Bun's Server.reload updates handlers only. Keep reporting the active certificate until restart.
-      this.log("kmalu web: saved the ACME certificate. Restart the daemon to serve it.");
+      return issued;
     } catch (e) {
       this.state.error = (e as Error).message;
       this.log(`kmalu web: ACME renewal failed: ${this.state.error}. Keeping the current certificate.`);

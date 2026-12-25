@@ -91,9 +91,10 @@ Choose one label under the wildcard and make sure the name resolves before openi
 
 The daemon checks on start and every 12 hours. It renews with fewer than 30 days left and backs off
 after errors. Until the first certificate is ready it serves a self-signed one. It saves the account key,
-server key and certificate in `.kmalu/acme/`. When the log says the new certificate is ready, run
-`kmalu restart` to load it. `kmalu check` reports the files on disk. `kmalu status` shows the active
-certificate and the last renewal error, if any.
+server key and certificate in `.kmalu/acme/`. The web listener reopens on the same port with the new
+certificate. The page reconnects and your session stays signed in. If the new listener fails, the daemon
+tries the previous certificate again and logs the result. `kmalu check` reports the files on disk.
+`kmalu status` shows the active certificate and the last renewal error, if any.
 
 ## Ports below 1024
 

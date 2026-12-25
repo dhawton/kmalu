@@ -61,6 +61,8 @@ export function certificateNotes(info: WebCertificate) {
   ];
 }
 
+export type TlsPair = ReturnType<typeof readPair>;
+
 export function readPair(cert: string, key: string) {
   const x509 = new X509Certificate(cert);
   if (!x509.checkPrivateKey(createPrivateKey(key))) throw new Error("TLS certificate and key do not match");

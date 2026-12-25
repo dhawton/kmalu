@@ -198,8 +198,8 @@ test("renewal saves separate keys, reuses the certificate and persists errors an
     if (calls > 1) throw new Error("DNS unavailable");
     return selfSigned(key, config.names, now);
   });
-  await renew().check(now);
-  expect(logs.join(" ")).toContain("Restart");
+  const issued = await renew().check(now);
+  expect(issued?.x509.fingerprint256).toBe(renew().saved()?.x509.fingerprint256);
   for (const file of ["account.pem", "key.pem"]) expect(statSync(join(dir, "acme", file)).mode & 0o777).toBe(0o600);
   expect(renew().saved()?.x509.checkHost("demo.example.com")).toBeTruthy();
   expect(new Renewal(dir, { ...config, staging: false }, () => {}).saved()).toBeUndefined();

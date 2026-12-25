@@ -1,17 +1,17 @@
 // The web page server, run inside the daemon. HTTP for the page and /api, one WebSocket (/ws) that speaks the
 // daemon protocol as a `view` client. See docs/web.md.
-import type { X509Certificate } from "node:crypto";
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import type { WebListenerConfig } from "../config/schema";
 import type { ClientMessage, GroupMember, WebCertificate } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
+import type { issueCertificate } from "./acme";
 import { assets as builtAssets } from "./assets.generated";
 import { readCookie, sessionCookie, SESSION_TTL_MS, WebAuth } from "./auth";
 import { allowedClients, canonicalIP, isLoopback } from "./ip";
 import { acceptsHost, bracket, linuxPortFix, MACOS_LOW_PORT, webNames, type ListenPlan } from "./listen";
 import { Renewal } from "./renew";
-import { certificateInfo, webTLS } from "./tls";
+import { certificateInfo, webTLS, type TlsPair } from "./tls";
 
 /** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
 export interface WebBridge {
@@ -38,6 +38,7 @@ export interface WebOptions {
   web?: WebListenerConfig;
   /** Tests can simulate a remote peer without trusting any forwarding headers. */
   clientAddress?: (peer: string) => string;
+  issue?: typeof issueCertificate;
   /** The workspace's `.kmalu` folder (for `web-sessions.json`). */
   dir: string;
   bridge: WebBridge;
@@ -82,12 +83,13 @@ export class WebServer {
   private nextPrune = 0;
   private failures = new Map<string, { count: number; until: number }>();
   private renewal?: Renewal;
-  private active?: { cert: X509Certificate; source: WebCertificate["source"] };
+  private active?: TlsPair & { source: WebCertificate["source"] };
+  private activationError?: string;
   alternatives?: string[];
   wildcard?: string;
 
   get certificate() {
-    return this.active && certificateInfo(this.active.cert, this.active.source, this.renewal?.error);
+    return this.active && certificateInfo(this.active.x509, this.active.source, this.activationError ?? this.renewal?.error);
   }
 
   private assets: Record<string, { file: string; type: string }>;
@@ -111,7 +113,7 @@ export class WebServer {
         this.allows = allowedClients(web.allow ?? []);
         let saved;
         if (web.acme) {
-          this.renewal = new Renewal(dir, web.acme, log);
+          this.renewal = new Renewal(dir, web.acme, log, this.opts.issue);
           try {
             saved = this.renewal.saved();
           } catch (e) {
@@ -121,7 +123,7 @@ export class WebServer {
         }
         const pair = saved ?? webTLS(dir, web, names.sans, log);
         tls = pair.tls;
-        this.active = { cert: pair.x509, source: saved ? "acme" : web.tls_cert ? "own" : "self-signed" };
+        this.active = { ...pair, source: saved ? "acme" : web.tls_cert ? "own" : "self-signed" };
       }
     } catch (e) {
       log(`kmalu web: ${(e as Error).message}. Running without the web page.`);
@@ -159,9 +161,38 @@ export class WebServer {
         .filter((name) => !canonicalIP(name) || host === "::" || host === "0.0.0.0" || name === host)
         .map((name) => `https://${bracket(name)}:${port}`);
       if (web.acme?.names[0]?.startsWith("*.")) this.wildcard = web.acme.names[0];
-      this.renewal?.start();
+      this.renewal?.start((pair) => this.activate(pair));
     }
     return true;
+  }
+
+  /** Bun reloads handlers only. Rebind the actual port so existing links and cookies still work. */
+  private async activate(pair: TlsPair) {
+    const previous = this.active;
+    const server = this.server;
+    if (!server || !previous || previous.x509.fingerprint256 === pair.x509.fingerprint256) return;
+    const { plan: { host }, log } = this.opts;
+    const port = server.port!;
+    try {
+      await server.stop(true);
+      if (this.server !== server) return; // the daemon stopped during the swap
+      this.server = this.serve(host, port, pair.tls);
+      this.active = { ...pair, source: "acme" };
+      this.activationError = undefined;
+      log(`kmalu web: serving the new ACME certificate on ${bracket(host)}:${port}.`);
+    } catch (e) {
+      if (this.server !== server) return;
+      this.activationError = `cannot serve the new ACME certificate: ${(e as Error).message}`;
+      try {
+        this.server = this.serve(host, port, previous.tls);
+        log(`kmalu web: ${this.activationError}. Restored the previous certificate.`);
+      } catch (fallback) {
+        this.server = undefined;
+        this.url = undefined;
+        this.active = undefined;
+        log(`kmalu web: ${this.activationError}. Could not restore the previous listener: ${(fallback as Error).message}. Running without the web page.`);
+      }
+    }
   }
 
   stop() {

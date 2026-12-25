@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { X509Certificate } from "node:crypto";
+import { connect } from "node:tls";
 import { mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +15,7 @@ import { SESSION_TTL_MS, TOKEN_TTL_MS, WebAuth } from "./auth";
 import { webMain } from "./command";
 import { statusMain } from "../status";
 import { linuxPortFix, listenPlan, lowPortHint, parseListen, webNames } from "./listen";
+import { selfSigned } from "./tls";
 import { WEB_ALLOWED, WebServer, type WebBridge } from "./server";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "kweb-")));
@@ -191,6 +194,17 @@ function openWs(s: WebServer, headers: Record<string, string>) {
   return { ws, next, opened };
 }
 
+/** Always open a new TLS connection, independently of fetch's connection pool. */
+function peerFingerprint(port: number) {
+  return new Promise<string>((resolve, reject) => {
+    const socket = connect({ host: "127.0.0.1", port, rejectUnauthorized: false }, () => {
+      resolve(socket.getPeerCertificate().fingerprint256);
+      socket.destroy();
+    });
+    socket.on("error", reject);
+  });
+}
+
 describe("web server", () => {
   test("LAN requests use TLS, an allowed peer, Host, matching Origin and secure sessions", async () => {
     const logs: string[] = [];
@@ -250,6 +264,60 @@ describe("web server", () => {
     now += 60_000;
     expect((await get(next)).status).toBe(303);
   });
+
+  for (const fail of [false, true]) {
+    test(`ACME keeps the signed-in session and port when ${fail ? "restoring the previous listener" : "switching certificates"}`, async () => {
+      const dir = tmp();
+      const order = Promise.withResolvers<void>();
+      const switched = Promise.withResolvers<string>();
+      const s = new WebServer({
+        dir, plan: listenPlan("0.0.0.0:0")!, bridge: fakeBridge().bridge,
+        web: { allow: ["10.0.0.5"], acme: { names: ["demo.example.com"], provider: "exec", hook: process.execPath } },
+        issue: async ({ key, config }) => {
+          await order.promise;
+          return selfSigned(key, config.names, Date.now());
+        },
+        log: (line) => {
+          if (line.includes("new ACME certificate")) switched.resolve(line);
+        },
+        info: () => ({ workspace: "demo", profile: "demo", owner: "demo", machine: "box", version: "test", pid: 1, workspaces: [] }),
+      });
+      servers.push(s);
+      expect(s.start()).toBe(true);
+      const port = s.port!;
+      const url = s.url!;
+      const original = await peerFingerprint(port);
+      expect(s.certificate).toMatchObject({ source: "self-signed", fingerprint: original });
+      const base = `https://127.0.0.1:${port}`;
+      const tls = { rejectUnauthorized: false };
+      const login = await fetch(base + s.loginUrl().slice(url.length), { tls, redirect: "manual" });
+      expect(login.status).toBe(303);
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+      const fault = fail ? spyOn(Bun, "serve").mockImplementationOnce(() => { throw new Error("test bind failure"); }) : undefined;
+      try {
+        order.resolve();
+        const line = await switched.promise;
+        const saved = new X509Certificate(readFileSync(join(dir, "acme", "cert.pem"))).fingerprint256;
+        expect(saved).not.toBe(original);
+        expect(s.url).toBe(url);
+        expect(s.port).toBe(port);
+        const actual = await peerFingerprint(port);
+        expect(actual).toBe(fail ? original : saved);
+        expect(s.certificate).toMatchObject({ source: fail ? "self-signed" : "acme", fingerprint: actual });
+        if (fail) {
+          expect(line).toContain("Restored the previous certificate");
+          expect(s.certificate?.error).toContain("test bind failure");
+        } else {
+          expect(line).toContain("serving the new ACME certificate");
+          expect(s.certificate?.error).toBeUndefined();
+        }
+        const res = await fetch(base + "/api/info", { tls, headers: { Cookie: cookie } });
+        expect(res.status).toBe(200);
+      } finally {
+        fault?.mockRestore();
+      }
+    });
+  }
 
   test("a failed ACME setup keeps TLS and reports the error, and invalid own PEM files disable the listener", async () => {
     const dir = tmp();
