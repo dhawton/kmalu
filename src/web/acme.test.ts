@@ -215,3 +215,25 @@ test("renewal saves separate keys, reuses the certificate and persists errors an
   expect(calls).toBe(3);
   expect(renew().saved(due)).toBeDefined();
 });
+
+test("an order stopped with the daemon is not a failure: no error and no backoff", async () => {
+  const dir = tmp();
+  const logs: string[] = [];
+  let calls = 0;
+  const renewal = new Renewal(dir, config, (line) => logs.push(line), async ({ signal }) => {
+    calls++;
+    return new Promise<string>((_, reject) => signal.addEventListener("abort", () => reject(new Error("The operation was aborted."))));
+  });
+  const running = renewal.check(Date.now());
+  await Bun.sleep(10);
+  renewal.stop();
+  await running;
+  const again = new Renewal(dir, config, () => {}, async () => {
+    calls++;
+    throw new Error("DNS unavailable");
+  });
+  expect(again.error).toBeUndefined();
+  await again.check(Date.now());
+  expect(calls).toBe(2);
+  expect(logs.join(" ")).toContain("stopped with the daemon");
+});
