@@ -69,7 +69,7 @@ export class WebServer {
   private server?: Server<WsData>;
   private hosts = new Set<string>();
   private assets: Record<string, { file: string; type: string }>;
-  /** The URL to open, e.g. `http://localhost:386`. Set while the server runs. */
+  /** The URL to open, e.g. `http://localhost:3860`. Set while the server runs. */
   url?: string;
   port?: number;
 
@@ -94,7 +94,7 @@ export class WebServer {
         } else if (code === "EACCES" && process.platform === "darwin") {
           this.opts.log(`kmalu web: cannot open port ${port}: ${MACOS_LOW_PORT}. Running without the web page.`);
         } else if (code === "EACCES" && process.platform === "linux") {
-          this.opts.log(`kmalu web: Linux lets only root open port ${port}. Running without the web page. To allow it, run: ${linuxPortFix(Math.min(port, 386))}`);
+          this.opts.log(`kmalu web: Linux lets only root open port ${port}. Running without the web page. To allow it, run: ${linuxPortFix(port)}`);
         } else {
           this.opts.log(`kmalu web: cannot listen on ${host}:${port}: ${(e as Error).message}. Running without the web page.`);
         }

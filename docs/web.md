@@ -21,11 +21,11 @@ only prints the link.
 
 ```toml
 [web]
-listen = "127.0.0.1:386"    # default. "off": no web page. Port 0: any free port
+listen = "127.0.0.1:3860"   # default. "off": no web page. Port 0: any free port
 ```
 
-- No `[web]` block: the page is on, at `127.0.0.1:386`. When 386 is in use, the daemon tries 387, 388 and so on up
-  to 395.
+- No `[web]` block: the page is on, at `127.0.0.1:3860`. When 3860 is in use, the daemon tries 3861, 3862 and so on
+  up to 3869.
 - A port you set is used as it is. When it is in use, the daemon logs it and runs without the web page.
 - Only `127.0.0.1`, `[::1]` and `localhost` are allowed for now. Another address is a config error: LAN listening
   needs TLS, which comes in a later version.
@@ -33,17 +33,17 @@ listen = "127.0.0.1:386"    # default. "off": no web page. Port 0: any free port
 
 ## Ports below 1024
 
+The default port needs no setup. This part is only for a port below 1024 that you set in `[web] listen`.
+
 Linux lets only root open ports below 1024. The daemon then logs the fix and runs without the web page.
-`kmalu check` shows the same hint. To allow normal users to open port 386 and up, run once:
+`kmalu check` shows the same hint. For example, to allow normal users to open port 443 and up, run once:
 
 ```
-echo 'net.ipv4.ip_unprivileged_port_start=386' | sudo tee /etc/sysctl.d/90-kmalu.conf && sudo sysctl --system
+echo 'net.ipv4.ip_unprivileged_port_start=443' | sudo tee /etc/sysctl.d/90-kmalu.conf && sudo sysctl --system
 ```
-
-Or set a port of 1024 or more in `[web] listen`.
 
 macOS lets a normal user open a port below 1024 only on all addresses, never on `127.0.0.1` or `::1`. So on macOS,
-set a port of 1024 or more in `[web] listen`. `kmalu check` says so too.
+use a port of 1024 or more. `kmalu check` says so too.
 
 ## Security
 

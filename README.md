@@ -25,7 +25,7 @@ Checks never download binaries or send workspace data.
 
 ## Web page
 
-The daemon also serves a web page on `http://localhost:386`. Run `kmalu web` to open it (a one-time login link).
+The daemon also serves a web page on `http://localhost:3860`. Run `kmalu web` to open it (a one-time login link).
 See `docs/web.md`.
 
 ## Config

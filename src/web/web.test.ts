@@ -42,7 +42,7 @@ describe("[web] listen", () => {
   test("is on by default; off and a set port make one plan each", () => {
     const config = makeConfig({ providers: ["openai"], web: {} });
     expect(config.workspace.web.listen).toBeUndefined();
-    expect(listenPlan(undefined)).toEqual({ host: "127.0.0.1", ports: [386, 387, 388, 389, 390, 391, 392, 393, 394, 395], fallback: true });
+    expect(listenPlan(undefined)).toEqual({ host: "127.0.0.1", ports: [3860, 3861, 3862, 3863, 3864, 3865, 3866, 3867, 3868, 3869], fallback: true });
     expect(listenPlan("off")).toBeNull();
     expect(listenPlan("[::1]:0")).toEqual({ host: "::1", ports: [0], fallback: false });
   });
@@ -59,8 +59,9 @@ describe("[web] listen", () => {
 
   test("the Linux low-port hint, only where it applies", () => {
     const linux = { platform: "linux", uid: 1000, unprivilegedStart: 1024 };
-    expect(lowPortHint(386, linux)).toContain(linuxPortFix());
-    expect(linuxPortFix()).toBe("echo 'net.ipv4.ip_unprivileged_port_start=386' | sudo tee /etc/sysctl.d/90-kmalu.conf && sudo sysctl --system");
+    expect(lowPortHint(386, linux)).toContain(linuxPortFix(386));
+    expect(lowPortHint(3860, linux)).toBeNull();
+    expect(linuxPortFix(386)).toBe("echo 'net.ipv4.ip_unprivileged_port_start=386' | sudo tee /etc/sysctl.d/90-kmalu.conf && sudo sysctl --system");
     expect(lowPortHint(386, { ...linux, uid: 0 })).toBeNull();
     expect(lowPortHint(386, { ...linux, unprivilegedStart: 386 })).toBeNull();
     expect(lowPortHint(0, linux)).toBeNull();
@@ -69,11 +70,15 @@ describe("[web] listen", () => {
     expect(lowPortHint(386, { ...linux, platform: "win32" })).toBeNull();
   });
 
-  test("kmalu check shows the hint as a note", async () => {
+  test("kmalu check shows the hint as a note, only for a low port that was set", async () => {
     const dir = tmp();
+    const env = { platform: "linux", uid: 1000, unprivilegedStart: 1024 };
     writeFileSync(join(dir, "AGENTS.md"), "hi\n");
     writeFileSync(join(dir, "kmalu.toml"), 'name = "demo"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n');
-    const r = await check(dir, { portEnv: { platform: "linux", uid: 1000, unprivilegedStart: 1024 } });
+    expect((await check(dir, { portEnv: env })).notes).toEqual([]);
+    expect((await check(dir, { portEnv: { ...env, platform: "darwin" } })).notes).toEqual([]);
+    writeFileSync(join(dir, "kmalu.toml"), 'name = "demo"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n[web]\nlisten = "127.0.0.1:386"\n');
+    const r = await check(dir, { portEnv: env });
     expect(r.ok).toBe(true);
     expect(r.notes.join("\n")).toContain("ip_unprivileged_port_start=386");
     writeFileSync(join(dir, "kmalu.toml"), 'name = "demo"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n[web]\nlisten = "off"\n');
