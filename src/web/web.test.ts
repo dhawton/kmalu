@@ -160,6 +160,7 @@ async function login(s: WebServer): Promise<string> {
   expect(res.status).toBe(303);
   expect(res.headers.get("location")).toBe("/");
   const set = res.headers.get("set-cookie")!;
+  expect(set.startsWith(`kmalu_session_${s.port}=`)).toBe(true);
   expect(set).toContain("HttpOnly");
   expect(set).toContain("SameSite=Strict");
   expect(set).toContain("Path=/");
@@ -302,6 +303,33 @@ describe("web server", () => {
     expect(js.headers.get("content-type")).toBe("text/javascript");
     expect(js.headers.get("cache-control")).toContain("immutable");
     expect(await (await fetch(`${base(s)}/agents/w1`)).text()).toBe("<p>app</p>");
+    // A missing build file is a 404, not the page.
+    const missing = await fetch(`${base(s)}/assets/index-old.js`);
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).not.toContain("<p>app</p>");
+  });
+
+  test("a missing /assets/* file is a 404 also when the page is not built", async () => {
+    const { s } = server();
+    expect((await fetch(`${base(s)}/assets/index-abc.js`)).status).toBe(404);
+    expect((await fetch(`${base(s)}/agents`)).status).toBe(200);
+  });
+
+  test("two pages on two ports keep their sessions apart (the cookie is named per port)", async () => {
+    const a = server().s;
+    const b = server().s;
+    const ca = await login(a);
+    const cb = await login(b);
+    expect(ca.split("=")[0]).toBe(`kmalu_session_${a.port}`);
+    expect(cb.split("=")[0]).toBe(`kmalu_session_${b.port}`);
+    // A browser sends both cookies to both ports: each page reads its own.
+    const both = `${ca}; ${cb}`;
+    expect((await fetch(`${base(a)}/api/info`, { headers: { Cookie: both } })).status).toBe(200);
+    expect((await fetch(`${base(b)}/api/info`, { headers: { Cookie: both } })).status).toBe(200);
+    // One page's cookie does not open the other.
+    expect((await fetch(`${base(b)}/api/info`, { headers: { Cookie: ca } })).status).toBe(401);
+    // The old shared name is not read.
+    expect((await fetch(`${base(a)}/api/info`, { headers: { Cookie: `kmalu_session=${ca.split("=")[1]}` } })).status).toBe(401);
   });
 
   test("the default listen moves on from a port in use; a set port does not", async () => {

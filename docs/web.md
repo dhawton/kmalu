@@ -53,7 +53,8 @@ So the server checks every request:
 - `Host` must be `localhost:<port>`, `127.0.0.1:<port>` or `[::1]:<port>`. Else 403. This stops DNS rebinding (a
   web page on another name that points to 127.0.0.1).
 - `Origin` must be the page's own origin on the WebSocket and on every request that is not GET or HEAD. Else 403.
-- `/api/*` and `/ws` need the session cookie (`HttpOnly`, `SameSite=Strict`). Else 401.
+- `/api/*` and `/ws` need the session cookie (`HttpOnly`, `SameSite=Strict`). Else 401. The cookie is named
+  `kmalu_session_<port>`: browsers share cookies across ports, so each workspace's page needs its own name.
 - Every response has `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and
   a Content-Security-Policy that allows only the page's own scripts and connections.
 - A WebSocket frame may be at most 1 MiB.
@@ -70,6 +71,7 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
 - `GET /ws`: a WebSocket. The server does the protocol `hello` as a `view` client. The first message is the
   daemon's `welcome`, then the same messages `kmalu view` gets. One text frame is one JSON message
   (`src/daemon/protocol.ts`).
+- `/assets/*`: the hashed build files. A missing one is a 404.
 - Other paths: the built page (`web/`, built into `src/web/assets.generated.ts`). Without a build, `/` shows a short
   note: run `bun run build:web`.
 

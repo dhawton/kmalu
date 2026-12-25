@@ -8,7 +8,11 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export const TOKEN_TTL_MS = 10 * 60_000;
 export const SESSION_TTL_MS = 30 * 24 * 3_600_000;
-export const SESSION_COOKIE = "kmalu_session";
+/**
+ * The session cookie's name for a port. Browsers do not keep cookies apart by port, so two workspaces on
+ * localhost:3860 and localhost:3861 need different names, or a login to one logs the other out.
+ */
+export const sessionCookie = (port: number) => `kmalu_session_${port}`;
 
 interface SessionFile {
   v: 1;

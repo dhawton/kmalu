@@ -5,7 +5,7 @@ import type { Server, ServerWebSocket } from "bun";
 import type { ClientMessage } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
 import { assets as builtAssets } from "./assets.generated";
-import { readCookie, SESSION_COOKIE, SESSION_TTL_MS, WebAuth } from "./auth";
+import { readCookie, sessionCookie, SESSION_TTL_MS, WebAuth } from "./auth";
 import { linuxPortFix, MACOS_LOW_PORT, urlHost, type ListenPlan } from "./listen";
 
 /** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
@@ -147,14 +147,14 @@ export class WebServer {
     if ((!isRead || path === "/ws") && req.headers.get("origin") !== `http://${host}`) {
       return secure(text(403, "Forbidden: bad origin.\n"), host);
     }
-    const signedIn = () => this.auth.check(readCookie(req.headers.get("cookie"), SESSION_COOKIE));
+    const signedIn = () => this.auth.check(readCookie(req.headers.get("cookie"), sessionCookie(this.port!)));
 
     if (path === "/login") {
       if (!isRead) return secure(text(405, "Method not allowed.\n"), host);
       if (!this.auth.useToken(url.searchParams.get("token"))) {
         return secure(new Response(USED_LINK_PAGE, { status: 403, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }), host);
       }
-      const cookie = `${SESSION_COOKIE}=${this.auth.newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`;
+      const cookie = `${sessionCookie(this.port!)}=${this.auth.newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`;
       return secure(new Response(null, { status: 303, headers: { Location: "/", "Set-Cookie": cookie, "Cache-Control": "no-store" } }), host);
     }
     if (path === "/ws") {
@@ -172,6 +172,8 @@ export class WebServer {
   }
 
   private asset(path: string): Response {
+    // Hashed build files: a missing one is a 404, never the page (a script that gets HTML fails in odd ways).
+    if (path.startsWith("/assets/") && !this.assets[path]) return text(404, "Not found.\n");
     let key = path === "/" ? "/index.html" : path;
     let entry = this.assets[key];
     if (!entry) {

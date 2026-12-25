@@ -56,7 +56,7 @@ try {
     if (!link.startsWith(`${web}/login?token=`)) throw new Error(`unexpected login link: ${link}`);
     const login = await fetch(link, { redirect: "manual" });
     const cookie = login.headers.get("set-cookie")?.split(";")[0];
-    if (login.status !== 303 || !cookie?.startsWith("kmalu_session=")) throw new Error(`login: expected 303 and a cookie, got ${login.status}`);
+    if (login.status !== 303 || !cookie?.startsWith(`kmalu_session_${new URL(web).port}=`)) throw new Error(`login: expected 303 and a cookie, got ${login.status}`);
     const info = await fetch(`${web}/api/info`, { headers: { Cookie: cookie } });
     const body = (await info.json()) as { workspace?: string };
     if (info.status !== 200 || body.workspace !== "smoke") throw new Error(`/api/info: got ${info.status} ${JSON.stringify(body)}`);
