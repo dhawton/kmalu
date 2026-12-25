@@ -1817,3 +1817,109 @@ describe("work queue", () => {
     expect(await d.host.taskClose({ id: "app-plain" })).not.toContain("queue");
   });
 });
+
+describe("metrics and demand", () => {
+  const soon = (fn: () => void) => {
+    queueMicrotask(fn);
+    return () => {};
+  };
+  const zeros = (n: number) => Array(n).fill(0) as number[];
+
+  test("review → done link: one PR state query per poll; MERGED is done and counts as merged, CLOSED is dropped", async () => {
+    const asked: { query: string; vars: Record<string, string> }[] = [];
+    const src: IntakeSource = {
+      async search() {
+        return { data: { viewer: { login: "alex" }, search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } };
+      },
+      async prStates(query, vars) {
+        asked.push({ query, vars });
+        // p0..p3 in review order: merged, closed, open, gone.
+        return JSON.parse(readFileSync(join(import.meta.dir, "../intake/fixtures/pr-states.json"), "utf8"));
+      },
+    };
+    const { d } = await start(workspace(), new FakeAgents({}), new FakeHerd(), { intakeSource: src, intakeIntervalMs: 0, metricsLater: soon });
+    await d.intake.refresh();
+    expect(asked).toEqual([]); // nothing in review: no query
+
+    for (const [n, title] of ["Merged", "Closed", "Open", "Gone"].entries()) {
+      const item = d.queue.add({ project: "app", title }, "user");
+      const task = `t${n}`;
+      d.queue.start(item.id, task, task);
+      const repo = title === "Gone" ? "acme/gone" : "acme/app";
+      d.queue.taskClosed(task, { pr: { repo, number: 10 + n, url: `https://github.com/${repo}/pull/${10 + n}` }, finished: true });
+    }
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    const pushed = view.wait((m) => m.type === "metrics" && m.metrics.projects[0]!.merged14 === 1);
+
+    await d.intake.refresh();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.vars).toEqual({ o0: "acme", n0: "app", o1: "acme", n1: "app", o2: "acme", n2: "app", o3: "acme", n3: "gone" });
+    expect(asked[0]!.query).toContain("pullRequest(number: 10) { state mergedAt }");
+    expect(asked[0]!.query).not.toMatch(/body|title|comment/i);
+    expect(d.queue.list().map((i) => [i.title, i.state])).toEqual([["Open", "review"], ["Gone", "review"], ["Merged", "done"], ["Closed", "dropped"]]);
+    expect(d.metrics.days().at(-1)!.projects.app).toMatchObject({ started: 4, done: 1, merged: 1 });
+    const push = await pushed;
+    if (push.type !== "metrics") throw new Error();
+    expect(push.metrics.projects[0]).toMatchObject({ project: "app", started14: 4, done14: 1, merged14: 1 });
+
+    // The next poll asks only for the two still in review.
+    await d.intake.refresh();
+    expect(asked[1]!.vars).toEqual({ o0: "acme", n0: "app", o1: "acme", n1: "gone" });
+    view.close();
+  });
+
+  test("questions count for the asking agent's project; an answer records the wait; status and the demand tool give the rows", async () => {
+    const results: Record<string, { text: string; isError: boolean }> = {};
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        if (t.input.includes("ask me")) await t.call("ask_user", { question: "Ship it?", options: ["yes", "no"] });
+        if (t.input.includes("show demand")) results.demand = await t.call("demand", {});
+      },
+    });
+    const config = workspace();
+    const { d } = await start(config, fakes, new FakeHerd(), { metricsLater: soon });
+    d.queue.add({ project: "app", title: "Fix login" }, "user");
+    d.runners.get(ORCH)!.input("ask me");
+    await d.runners.get(ORCH)!.whenIdle();
+    const q = d.questions()[0]!;
+    expect(d.metrics.metrics().demand).toEqual([
+      { project: "app", score: 1, parts: { incoming: 0, prs: 0, queued: 1, questions: 0, assigned: 0 }, history: [...zeros(13), 1] },
+      { project: "", score: 1, parts: { incoming: 0, prs: 0, queued: 0, questions: 1, assigned: 0 }, history: [...zeros(13), 1] },
+    ]);
+    expect(d.metrics.days().at(-1)!.projects[""]!.questionsAsked).toBe(1);
+
+    d.userReply(q.id, "yes");
+    expect(d.metrics.metrics().demand.map((r) => r.project)).toEqual(["app"]);
+    const today = d.metrics.days().at(-1)!.projects[""]!;
+    expect(today.questionsAsked).toBe(1);
+    expect(today.questionWaitMs).toHaveLength(1);
+    expect(d.metrics.metrics().projects.find((p) => p.project === "")!.questionWaitMs14).toBeGreaterThanOrEqual(0);
+    await d.runners.get(ORCH)!.whenIdle();
+
+    d.runners.get(ORCH)!.input("show demand");
+    await d.runners.get(ORCH)!.whenIdle();
+    expect(results.demand!.isError).toBe(false);
+    expect(results.demand!.text.split("\n").slice(0, 2)).toEqual([
+      "project  score  incoming  prs  queued  questions  assigned  14 days",
+      "app      1      0         0    1       0          0         +1",
+    ]);
+
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    view.send({ type: "status" });
+    const st = await view.wait((m) => m.type === "status");
+    if (st.type !== "status") throw new Error();
+    expect(st.metrics?.demand[0]).toMatchObject({ project: "app", score: 1 });
+    expect(st.metrics?.updated).toBeTruthy();
+    view.close();
+
+    // After a restart the day line is back and the answered question is not counted again.
+    await d.stop();
+    const again = await start(config, fakes, new FakeHerd(), { metricsLater: soon });
+    expect(again.d.metrics.days().at(-1)!.projects[""]).toMatchObject({ questionsAsked: 1 });
+    expect(statSync(join(again.d.dir, "metrics.jsonl")).mode & 0o777).toBe(0o600);
+  });
+});

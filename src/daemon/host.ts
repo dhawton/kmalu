@@ -10,6 +10,7 @@ import { expandPath } from "../config";
 import type { Assignment, Candidate } from "../router";
 import type { GhReadInput, Host, QueueAddInput, QueueMoveInput, ReviewRunInput, ShipInput, TaskStartInput } from "../tools";
 import { prFromUrl, queueTable } from "../queue/queue";
+import { demandTable } from "../metrics/metrics";
 import { attachWorkspaceFiles, listWorkspace, readWorkspaceFile, WorkspaceFileError } from "../tools/workspace-files";
 import type { Daemon } from "./daemon";
 import type { Herd } from "./herdr";
@@ -424,6 +425,10 @@ export class DaemonHost implements Host {
     const done = closed.filter((x) => x.state === "done").length;
     const hidden = closed.length ? `${done} done and ${closed.length - done} dropped not shown: give state to see them` : "";
     return queueTable(all.filter((x) => x.state !== "done" && x.state !== "dropped"), hidden);
+  }
+
+  async demand(): Promise<string> {
+    return demandTable(this.d.metrics.metrics().demand);
   }
 
   async restartApproved(): Promise<boolean> {

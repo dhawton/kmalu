@@ -96,4 +96,18 @@ The daemon's GitHub intake (see "Intake" in `daemon.md`) reaches the page in the
 The shapes (`IntakeItem`, `IntakeState`) are in `src/daemon/protocol.ts`. Items never hold an issue's text, a PR's
 description or comments.
 
+## Metrics
+
+The daemon's metrics and demand score (see "Metrics and demand" in `daemon.md`) reach the page in these messages:
+
+- The `status` reply has `metrics`: `{ demand, projects, updated }`.
+- `{ type: "metrics", metrics }` is pushed to every page when the numbers change, at most once every 10 seconds.
+- `demand` has one row per project: `{ project, score, parts, history }`. `parts` has `incoming`, `prs`, `queued`,
+  `questions` and `assigned`. `history` has 14 daily scores, oldest first; the last one is today. `project` is `""`
+  for Other.
+- `projects` has the stats for the project page: `{ project, openIssues, openPrs, started14, done14, merged14,
+  questionWaitMs14? }`. The 14-day counts include today.
+
+The shapes are in `src/daemon/protocol.ts`.
+
 The code is in `src/web/`.

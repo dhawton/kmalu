@@ -20,6 +20,8 @@ export interface IntakeOptions {
   intervalMs?: number;
   /** Called after each poll (good or failed). */
   onChange(state: IntakeState): void;
+  /** Runs in each poll, after the searches and before onChange, also without [[intake]] blocks. Errors are logged. */
+  afterPoll?(): Promise<void>;
   log?(line: string): void;
   now?(): Date;
 }
@@ -88,11 +90,11 @@ export class Intake {
       this.projects = projects;
       if (!this.blocks.length) {
         if (changed) this.save();
-        return;
+        return await this.after();
       }
     } catch (e) {
       this.o.log?.(`kmalu intake: could not read the project remotes: ${(e as Error).message}`);
-      if (!this.blocks.length) return;
+      if (!this.blocks.length) return await this.after();
     }
     let next: IntakeState;
     try {
@@ -104,7 +106,18 @@ export class Intake {
     if (this.stopped) return;
     this.state = next;
     this.save();
+    await this.after();
+    if (this.stopped) return;
     this.o.onChange(this.state);
+  }
+
+  private async after() {
+    if (this.stopped || !this.o.afterPoll) return;
+    try {
+      await this.o.afterPoll();
+    } catch (e) {
+      this.o.log?.(`kmalu intake: ${oneLine((e as Error).message ?? String(e))}`);
+    }
   }
 
   private async fetchAll(): Promise<IntakeItem[]> {

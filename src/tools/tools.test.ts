@@ -60,7 +60,7 @@ describe("tool sets", () => {
     const list = await names(client);
     expect(list).toEqual(
       // plan_save writes only the plan file of planning mode (a .md in the workspace), nothing else.
-      ["answer", "ask_user", "gh_read", "greet", "intake_list", "lgtm", "log", "order", "peers", "plan_done", "plan_save", "plan_start", "queue_add", "queue_list", "queue_move", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
+      ["answer", "ask_user", "gh_read", "greet", "demand", "intake_list", "lgtm", "log", "order", "peers", "plan_done", "plan_save", "plan_start", "queue_add", "queue_list", "queue_move", "restart_daemon", "review_run", "send_mail", "task_close", "task_start", "task_status", "workspace_read"].sort(),
     );
     for (const n of list) expect(n).not.toMatch(/shell|bash|exec|edit|write|patch|command|terminal/i);
   });

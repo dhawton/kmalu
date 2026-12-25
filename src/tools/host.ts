@@ -90,6 +90,8 @@ export interface Host {
   queueMove(input: QueueMoveInput): Promise<string>;
   /** The work queue as a short text table. */
   queueList(input: { state?: QueueMoveInput["state"]; project?: string }): Promise<string>;
+  /** The demand rows as a short text table. */
+  demand(): Promise<string>;
 }
 
 export interface ShipInput {

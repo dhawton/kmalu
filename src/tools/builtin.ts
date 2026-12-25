@@ -11,7 +11,7 @@ export const ROLE_TOOLS: Record<Role, readonly string[]> = {
   orchestrator: [
     "task_start", "task_close", "task_status", "order", "ask_user", "answer", "peers", "log", "gh_read", "lgtm",
     "review_run", "workspace_read", "restart_daemon", "plan_start", "plan_save", "plan_done",
-    "intake_list", "queue_add", "queue_move", "queue_list",
+    "intake_list", "queue_add", "queue_move", "queue_list", "demand",
   ],
   worker: ["request_grant", "report", "ask", "msg", "peers", "claim", "release", "inbox", "review_run", "git_fetch", "ship"],
   reviewer: ["report"],
@@ -218,6 +218,13 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       "The work queue as a short table: working, review, next, queued. done and dropped show only when you ask for that `state`.",
       z.object({ state: queueState.optional(), project: z.string().optional() }),
       (i) => host.queueList(i),
+    ),
+
+    define(
+      "demand",
+      "Demand per project now, as a short table: score and its parts (incoming issues not in the queue, PRs that need action, queued items, open questions, items assigned to you) and the change over 14 days. Use it to choose what to work on next.",
+      z.object({}),
+      () => host.demand(),
     ),
 
     // ---- worker and reviewer --------------------------------------------------------------------------------

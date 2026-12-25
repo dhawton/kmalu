@@ -201,6 +201,55 @@ export interface ProjectRepos {
   repos: string[];
 }
 
+// ---- metrics and demand (docs/daemon.md, "Metrics and demand") ---------------------------------------------------
+
+/** The parts of a demand score. Each counts 1 per thing. */
+export interface DemandParts {
+  /** Intake issues of the project whose url is not in the open queue. */
+  incoming: number;
+  /** Intake PRs that need action: needsMe set, CI failing or changes requested. */
+  prs: number;
+  /** Queue items in queued or next. */
+  queued: number;
+  /** Open questions whose asking agent works on the project. */
+  questions: number;
+  /** Intake items assigned to the viewer. */
+  assigned: number;
+}
+
+export interface DemandRow {
+  /** Project key, "" = Other. */
+  project: string;
+  /** Sum of the parts, now. */
+  score: number;
+  parts: DemandParts;
+  /** Daily score, 14 values, oldest first. The last one is today (= score). */
+  history: number[];
+}
+
+/** For the project page: today and the last 14 days. */
+export interface ProjectStats {
+  project: string;
+  /** Intake counts now. */
+  openIssues: number;
+  openPrs: number;
+  /** Queue items started / done in 14 days (today included). */
+  started14: number;
+  done14: number;
+  /** Queue items whose PR merged in 14 days. */
+  merged14: number;
+  /** Median wait of answered questions in 14 days. Absent when none was answered. */
+  questionWaitMs14?: number;
+}
+
+export interface Metrics {
+  /** status.projects order, then "" (Other) when it has a non-zero part. */
+  demand: DemandRow[];
+  projects: ProjectStats[];
+  /** ISO time of the last change. */
+  updated: string;
+}
+
 // ---- client → daemon --------------------------------------------------------------------------------------------
 
 export type ClientMessage =
@@ -265,7 +314,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[] }
+  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
@@ -278,6 +327,8 @@ export type DaemonMessage =
   | { type: "notice"; text: string; at: string }
   /** Pushed to every view when the intake data changes (each poll, good or failed). */
   | { type: "intake"; intake: IntakeState }
+  /** Pushed to every view when the metrics change, at most once every 10 s. */
+  | { type: "metrics"; metrics: Metrics }
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string }
   | { type: "tools"; id: string; tools: ToolInfo[] }

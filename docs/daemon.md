@@ -25,6 +25,7 @@ kmalu web [dir]      open the web page the daemon serves (see web.md)
 | `web-sessions.json` | Web page sessions: SHA-256 of each cookie and its expiry. Mode 0600. See `web.md`. |
 | `projects.json` | GitHub intake results and each project's repos. Mode 0600. See "Intake". |
 | `queue.json` | The work queue. Mode 0600. See "Work queue" below. |
+| `metrics.jsonl` | One line per day: demand score and counts per project. Mode 0600. See "Metrics and demand". |
 
 ## Agents
 
@@ -262,6 +263,40 @@ query = "is:pr is:open author:@me"   # GitHub search syntax
   the daemon.
 - The orchestrator has the `intake_list` tool (`project`, `kind`: "issue" or "pr"). It gives a short table: kind,
   repo#number, project, title and flags. To read one item, it uses `gh_read`.
+
+## Metrics and demand
+
+The daemon keeps a demand score per project and daily counts. The web page draws charts from them. The orchestrator
+reads them with the `demand` tool.
+
+The demand score of a project is the sum of five parts. Each part counts 1 per thing:
+
+| Part | What |
+|---|---|
+| `incoming` | Intake issues of the project whose url is not in the queue (any state but done or dropped). |
+| `prs` | Intake PRs of the project that need action: needs you, CI failing, or changes requested. |
+| `queued` | Queue items of the project in `queued` or `next`. |
+| `questions` | Open questions whose asking agent works on the project. Questions of the orchestrator have no project. |
+| `assigned` | Intake issues and PRs of the project assigned to you. |
+
+- Projects are in kmalu.toml order. "Other" (no project, key `""`) is a row only when one of its parts is not 0.
+- The daemon computes the score again on each change of the intake, the queue and the open questions.
+- `.kmalu/metrics.jsonl` has one line per day (local time). A line holds, per project, the last score and parts of the
+  day, the open issue and PR counts, and the day's counts: items started, done and merged, questions asked, and the
+  wait of each answered question. The line for today is written again when it changes (temp file + rename). Days older
+  than 90 go.
+- History: 14 daily scores, oldest first. The last one is today, the score now. A day with no line (the daemon was
+  off) takes the last known score before it. Before the first line it is 0.
+- Project stats (14 days, today included): items started, done and merged, and the median wait of answered questions.
+- Views and the web page get a `metrics` message when the numbers change, at most once every 10 seconds, and
+  `metrics` in the `status` reply. The shapes (`Metrics`, `DemandRow`, `ProjectStats`) are in
+  `src/daemon/protocol.ts`.
+- The orchestrator's `demand` tool gives a short table: project, score, the parts, and the change over 14 days.
+
+Review to done: each intake poll asks GitHub for the state of the PR of every queue item in `review`. It is one
+GraphQL query through `gh api graphql`, with one alias per PR, and it asks for `state` and `mergedAt` only. A merged
+PR moves its item to `done` and counts as merged. A closed PR moves it to `dropped`. An open PR, or one GitHub does
+not find, leaves the item in `review`. Without `[[intake]]` blocks this runs only at start and on `intake_refresh`.
 
 ## Health and covered escalation
 
