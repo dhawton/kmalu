@@ -72,8 +72,8 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "workspace_read",
-      "Read-only: list a folder of your workspace (`list: true`, no `path` = the root) or read one text file by relative path. Never `.kmalu`, key or login files. Size is bounded. To give a worker a file, use `attach` in task_start.",
-      z.object({ path: z.string().optional(), list: z.boolean().optional() }),
+      "Read-only: list a folder of your workspace (`list: true`, no `path` = the root) or read one text file by relative path. Never `.kmalu`, key or login files. A file over 64 KiB (up to 4 MiB) comes in parts: the last line says which lines you got and the `offset` for the next part. `offset` (first line, from 1) and `limit` (lines) read any part. To give a worker a file (64 KiB at most), use `attach` in task_start.",
+      z.object({ path: z.string().optional(), list: z.boolean().optional(), offset: z.number().int().min(1).optional(), limit: z.number().int().min(1).optional() }),
       (i) => host.workspaceRead(i),
     ),
     define("task_close", "Close a task and its worker.", z.object({ id: text, force: z.boolean().optional() }), (i) =>

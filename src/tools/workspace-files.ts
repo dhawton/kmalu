@@ -2,6 +2,8 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSy
 import { isAbsolute, join } from "node:path";
 
 export const MAX_FILE_BYTES = 64 * 1024;
+/** A bigger text file is read in parts (workspace_read with offset and limit), each part up to MAX_FILE_BYTES. */
+export const MAX_READ_BYTES = 4 * 1024 * 1024;
 export const MAX_ATTACH_FILES = 8;
 export const MAX_ATTACH_BYTES = 128 * 1024;
 const MAX_LIST_ENTRIES = 500;
@@ -105,9 +107,9 @@ export function listWorkspace(root: string, relative = "."): string {
         const entry = checkedPath(base, child).info;
         if (entry.isDirectory()) {
           lines.push(`${name}/`);
-        } else if (entry.isFile()) {
-          const { size } = readText(base, child, MAX_FILE_BYTES);
-          lines.push(`${name} (${size} bytes)`);
+        } else if (entry.isFile() && entry.nlink === 1) {
+          if (entry.size <= MAX_FILE_BYTES) lines.push(`${name} (${readText(base, child, MAX_FILE_BYTES).size} bytes)`);
+          else if (entry.size <= MAX_READ_BYTES) lines.push(`${name} (${entry.size} bytes, read in parts)`);
         }
       } catch (error) {
         if (!(error instanceof WorkspaceFileError) && !(error && typeof error === "object" && "code" in error)) throw error;
@@ -118,8 +120,39 @@ export function listWorkspace(root: string, relative = "."): string {
   });
 }
 
-export function readWorkspaceFile(root: string, relative: string): string {
-  return workspaceAccess(() => readText(realpathSync(root), pathParts(relative), MAX_FILE_BYTES).text);
+/**
+ * Read one text file. A file up to MAX_FILE_BYTES comes back whole. A bigger one (up to MAX_READ_BYTES), or any file
+ * read with `offset`/`limit` (lines, from 1), comes back in parts of at most MAX_FILE_BYTES, each with a last line that
+ * says which lines it holds and where the next part starts.
+ */
+export function readWorkspaceFile(root: string, relative: string, page: { offset?: number; limit?: number } = {}): string {
+  return workspaceAccess(() => {
+    const { text, size } = readText(realpathSync(root), pathParts(relative), MAX_READ_BYTES);
+    if (size <= MAX_FILE_BYTES && page.offset === undefined && page.limit === undefined) return text;
+    const lines = text.split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    const total = lines.length;
+    const start = Math.max(1, page.offset ?? 1);
+    if (start > total) throw new WorkspaceFileError(`The file has ${total} lines.`);
+    const end = page.limit ? Math.min(total, start + page.limit - 1) : total;
+    const budget = MAX_FILE_BYTES - 200; // room for the last line
+    const out: string[] = [];
+    let bytes = 0;
+    for (let n = start; n <= end; n++) {
+      const line = lines[n - 1]!;
+      const b = Buffer.byteLength(line) + 1;
+      if (bytes + b > budget) {
+        // One line longer than a part: cut it, so every part moves on.
+        if (!out.length) out.push(`${Buffer.from(line).subarray(0, budget).toString("utf8")} [line ${n} cut]`);
+        break;
+      }
+      out.push(line);
+      bytes += b;
+    }
+    const last = start + out.length - 1;
+    const next = last < total ? ` Read on with offset ${last + 1}.` : " End of file.";
+    return `${out.join("\n")}\n[lines ${start}-${last} of ${total}.${next}]`;
+  });
 }
 
 export function attachWorkspaceFiles(root: string, paths: string[]): string {
