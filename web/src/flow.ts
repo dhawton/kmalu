@@ -25,7 +25,7 @@ export function queueCard(queue: QueueItem): Card {
   return { key: queue.id, title: queue.title, at: queue.done ?? queue.started ?? queue.added, queue };
 }
 
-export function incomingItems(items: IntakeItem[], queue: QueueItem[]) {
+export function incomingItems<T extends IntakeItem>(items: T[], queue: QueueItem[]) {
   const sources = new Set(queue.flatMap(q => [q.source.url, q.pr?.url]));
   return items.filter(item => !sources.has(item.url)).sort((a, b) =>
     Number(b.assignedToMe) - Number(a.assignedToMe) || byAttention(a, b));
@@ -35,7 +35,7 @@ function byAttention(a: IntakeItem, b: IntakeItem) {
   return Number(!!b.needsMe) - Number(!!a.needsMe) || Date.parse(b.updated) - Date.parse(a.updated);
 }
 
-export function pullRequests(items: IntakeItem[]) {
+export function pullRequests<T extends IntakeItem>(items: T[]) {
   return items.filter(i => i.kind === "pr").sort(byAttention);
 }
 

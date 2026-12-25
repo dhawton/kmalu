@@ -29,7 +29,8 @@ import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
 import { listenPlan } from "../web/listen";
-import { WebServer } from "../web/server";
+import { WEB_ALLOWED, WebServer } from "../web/server";
+import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
 
@@ -66,6 +67,8 @@ export interface DaemonOptions {
   grantClock?: () => number;
   /** Where the web page's log lines go. Default: stderr (the daemon log). */
   webLog?: (line: string) => void;
+  /** How often a grouped page tries a peer workspace again. Default 10 s. */
+  groupRetryMs?: number;
   /** Runs the intake searches. Default: `gh api graphql` through `exec`. */
   intakeSource?: IntakeSource;
   /** Intake poll period. Default 5 minutes. 0: no timer (the poll at start and `intake_refresh` still run). */
@@ -213,15 +216,21 @@ export class Daemon {
       return;
     }
     if (!plan) return;
-    const web = new WebServer({
-      plan,
-      dir: this.dir,
-      log,
+    const group = new GroupBridge({
+      own: { name: this.config.workspace.name, dir: realDir(this.config.dir), machine: hostname() },
+      peers: groupDirs(this.config),
+      retryMs: this.opts.groupRetryMs,
       bridge: {
         open: (c) => this.onClient(c, { type: "hello", v: PROTOCOL_VERSION, client: "view" }),
         message: (c, m) => this.onClient(c, m),
         closed: (c) => this.onClosed(c),
       },
+    });
+    const web = new WebServer({
+      plan,
+      dir: this.dir,
+      log,
+      bridge: group,
       info: () => ({
         workspace: this.config.workspace.name,
         profile: this.config.workspace.name,
@@ -229,7 +238,7 @@ export class Daemon {
         machine: hostname(),
         version: formatVersion(getVersion()),
         pid: process.pid,
-        workspaces: [{ name: this.config.workspace.name, machine: hostname(), local: true }],
+        workspaces: group.members(),
       }),
     });
     if (web.start()) this.web = web;
@@ -1043,14 +1052,22 @@ export class Daemon {
         c.state.agent = agent;
         c.state.calls = new Set<string>();
       }
+      if (m.group !== undefined) {
+        if (m.client !== "view" || typeof m.group !== "string") return this.refuse(c, "only a view client may ask for a grouped page");
+        const why = groupRefusal(this.config, m.group);
+        if (why) return this.refuse(c, why);
+        c.state.group = m.group;
+      }
       c.state.kind = m.client;
       c.state.subs = new Set<string>();
       this.conns.add(c);
-      c.send({ type: "welcome", v: PROTOCOL_VERSION, workspace: this.config.dir, profile: this.config.workspace.name, pid: process.pid, owner: this.owner, ...(agent ? { agent } : {}) });
+      c.send({ type: "welcome", v: PROTOCOL_VERSION, workspace: this.config.dir, profile: this.config.workspace.name, pid: process.pid, owner: this.owner, ...(agent ? { agent } : {}), group: groupDirs(this.config) });
       return;
     }
     if (c.state.kind === "tools") return this.onTools(c, m);
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
+    // A grouped page: the serving daemon checks the types too, but this workspace does not trust it for that.
+    if (c.state.group && !WEB_ALLOWED.has(m.type)) return fail("not allowed from a grouped page");
     switch (m.type) {
       case "status":
         return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics(), ...(this.planning ? { planning: this.planningStatus() } : {}) });

@@ -1,27 +1,32 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import type { IntakeItem } from "../../src/daemon/protocol";
-import { board, columns } from "./flow";
-import { enqueue, incoming, now, store } from "./store";
+import { board, columns, incomingItems } from "./flow";
+import { enqueue, grouped, live, now, shown, type Tagged } from "./store";
 import AddToQueue from "./AddToQueue.vue";
 import FlowCard from "./FlowCard.vue";
 import Icon from "./Icon.vue";
 import ProjectLink from "./ProjectLink.vue";
 
-const rows = computed(() => board(store.projects, store.queue, store.agents, incoming.value, now.value));
+// One lane per workspace and project: each workspace keeps its own queue and intake.
+const rows = computed(() => shown.value.flatMap(s =>
+  board(s.projects, s.queue, s.agents, incomingItems(s.intake.items, s.queue), now.value)
+    .map(row => ({ ...row, workspace: s.name, key: s.name + "/" + row.name }))));
 const list = ref(window.matchMedia("(max-width: 760px)").matches);
 const collapsed = ref(new Set<string>());
 const expanded = ref(false);
-const dragging = ref<IntakeItem>();
+const dragging = ref<Tagged<IntakeItem>>();
+const target = (row: { name: string; workspace: string }) =>
+  dragging.value?.project === row.name && dragging.value.workspace === row.workspace;
 
 function drag(event: DragEvent, item?: IntakeItem) {
   if (!item || !event.dataTransfer) return;
-  dragging.value = item;
+  dragging.value = item as Tagged<IntakeItem>;
   event.dataTransfer.setData("text/plain", item.url);
   event.dataTransfer.effectAllowed = "move";
 }
-function drop(project: string) {
-  if (dragging.value?.project === project) enqueue(dragging.value);
+function drop(row: { name: string; workspace: string }) {
+  if (dragging.value && target(row)) enqueue(dragging.value);
   dragging.value = undefined;
 }
 function escape(event: KeyboardEvent) {
@@ -54,30 +59,30 @@ onUnmounted(() => window.removeEventListener("keydown", escape));
             <span class="counter">{{ rows.reduce((n, r) => n + r.slots[col.key].length, 0) }}</span>
           </div>
         </div>
-        <template v-for="row in rows" :key="row.name">
+        <template v-for="row in rows" :key="row.key">
           <div class="flex lane">
-            <button class="iconbtn ghost" :aria-expanded="!collapsed.has(row.name)"
-              :title="(collapsed.has(row.name) ? 'Expand ' : 'Collapse ') + (row.name || 'Other')"
-              @click="collapsed.has(row.name) ? collapsed.delete(row.name) : collapsed.add(row.name)">
-              <Icon :name="collapsed.has(row.name) ? 'right' : 'down'" />
+            <button class="iconbtn ghost" :aria-expanded="!collapsed.has(row.key)"
+              :title="(collapsed.has(row.key) ? 'Expand ' : 'Collapse ') + (row.name || 'Other') + (grouped ? ' / ' + row.workspace : '')"
+              @click="collapsed.has(row.key) ? collapsed.delete(row.key) : collapsed.add(row.key)">
+              <Icon :name="collapsed.has(row.key) ? 'right' : 'down'" />
             </button>
-            <ProjectLink :name="row.name" />
-            <span class="small dim">/ {{ store.info?.workspace }}</span>
+            <ProjectLink :name="row.name" :workspace="row.workspace" />
+            <span class="small dim">/ {{ row.workspace }}</span>
             <span class="grow"></span>
             <span class="small dim">{{ row.count }} {{ row.count === 1 ? "item" : "items" }}</span>
           </div>
-          <template v-if="!collapsed.has(row.name)">
+          <template v-if="!collapsed.has(row.key)">
             <div v-if="!row.count" class="empty">No active work</div>
             <div v-else class="slots">
-              <div v-for="col in columns" :key="col.key" class="slot" :class="[col.key, {drag: col.key === 'queued' && dragging?.project === row.name}]"
-                @dragover="col.key === 'queued' && dragging?.project === row.name && $event.preventDefault()"
-                @drop.prevent="col.key === 'queued' && drop(row.name)">
+              <div v-for="col in columns" :key="col.key" class="slot" :class="[col.key, {drag: col.key === 'queued' && target(row)}]"
+                @dragover="col.key === 'queued' && target(row) && $event.preventDefault()"
+                @drop.prevent="col.key === 'queued' && drop(row)">
                 <div v-for="(card, i) in row.slots[col.key]" :key="card.key" class="card"
-                  :draggable="!!card.incoming && !list && store.live" @dragstart="drag($event, card.incoming)" @dragend="dragging = undefined">
+                  :draggable="!!card.incoming && !list && live(row.workspace)" @dragstart="drag($event, card.incoming)" @dragend="dragging = undefined">
                   <span v-if="list" class="flex small" :class="col.color">
                     <Icon :name="col.icon" />{{ col.label }}{{ col.key === "done" ? " · 24h" : "" }}
                   </span>
-                  <FlowCard :card="card" :previous="row.slots[col.key][i-1]" :next="row.slots[col.key][i+1]" />
+                  <FlowCard :card="card" :workspace="row.workspace" :previous="row.slots[col.key][i-1]" :next="row.slots[col.key][i+1]" />
                 </div>
               </div>
             </div>

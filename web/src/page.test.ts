@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { compileScript, parse } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
 import Markdown from "./Markdown";
-import { current, follow, receive, store } from "./store";
+import { current, follow, receive, space, store } from "./store";
 
 test("Markdown formats model text without interpreting HTML or executable links", async () => {
   const html = await renderToString(Markdown({
@@ -54,19 +54,18 @@ test("Needs me shows approvals apart and first, with Allow and Deny; questions s
   const { createSSRApp, h } = await import("vue");
   const { default: Overview } = await import("./Overview.vue");
   const { approvals, asks, pageTitle } = await import("./store");
-  store.agents = [{ id: "orch", role: "orchestrator", state: "working", pending: 0 }];
-  store.questions = [
+  store.info = { workspace: "demo", profile: "demo", machine: "laptop", version: "dev", workspaces: [] };
+  receive({ type: "status", agents: [{ id: "orch", role: "orchestrator", state: "working", pending: 0 }], questions: [], planning: { topic: "Login flow", file: "plans/login.md", since: "2026-01-01T00:00:00Z" } });
+  receive({ type: "questions", questions: [
     { id: "q1", from: "orch", at: "2026-01-01T00:00:00Z", text: "Skip or overwrite?", options: ["Skip", "Overwrite"] },
     { id: "perm-1", from: "w1", at: "2026-01-01T00:00:00Z", text: 'Allow w1 to run "Bash"?', options: ["yes", "no"],
       kind: "approval", agent: "w1", tool: "Bash", input: '{\n  "command": "rm -rf build"\n}' },
     { id: "perm-2", from: "w1", at: "2026-01-01T00:00:00Z", text: 'Allow w1 to run "Write"?', options: ["yes", "no"],
       kind: "approval", agent: "w1", tool: "Write", input: "x\n".repeat(40) },
-  ];
-  store.info = { workspace: "demo", profile: "demo", machine: "laptop", version: "dev", workspaces: [{ name: "demo", machine: "laptop", local: true }] };
-  store.planning = { topic: "Login flow", file: "plans/login.md", since: "2026-01-01T00:00:00Z" };
+  ] });
   expect(approvals.value.map(q => q.id)).toEqual(["perm-1", "perm-2"]);
   expect(asks.value.map(q => q.id)).toEqual(["q1"]);
-  expect(pageTitle("kmalu · Overview", store.questions.length)).toBe("(3) kmalu · Overview");
+  expect(pageTitle("kmalu · Overview", space().questions.length)).toBe("(3) kmalu · Overview");
   expect(pageTitle("kmalu · Overview", 0)).toBe("kmalu · Overview");
 
   // The flow board reads the screen width at setup.
@@ -92,19 +91,20 @@ test("Needs me shows approvals apart and first, with Allow and Deny; questions s
   // The workspace card shows the planning badge.
   expect(html).toContain("Planning: Login flow");
   expect(html).toContain("plans/login.md");
+  store.info = null;
 });
 
 test("planning follows status and pushes; a refused plan_done shows its reason and offers Drop plan", async () => {
   vuePlugin();
   const { createSSRApp, h } = await import("vue");
   const { default: Planning } = await import("./Planning.vue");
-  const render = () => renderToString(createSSRApp({ render: () => h(Planning) }));
+  const render = () => renderToString(createSSRApp({ render: () => h(Planning, { workspace: "" }) }));
   receive({ type: "status", agents: [], questions: [] });
-  expect(store.planning).toBeNull();
+  expect(space().planning).toBeNull();
   expect(await render()).toContain(">Plan</button>");
   const planning = { topic: "Search", file: "plans/search.md", since: "2026-01-01T00:00:00Z" };
   receive({ type: "planning", planning });
-  expect(store.planning).toEqual(planning);
+  expect(space().planning).toEqual(planning);
   // An error also shows as a toast, on a timer.
   const g = globalThis as { window?: unknown };
   g.window = { clearTimeout: () => {}, setTimeout: () => 0 };
@@ -113,13 +113,13 @@ test("planning follows status and pushes; a refused plan_done shows its reason a
   } finally {
     delete g.window;
   }
-  expect(store.planError).toContain("not saved");
+  expect(space().planError).toContain("not saved");
   const html = await render();
   expect(html).toContain("Planning: Search");
   expect(html).toContain("Start the work");
   expect(html).toContain("is not saved yet");
   expect(html.match(/Drop plan/g)).toHaveLength(2);
   receive({ type: "planning", planning: null });
-  expect(store.planError).toBe("");
+  expect(space().planError).toBe("");
   expect(await render()).not.toContain("Planning:");
 });

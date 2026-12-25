@@ -158,6 +158,8 @@ export const WorkspaceSchema = z.strictObject({
    * The web page, served by the daemon. `listen`: "127.0.0.1:<port>", "[::1]:<port>", "localhost:<port>" or "off".
    * Absent: 127.0.0.1:3860, and the next free port up to 3869 when 3860 is in use. Port 0: any free port.
    * Only loopback addresses for now.
+   * `group`: other workspaces on this machine to show on the same page (folders, relative to this workspace, `~`
+   * expanded). Both sides must list each other. See docs/web.md, "Grouped pages".
    */
   web: z
     .strictObject({
@@ -168,8 +170,9 @@ export const WorkspaceSchema = z.strictObject({
           if (typeof r === "object" && "error" in r) ctx.addIssue({ code: "custom", message: r.error });
         })
         .optional(),
+      group: z.array(z.string().min(1)).default([]),
     })
-    .default({}),
+    .default({ group: [] }),
 });
 
 export type Workspace = z.infer<typeof WorkspaceSchema>;

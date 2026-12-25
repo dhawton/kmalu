@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, agentUrl, approvals, asks, colors, incoming, stateName, store } from "./store";
+import { age, agentUrl, agents, approvals, asks, colors, demand, incoming, memberStates, members, questions, shown, stateName, store } from "./store";
 import Agents from "./Agents.vue";
 import Approval from "./Approval.vue";
 import Demand from "./Demand.vue";
@@ -10,45 +10,61 @@ import IntakeTable from "./IntakeTable.vue";
 import Icon from "./Icon.vue";
 import Landscape from "./Landscape.vue";
 import Question from "./Question.vue";
+import WorkspaceFilter from "./WorkspaceFilter.vue";
+import WorkspaceTag from "./WorkspaceTag.vue";
 
-const orch = computed(() => store.agents.find(a => a.role === "orchestrator"));
-const workers = computed(() => store.agents.filter(a => a.role === "worker" && a.state === "working").length);
-const failed = computed(() => store.agents.filter(a => a.state === "failed"));
-const count = computed(() => failed.value.length + store.questions.length);
+const cards = computed(() => members.value.map(m => {
+  const s = store.spaces[m.name];
+  const ready = m.online && !!s?.ready;
+  return {
+    ...m,
+    ready,
+    orch: ready ? s!.agents.find(a => a.role === "orchestrator") : undefined,
+    planning: ready ? s!.planning : null,
+    workers: ready ? s!.agents.filter(a => a.role === "worker" && a.state === "working").length : 0,
+  };
+}));
+const failed = computed(() => agents.value.filter(a => a.state === "failed"));
+const count = computed(() => failed.value.length + questions.value.length);
 </script>
 
 <template>
-  <h1 class="pagehead">Overview</h1>
+  <div class="between wrap pagehead">
+    <h1>Overview</h1>
+    <WorkspaceFilter />
+  </div>
   <div class="workspaces">
-    <a v-for="(workspace, i) in store.info?.workspaces" :key="workspace.name" class="workspace"
-      :href="workspace.local && orch ? agentUrl(orch.id) : undefined">
+    <a v-for="(workspace, i) in cards" :key="workspace.name" class="workspace" :class="{off: !workspace.ready}"
+      :href="workspace.orch ? agentUrl(workspace.orch.id, workspace.name) : undefined">
       <Landscape :index="i" />
-      <Icon v-if="workspace.local && orch" name="open" class="arrow" :size="15" />
+      <Icon v-if="workspace.orch" name="open" class="arrow" :size="15" />
       <div class="flex wrap">
-        <i v-if="workspace.local && orch" class="dot online" :class="colors[orch.state]"></i>
+        <i v-if="workspace.orch" class="dot online" :class="colors[workspace.orch.state]"></i>
         <h3>{{ workspace.name }}</h3>
-        <span v-if="workspace.local && orch" class="pill" :class="colors[orch.state]">{{ stateName(orch.state) }}</span>
+        <span v-if="workspace.orch" class="pill" :class="colors[workspace.orch.state]">{{ stateName(workspace.orch.state) }}</span>
+        <span v-else-if="!workspace.online" class="pill" :class="workspace.state === 'not_grouped' ? 'amber' : 'sub'">{{ memberStates[workspace.state] }}</span>
       </div>
-      <div v-if="workspace.local && store.planning" class="flex wrap planned" :title="store.planning.file">
-        <span class="pill purple"><Icon name="pen" :size="12" />Planning: {{ store.planning.topic }}</span>
-        <code class="small sub">{{ store.planning.file }}</code>
+      <div v-if="workspace.planning" class="flex wrap planned" :title="workspace.planning.file">
+        <span class="pill purple"><Icon name="pen" :size="12" />Planning: {{ workspace.planning.topic }}</span>
+        <code class="small sub">{{ workspace.planning.file }}</code>
       </div>
       <div class="flex machine"><Icon name="mac" :size="14" />{{ workspace.machine }}</div>
-      <div v-if="workspace.local" class="flex model wrap">
-        <Icon class="mint" name="star" :size="14" />{{ modelName(orch?.model) ?? "—" }}
-        <span class="sub">· {{ workers }} {{ workers === 1 ? "worker" : "workers" }} working</span>
+      <div v-if="workspace.ready" class="flex model wrap">
+        <Icon class="mint" name="star" :size="14" />{{ modelName(workspace.orch?.model) ?? "—" }}
+        <span class="sub">· {{ workspace.workers }} {{ workspace.workers === 1 ? "worker" : "workers" }} working</span>
       </div>
+      <div v-else-if="workspace.reason" class="small sub reason">{{ workspace.reason }}</div>
     </a>
   </div>
   <section>
     <div class="sectionhead"><h2><Icon class="sub" name="inbox" :size="20" />Needs me<span class="counter amber">{{ count }}</span></h2></div>
     <div class="panel">
-      <Approval v-for="q in approvals" :key="q.id" :approval="q" />
-      <Question v-for="q in asks" :key="q.id" :question="q" />
-      <a v-for="a in failed" :key="a.id" class="row request" :href="agentUrl(a.id)">
+      <Approval v-for="q in approvals" :key="q.workspace + '/' + q.id" :approval="q" />
+      <Question v-for="q in asks" :key="q.workspace + '/' + q.id" :question="q" />
+      <a v-for="a in failed" :key="a.workspace + '/' + a.id" class="row request" :href="agentUrl(a.id, a.workspace)">
         <span class="type red"><Icon name="alert" />Failed</span>
         <span class="projtag"><i class="dot red"></i>{{ a.id }}</span>
-        <span class="reqtitle">{{ a.task }} <span v-if="a.detail" class="red small">{{ a.task ? "· " : "" }}{{ a.detail }}</span></span>
+        <span class="reqtitle"><WorkspaceTag :name="a.workspace" />{{ a.task }} <span v-if="a.detail" class="red small">{{ a.task ? "· " : "" }}{{ a.detail }}</span></span>
         <span class="actions"><span class="btn sm">View log</span></span>
         <time :title="a.lastActivity">{{ age(a.lastActivity) }}</time>
         <Icon name="right" class="chev sub" />
@@ -57,10 +73,10 @@ const count = computed(() => failed.value.length + store.questions.length);
     </div>
   </section>
   <FlowBoard />
-  <Demand v-if="store.metrics" :rows="store.metrics.demand" />
+  <Demand v-if="shown.some(s => s.metrics)" :rows="demand" />
   <section>
     <div class="sectionhead"><h2><Icon class="sub" name="inbox" :size="20" />Incoming<span class="counter">{{ incoming.length }}</span></h2></div>
     <IntakeTable mode="incoming" :items="incoming" />
   </section>
-  <Agents :agents="store.agents" />
+  <Agents :agents="agents" />
 </template>

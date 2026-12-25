@@ -22,6 +22,7 @@ only prints the link.
 ```toml
 [web]
 listen = "127.0.0.1:3860"   # default. "off": no web page. Port 0: any free port
+group = ["../work"]         # optional: other workspaces on this machine on the same page (see "Grouped pages")
 ```
 
 - No `[web]` block: the page is on, at `127.0.0.1:3860`. When 3860 is in use, the daemon tries 3861, 3862 and so on
@@ -68,7 +69,8 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
 ## How it works
 
 - `GET /login?token=...`: a good token sets the cookie and redirects to `/`.
-- `GET /api/info`: the workspace, owner, machine, version and pid.
+- `GET /api/info`: the workspace, owner, machine, version and pid. `workspaces` lists every workspace of the page,
+  the own one first: `{ name, machine, local, own?, dir, state, online, grouped, reason? }` (see "Grouped pages").
 - `GET /ws`: a WebSocket. The server does the protocol `hello` as a `view` client. The first message is the
   daemon's `welcome`, then the same messages `kmalu view` gets. One text frame is one JSON message
   (`src/daemon/protocol.ts`).
@@ -135,4 +137,55 @@ The daemon's metrics and demand score (see "Metrics and demand" in `daemon.md`) 
 
 The shapes are in `src/daemon/protocol.ts`.
 
-The code is in `src/web/`.
+## Grouped pages
+
+kmalu runs one daemon per workspace, and by default a daemon's page shows only its own workspace. Two or more
+workspaces on the same machine can share one page. This needs both sides: each workspace lists the other in
+`[web] group`. One side alone does nothing.
+
+```toml
+# personal/kmalu.toml: this daemon serves the page
+[web]
+group = ["../work"]
+
+# work/kmalu.toml: no page of its own, but it agrees to be on personal's page
+[web]
+listen = "off"
+group = ["../personal"]
+```
+
+- `group` holds workspace folders. A relative folder is relative to the workspace folder. `~` is your home folder.
+  Folders are compared by real path, so a symlink or `../` does not matter.
+- Usual setup: one daemon serves the page, the others set `listen = "off"`. Both may serve a page too: each page then
+  shows the group.
+- A group never spans machines. The serving daemon reaches the others only through their unix sockets
+  (`.kmalu/daemon.sock`).
+- Nothing is copied between workspaces. Each keeps its own GitHub login, intake, queue, metrics, agents and files.
+  The page only shows them side by side.
+
+How it works:
+
+- The serving daemon connects to each workspace in its `group` as a `view` client, like `kmalu view`, with
+  `hello { client: "view", group: "<its own folder>" }`. The other daemon refuses unless its own `group` lists that
+  folder. Its `welcome` has `group`, the real paths of its own `group` folders, and the serving daemon checks that its
+  own folder is in it too. So both sides check. A daemon from before grouped pages sends no `group`: the page shows it
+  as not grouped, with the reason.
+- The other daemon also takes only the message types the page may send from a grouped connection. Everything else
+  gets an error there too.
+- Every message between the server and the browser has `workspace`: the label of the workspace it comes from or goes
+  to. The label is `name` from that workspace's `kmalu.toml`. In `welcome`, the label replaces the workspace folder.
+- The browser adds `workspace` to what it sends (answers, input, interrupt, queue changes, intake refresh, planning).
+  The server passes it to that workspace's daemon only. A message without `workspace` goes to the own daemon. An
+  unknown workspace, or one that is not online, gets an error.
+- The page's login is the serving daemon's login. The other daemons never see browser cookies.
+- The `group` check is about consent, not a lock: any program of the same user can open a daemon socket anyway.
+- Each workspace has a state: `online`, `not_grouped` (the other side does not list this workspace, or its kmalu is
+  too old), `offline` (no daemon answers) or `connecting`. The page shows it on the workspace card with the reason.
+  The server sends `{ type: "peer", peer }` when it changes. While a page is open, a workspace that is not online is
+  tried again every 10 seconds. A workspace that is down never stops the serving daemon.
+
+On the page, the header, every card, project row and question carry the workspace label. The filter above the
+Overview shows All or one workspace. Links to another workspace's agent or project page start with `#/w/<workspace>/`;
+the short links (`#/agent/<id>`, `#/project/<name>`) are the own workspace. A page without a group looks as before.
+
+The code is in `src/web/` (`group.ts` for grouped pages).

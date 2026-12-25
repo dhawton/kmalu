@@ -146,7 +146,7 @@ function server(opts: { ports?: number[]; fallback?: boolean; assets?: Record<st
     bridge,
     log: (l) => opts.log?.push(l),
     assets: opts.assets ?? {},
-    info: () => ({ workspace: "demo", profile: "demo", owner: "Alex", machine: "box", version: "kmalu test", pid: 1, workspaces: [{ name: "demo", machine: "box", local: true }] }),
+    info: () => ({ workspace: "demo", profile: "demo", owner: "Alex", machine: "box", version: "kmalu test", pid: 1, workspaces: [{ name: "demo", machine: "box", local: true, own: true, dir: "/w", state: "online", online: true, grouped: true }] }),
   });
   const started = s.start();
   servers.push(s);

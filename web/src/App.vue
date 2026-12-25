@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
 import logo from "../../assets/logo.svg";
-import { age, connect, follow, now, pageTitle, prs, send, store } from "./store";
+import { age, connect, follow, grouped, live, members, memberStates, now, own, pageTitle, prs, ready, refresh, shown, store, waiting } from "./store";
 import Agent from "./Agent.vue";
 import Health from "./Health.vue";
 import Icon from "./Icon.vue";
 import IntakeTable from "./IntakeTable.vue";
 import Project from "./Project.vue";
 import Overview from "./Overview.vue";
+import WorkspaceFilter from "./WorkspaceFilter.vue";
 
 const light = ref(localStorage.getItem("theme") === "light");
 watchEffect(() => {
@@ -17,24 +18,39 @@ watchEffect(() => {
 
 const page = ref("Overview");
 const title = ref("kmalu");
-watchEffect(() => document.title = pageTitle(title.value, store.questions.length));
+watchEffect(() => document.title = pageTitle(title.value, waiting.value));
 const project = ref("");
+const workspace = ref("");
+const intake = computed(() => {
+  const failed = shown.value.find(s => s.intake.error);
+  const times = shown.value.map(s => s.intake.fetched).filter(t => t !== undefined).sort();
+  return {
+    error: failed && (grouped.value ? failed.name + ": " : "") + failed.intake.error,
+    fetched: times[0],
+    refreshing: shown.value.some(s => s.refreshing),
+    live: shown.value.some(s => live(s.name)),
+  };
+});
 const github = computed(() => {
-  const { error, fetched } = store.intake;
+  const { error, fetched } = intake.value;
   if (error) return error;
-  if (store.refreshing) return "Refreshing…";
+  if (intake.value.refreshing) return "Refreshing…";
   if (!fetched) return "";
   const time = age(fetched);
   return time === "now" ? "just now" : time.replace(/m$/, " min") + " ago";
 });
 function route() {
-  const match = location.hash.match(/^#\/(agent|project)\/([^/]*)$/);
-  let name = "";
-  try { name = decodeURIComponent(match?.[2] ?? ""); }
-  catch { name = ""; }
-  follow(match?.[1] === "agent" ? name : "");
+  // #/agent/<id> and #/project/<name> are the own workspace; #/w/<workspace>/agent/<id> another one.
+  const match = location.hash.match(/^#\/(?:w\/([^/]*)\/)?(agent|project)\/([^/]*)$/);
+  let name = "", where = "";
+  try {
+    name = decodeURIComponent(match?.[3] ?? "");
+    where = decodeURIComponent(match?.[1] ?? "");
+  } catch { name = ""; }
+  workspace.value = where || own.value;
+  follow(match?.[2] === "agent" ? name : "", workspace.value);
   project.value = name;
-  page.value = match?.[1] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
+  page.value = match?.[2] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
     : location.hash === "#/health" ? "Health" : "Overview";
   title.value = "kmalu · " + (name || (page.value === "Project" ? "Other" : page.value));
   window.scrollTo(0, 0);
@@ -42,7 +58,8 @@ function route() {
 route();
 window.addEventListener("hashchange", route);
 window.setInterval(() => now.value = Date.now(), 10000);
-connect();
+// The own workspace's name comes with /api/info: route again so that short links point at it.
+connect().then(route);
 </script>
 
 <template>
@@ -51,7 +68,10 @@ connect();
     <header>
       <div class="frame flex top">
         <a class="brand" href="#/"><img :src="logo" width="32" height="32" alt="" />kmalu</a>
-        <span v-if="store.info" class="badge mint">{{ store.info.workspace }}</span>
+        <template v-if="store.info">
+          <span v-for="m in members" :key="m.name" class="badge" :class="m.online ? 'mint' : 'sub'"
+            :title="grouped ? memberStates[m.state] + (m.reason ? ' · ' + m.reason : '') : undefined">{{ m.name }}</span>
+        </template>
         <div class="sep"></div>
         <nav>
           <a class="navlink" :class="{active: !store.agentId && page === 'Overview'}" href="#/"><Icon name="grid" />Overview</a>
@@ -60,9 +80,9 @@ connect();
         </nav>
         <div class="flex tools">
           <div class="flex github sub small">
-            <span :class="{red: store.intake.error}" :title="store.intake.error ?? store.intake.fetched">GitHub {{ github }}</span>
-            <button class="iconbtn ghost" aria-label="Refresh GitHub" :disabled="!store.live || store.refreshing"
-              @click="store.refreshing = send({ type: 'intake_refresh' })"><Icon name="refresh" /></button>
+            <span :class="{red: intake.error}" :title="intake.error ?? intake.fetched">GitHub {{ github }}</span>
+            <button class="iconbtn ghost" aria-label="Refresh GitHub" :disabled="!intake.live || intake.refreshing"
+              @click="refresh()"><Icon name="refresh" /></button>
           </div>
           <span class="flex live sub" role="status"><i class="dot online" :class="store.live ? 'green' : 'amber'"></i>
             {{ store.live ? "Live" : "Offline, reconnecting" }}
@@ -74,12 +94,15 @@ connect();
       </div>
     </header>
     <div class="frame">
-      <main v-if="store.ready">
-        <Agent v-if="store.agentId" :key="store.agentId" />
+      <main v-if="ready">
+        <Agent v-if="store.agentId" :key="store.agentWorkspace + '/' + store.agentId" />
         <Health v-else-if="page === 'Health'" />
-        <Project v-else-if="page === 'Project'" :key="project" :name="project" />
+        <Project v-else-if="page === 'Project'" :key="workspace + '/' + project" :name="project" :workspace="workspace" />
         <template v-else-if="page === 'Pull requests'">
-          <h1 class="pagehead flex">Pull requests<span class="counter">{{ prs.length }}</span></h1>
+          <div class="between wrap pagehead">
+            <h1 class="flex">Pull requests<span class="counter">{{ prs.length }}</span></h1>
+            <WorkspaceFilter />
+          </div>
           <IntakeTable mode="prs" :items="prs" />
         </template>
         <Overview v-else />

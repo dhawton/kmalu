@@ -6,7 +6,7 @@ export function change(row: DemandRow) {
   return row.score - (row.history[0] ?? row.score);
 }
 
-export function sortedDemand(rows: DemandRow[], sort: DemandSort) {
+export function sortedDemand<T extends DemandRow>(rows: T[], sort: DemandSort) {
   return [...rows].sort((a, b) => sort === "score" ? b.score - a.score : change(b) - change(a));
 }
 

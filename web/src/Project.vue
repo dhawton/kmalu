@@ -2,8 +2,8 @@
 import { computed } from "vue";
 import type { QueueState } from "../../src/daemon/protocol";
 import { change, trend, waitTime } from "./demand";
-import { queueCard } from "./flow";
-import { prs, store } from "./store";
+import { pullRequests, queueCard } from "./flow";
+import { grouped, space } from "./store";
 import AddToQueue from "./AddToQueue.vue";
 import Agents from "./Agents.vue";
 import DemandChart from "./DemandChart.vue";
@@ -11,24 +11,26 @@ import FlowCard from "./FlowCard.vue";
 import Icon from "./Icon.vue";
 import IntakeTable from "./IntakeTable.vue";
 
-const props = defineProps<{ name: string }>();
-const project = computed(() => store.projects.find(p => p.name === props.name));
-const demand = computed(() => store.metrics?.demand.find(row => row.project === props.name));
+const props = defineProps<{ name: string; workspace: string }>();
+// The page's key holds the workspace, so the space is fixed for its life.
+const s = space(props.workspace);
+const project = computed(() => s.projects.find(p => p.name === props.name));
+const demand = computed(() => s.metrics?.demand.find(row => row.project === props.name));
 const delta = computed(() => demand.value ? change(demand.value) : 0);
-const stats = computed(() => store.metrics?.projects.find(row => row.project === props.name));
-const issues = computed(() => store.intake.items.filter(i => i.project === props.name && i.kind === "issue"));
-const pulls = computed(() => prs.value.filter(i => i.project === props.name));
-const agents = computed(() => store.agents.filter(a => a.project === props.name || (!props.name && !a.project && a.role === "worker")));
+const stats = computed(() => s.metrics?.projects.find(row => row.project === props.name));
+const issues = computed(() => s.intake.items.filter(i => i.project === props.name && i.kind === "issue"));
+const pulls = computed(() => pullRequests(s.intake.items).filter(i => i.project === props.name));
+const agents = computed(() => s.agents.filter(a => a.project === props.name || (!props.name && !a.project && a.role === "worker")));
 const states: QueueState[] = ["next", "queued", "working", "review", "done", "dropped"];
-const queue = computed(() => store.queue.filter(q => q.project === props.name)
+const queue = computed(() => s.queue.filter(q => q.project === props.name)
   .sort((a, b) => states.indexOf(a.state) - states.indexOf(b.state) || a.order - b.order).map(queueCard));
 </script>
 
 <template>
-  <div class="flex crumb"><a class="link" href="#/"><Icon name="back" />Overview</a><Icon name="right" />{{ store.info?.workspace }} / {{ name || "Other" }}</div>
+  <div class="flex crumb"><a class="link" href="#/"><Icon name="back" />Overview</a><Icon name="right" />{{ workspace }} / {{ name || "Other" }}</div>
   <div class="between pagehead">
-    <h1>{{ name || "Other" }}</h1>
-    <AddToQueue v-if="project || !name" :project="name" />
+    <h1>{{ name || "Other" }}<span v-if="grouped" class="sub"> · {{ workspace }}</span></h1>
+    <AddToQueue v-if="project || !name" :project="name" :workspace="workspace" />
   </div>
   <p v-if="project?.repos.length" class="sub repos">{{ project.repos.join(" · ") }}</p>
   <section v-if="demand || stats" class="panel flex chartrow">
@@ -61,7 +63,7 @@ const queue = computed(() => store.queue.filter(q => q.project === props.name)
     <div class="panel list">
       <div v-for="(card, i) in queue" :key="card.key" class="card">
         <span class="small sub">{{ card.queue?.state }}</span>
-        <FlowCard :card="card" :previous="queue[i-1]?.queue?.state === card.queue?.state ? queue[i-1] : undefined"
+        <FlowCard :card="card" :workspace="workspace" :previous="queue[i-1]?.queue?.state === card.queue?.state ? queue[i-1] : undefined"
           :next="queue[i+1]?.queue?.state === card.queue?.state ? queue[i+1] : undefined" />
       </div>
       <div v-if="!queue.length" class="empty">No queue items</div>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, colors, current, isApproval, send, stateName, store } from "./store";
+import { age, colors, current, grouped, isApproval, live as isLive, members, send, stateName, store } from "./store";
 import Approval from "./Approval.vue";
 import Icon from "./Icon.vue";
 import Markdown from "./Markdown";
@@ -9,6 +9,9 @@ import Planning from "./Planning.vue";
 import Question from "./Question.vue";
 
 const draft = ref("");
+// The page's key holds the workspace, so it is fixed for the page's life.
+const workspace = store.agentWorkspace;
+const live = computed(() => isLive(workspace));
 const chat = ref<HTMLElement>();
 
 // Follow streamed text only while the reader is at the end of the transcript.
@@ -22,15 +25,15 @@ watch(() => {
     chat.value.scrollIntoView({ block: "end" });
   }
 });
-const questions = computed(() => store.questions.filter(q => q.from === current.value?.id));
+const questions = computed(() => (store.spaces[workspace]?.questions ?? []).filter(q => q.from === current.value?.id));
 const tools = computed(() => {
   const names = new Map<string, string>();
   for (const line of store.lines) if (line.type === "tool_call") names.set(line.id, line.name);
   return names;
 });
 const fields = computed(() => ({
-  Workspace: store.info?.workspace,
-  Host: store.info?.machine,
+  Workspace: workspace,
+  Host: members.value.find(m => m.name === workspace)?.machine ?? store.info?.machine,
   State: current.value && stateName(current.value.state),
   Model: modelName(current.value?.model),
   Project: current.value?.project,
@@ -41,24 +44,24 @@ const fields = computed(() => ({
 }));
 
 function submit() {
-  if (draft.value.trim() && send({ type: "input", agent: store.agentId, text: draft.value })) draft.value = "";
+  if (draft.value.trim() && send({ type: "input", agent: store.agentId, text: draft.value }, workspace)) draft.value = "";
 }
 </script>
 
 <template>
-  <div class="flex crumb"><a class="link" href="#/"><Icon name="back" />Overview</a><Icon name="right" />{{ store.agentId }}</div>
+  <div class="flex crumb"><a class="link" href="#/"><Icon name="back" />Overview</a><Icon name="right" /><template v-if="grouped">{{ workspace }} / </template>{{ store.agentId }}</div>
   <h1 v-if="!current">Agent unavailable</h1>
   <template v-else>
     <div class="between pagehead">
       <div class="flex wrap">
-        <h1>{{ current.role === "orchestrator" ? store.info?.workspace + " orchestrator" : current.task || current.id }}</h1>
+        <h1>{{ current.role === "orchestrator" ? workspace + " orchestrator" : current.task || current.id }}</h1>
         <span class="badge" :class="colors[current.state]">{{ stateName(current.state) }}</span>
       </div>
-      <button class="btn bad" :disabled="!store.live" @click="send({ type: 'interrupt', agent: current.id })">
+      <button class="btn bad" :disabled="!live" @click="send({ type: 'interrupt', agent: current.id }, workspace)">
         <Icon name="stop" />Interrupt
       </button>
     </div>
-    <Planning v-if="current.role === 'orchestrator'" />
+    <Planning v-if="current.role === 'orchestrator'" :workspace="workspace" />
     <div class="agent">
       <div ref="chat" class="panel chat">
         <template v-for="(line, index) in store.lines" :key="index">
@@ -97,7 +100,7 @@ function submit() {
             @keydown.meta.enter.prevent="submit" @keydown.ctrl.enter.prevent="submit"></textarea>
           <div class="between">
             <span class="small dim">⌘ / Ctrl + Enter to send</span>
-            <button class="btn primary" :disabled="!store.live || !draft.trim()"><Icon name="send" />Send</button>
+            <button class="btn primary" :disabled="!live || !draft.trim()"><Icon name="send" />Send</button>
           </div>
         </form>
       </div>

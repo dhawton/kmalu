@@ -5,8 +5,9 @@ import { change, sortedDemand, trend, type DemandSort } from "./demand";
 import DemandChart from "./DemandChart.vue";
 import Icon from "./Icon.vue";
 import ProjectLink from "./ProjectLink.vue";
+import type { Tagged } from "./store";
 
-const props = defineProps<{ rows: DemandRow[] }>();
+const props = defineProps<{ rows: Tagged<DemandRow>[] }>();
 const sort = ref<DemandSort>("score");
 const sorted = computed(() => sortedDemand(props.rows, sort.value));
 const labels: Record<keyof DemandParts, string> = {
@@ -32,8 +33,8 @@ const labels: Record<keyof DemandParts, string> = {
           <th>14-day trend</th><th>Change</th>
         </tr></thead>
         <tbody>
-          <tr v-for="row in sorted" :key="row.project" class="tr">
-            <td><ProjectLink :name="row.project" /></td>
+          <tr v-for="row in sorted" :key="row.workspace + '/' + row.project" class="tr">
+            <td><ProjectLink :name="row.project" :workspace="row.workspace" labeled /></td>
             <td class="score">{{ row.score }}</td>
             <td v-for="(label, key) in labels" :key="key" class="part" :class="{dim: !row.parts[key]}" :data-label="label">
               {{ row.parts[key] }}
