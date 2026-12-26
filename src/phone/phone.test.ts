@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
@@ -8,7 +8,7 @@ import { Daemon } from "../daemon/daemon";
 import { FakeAgents } from "../daemon/fake-agents";
 import { makeConfig } from "../testing/config";
 import { Devices } from "./devices";
-import { PhoneHub } from "./hub";
+import { MAX_HANDSHAKES, NO_RESTART, PhoneHub } from "./hub";
 import { CLOSE, DATA, frame, NOTIFY, OPEN, Pipe, pipeId } from "./pipe";
 import { pemChain } from "./session";
 import { connectPhone, pairTestPhone, TEST_ORIGIN, TEST_RP_ID, TestPhone } from "./testing";
@@ -117,6 +117,81 @@ describe("phone sessions in the daemon (LAN)", () => {
   });
 });
 
+describe("phone approvals in the daemon (contract section 9)", () => {
+  test("a device-key session needs the passkey for guard asks and lgtm text, and never approves a restart", async () => {
+    const { d } = await startDaemon({ guards: { outward_actions: "ask" } });
+    const { device, passkey } = pairTestPhone(d.devices!);
+    const phone = new TestPhone({ workspace: "test", device });
+    const c = await connectPhone(`wss://127.0.0.1:${d.web!.port}/phone`, phone);
+    await c.next((m) => m.type === "welcome");
+    const signer = new TestPhone({ workspace: "test", passkey });
+    signer.th3 = phone.th3;
+    const error = (re: string) => c.next((m) => m.type === "error" && m.re === re);
+
+    // An outward-action ask is an approval.
+    expect(d.guard.check("gh_pr_merge", { pr: 7 }, "w1")).toContain("waiting for the user");
+    const ask = d.questions().find((q) => q.text.includes("gh_pr_merge"))!;
+    expect(ask).toMatchObject({ kind: "approval", agent: "w1", tool: "gh_pr_merge" });
+    expect(ask.input).toContain('"pr": 7');
+    c.send({ type: "user_reply", re: ask.id, text: "yes" });
+    expect(await error(ask.id)).toEqual({ type: "error", re: ask.id, message: "approval_needs_passkey" });
+    expect(d.guard.ask(ask.id)).toBeDefined();
+    // The daemon checks it too, whatever the hub let through.
+    expect(() => d.userReply(ask.id, "yes", { phone: device.id, passkey: false })).toThrow("approval_needs_passkey");
+    c.send({ type: "user_reply", re: ask.id, text: "yes", webauthn: signer.approve(ask.id, "yes") });
+    await until(() => !d.guard.ask(ask.id), "guard approved");
+    expect(d.guard.check("gh_pr_merge", { pr: 7 }, "w1")).toBeNull();
+
+    // "lgtm 1" approves a PR: it needs the passkey over the text, with the id "input".
+    c.send({ type: "input", agent: "orchestrator", text: "lgtm 1", id: "in-1" });
+    expect(await error("in-1")).toEqual({ type: "error", re: "in-1", message: "approval_needs_passkey" });
+    expect(d.approvedPrs.has("1")).toBe(false);
+    c.send({ type: "input", agent: "orchestrator", text: "lgtm 1", id: "in-2", webauthn: signer.approve("in-2", "lgtm 1") });
+    expect(await error("in-2")).toMatchObject({ message: "approval_needs_passkey" }); // signed for the wrong id
+    c.send({ type: "input", agent: "orchestrator", text: "lgtm 1", id: "in-3", webauthn: signer.approveInput("lgtm 1") });
+    await until(() => d.approvedPrs.has("1"), "lgtm counted");
+    // The same text in a reply to a plain question needs it too.
+    c.send({ type: "user_reply", re: "q-x", text: "lgtm 2" });
+    expect(await error("q-x")).toMatchObject({ message: "approval_needs_passkey" });
+    expect(d.approvedPrs.has("2")).toBe(false);
+    // Plain text needs nothing.
+    c.send({ type: "input", agent: "orchestrator", text: "how is it going", id: "in-4" });
+    await until(() => d.runners.get(ORCH)!.store.read().some((e) => JSON.stringify(e).includes("how is it going")), "plain input");
+
+    // "restart" is refused, with or without the passkey.
+    d.userInput(ORCH, "restart");
+    expect(d.restartApproved).toBe(true);
+    c.send({ type: "input", agent: "orchestrator", text: "restart", id: "in-5" });
+    expect(await error("in-5")).toEqual({ type: "error", re: "in-5", message: NO_RESTART });
+    c.send({ type: "input", agent: "orchestrator", text: "restart", id: "in-6", webauthn: signer.approveInput("restart") });
+    expect(await error("in-6")).toEqual({ type: "error", re: "in-6", message: NO_RESTART });
+    expect(() => d.userInput(ORCH, "please restart", undefined, false, { phone: device.id, passkey: true })).toThrow(NO_RESTART);
+    // Other phone text clears a restart approval, as any user text does, and never sets one.
+    c.send({ type: "input", agent: "orchestrator", text: "ok thanks", id: "in-7" });
+    await until(() => !d.restartApproved, "restart approval cleared");
+
+    // The audit log: who did what and how it ended, never the text.
+    c.ws.close();
+    await c.closed;
+    const file = join(d.config.dir, ".kmalu", "phone-audit.jsonl");
+    await until(() => readFileSync(file, "utf8").includes('"action":"close"'), "close in the audit log");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const text = readFileSync(file, "utf8");
+    const lines = text.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    for (const l of lines) expect(Object.keys(l).sort()).toEqual(["action", "device", "outcome", "passkey", "route", "session", "time"]);
+    const by = (action: string, outcome: string) => lines.filter((l) => l.action === action && l.outcome === outcome);
+    expect(by("login", "ok")).toMatchObject([{ device: "phone1", route: "lan", passkey: false }]);
+    expect(by("user_reply", "approval_needs_passkey").length).toBe(2);
+    expect(by("user_reply", "ok")).toMatchObject([{ passkey: true }]);
+    expect(by("input", "approval_needs_passkey").length).toBe(1);
+    expect(by("input", "bad_passkey").length).toBe(1);
+    expect(by("input", "refused").length).toBe(2);
+    expect(by("input", "ok").map((l) => l.passkey)).toEqual([true, false, false]);
+    expect(new Set(lines.map((l) => l.session)).size).toBe(1);
+    for (const secret of ["lgtm", "restart", "how is it going", device.id, passkey.id]) expect(text).not.toContain(secret);
+  });
+});
+
 /** A fake relay: the daemon side of `/pipe/daemon`. */
 function fakeRelay(token = TOKEN) {
   const frames: Buffer[] = [];
@@ -176,7 +251,7 @@ function hubSetup() {
     workspace: "demo", devices, tls: () => tls,
     settings: () => ({ rp_id: TEST_RP_ID, app_origins: [TEST_ORIGIN], device_days: 30 }),
     bridge: { open: (c) => c.send({ type: "welcome", v: 1, workspace: "/w", profile: "demo", pid: 1, owner: "x" }), message: () => {}, closed: () => {} },
-    isApproval: () => false, notice: (t) => notices.push(t), log: () => {},
+    needsPasskey: () => null, notice: (t) => notices.push(t), log: () => {},
   });
   cleanups.push(() => hub.stop());
   return { hub, devices, notices };
@@ -227,6 +302,29 @@ describe("relay pipe", () => {
     relay.drop();
     await until(() => relay.connects === 2 && pipe.online, "reconnect");
     expect(logs.join("\n")).not.toContain(TOKEN);
+  });
+
+  test("a relay that opens many sessions gets busy past 4 in the handshake", async () => {
+    const relay = fakeRelay();
+    const { hub, devices } = hubSetup();
+    const { device } = pairTestPhone(devices);
+    const pipe = new Pipe({ url: relay.url, token: async () => TOKEN, hub, log: () => {} });
+    cleanups.push(() => pipe.stop());
+    pipe.start();
+    await until(() => pipe.online, "pipe up");
+    for (let i = 0; i < MAX_HANDSHAKES; i++) relay.send(frame(OPEN, Buffer.alloc(16, i + 1)));
+    const extra = Buffer.alloc(16, 99);
+    relay.send(frame(OPEN, extra));
+    const err = await relay.take(DATA);
+    expect(err.subarray(1, 17)).toEqual(extra);
+    expect(JSON.parse(err.subarray(17).toString())).toEqual({ t: "err", reason: "busy" });
+    expect((await relay.take(CLOSE)).subarray(1, 17)).toEqual(extra);
+    // The waiting ones still log in.
+    const phone = new TestPhone({ workspace: "demo", device });
+    const sid = Buffer.alloc(16, 1);
+    relay.send(frame(DATA, sid, phone.h1()));
+    relay.send(frame(DATA, sid, phone.h3((await relay.take(DATA)).subarray(17))));
+    expect(phone.open((await relay.take(DATA)).subarray(17))).toMatchObject({ type: "phone_welcome" });
   });
 
   test("a wrong token is retried with backoff and never logged", async () => {

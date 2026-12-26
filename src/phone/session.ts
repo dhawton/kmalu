@@ -15,6 +15,7 @@ import {
   type ECDH,
   type KeyObject,
 } from "node:crypto";
+import { deviceKey, NAME } from "./pair";
 
 export const L2 = "kmalu-remote/1 h2";
 export const L3 = "kmalu-remote/1 h3";
@@ -29,8 +30,8 @@ export const MAX_WIRE_FRAME = MAX_PLAINTEXT + 64;
 const MAX_HANDSHAKE = 64 * 1024;
 /** A session lives at most this long; then the daemon closes it and the app connects again. */
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-/** How long the phone may take to finish the handshake. */
-export const HANDSHAKE_TIMEOUT_MS = 2 * 60 * 1000;
+/** How long the phone may take to finish the handshake (contract section 9). */
+export const HANDSHAKE_TIMEOUT_MS = 10_000;
 
 export type ErrReason = "unknown_device" | "device_expired" | "bad_signature" | "revoked" | "busy";
 
@@ -172,9 +173,9 @@ export interface SessionHost {
   /** At H1: is this device or passkey known and usable? Null: go on; a reason: send `err` and close. */
   precheck(h1: H1): ErrReason | null;
   /** H3 with a device key: the device's public key check is done here (the session gives TH3 and the signature). */
-  deviceLogin(deviceId: string, th3: Buffer, sig: Buffer): Check;
+  deviceLogin(deviceId: string, th3: Buffer, sig: Buffer, session?: PhoneSession): Check;
   /** H3 with the passkey: checks the assertion (challenge TH3) and saves `newDevice` in place of the old devices. */
-  passkeyLogin(credId: string, th3: Buffer, webauthn: unknown, newDevice: { name: string; publicKey: string }): Promise<Check>;
+  passkeyLogin(credId: string, th3: Buffer, webauthn: unknown, newDevice: { name: string; publicKey: string }, session?: PhoneSession): Promise<Check>;
   /** The session is open: the first sealed frame (`phone_welcome`) is sent. */
   opened(session: PhoneSession): void;
   /** Any close after `opened`, once. */
@@ -200,6 +201,8 @@ let sessionSeq = 0;
  */
 export class PhoneSession {
   readonly id = ++sessionSeq;
+  /** A random reference for the audit log (the sequence number starts again with each daemon). */
+  readonly ref = randomBytes(6).toString("base64url");
   private state: State = "h1";
   private ecdh?: ECDH;
   private h1raw?: Buffer;
@@ -214,12 +217,17 @@ export class PhoneSession {
   private timer?: ReturnType<typeof setTimeout>;
   identity?: PhoneIdentity;
 
-  constructor(private host: SessionHost, private transport: Transport, readonly opts: { viaPipe: boolean; ttlMs?: number; handshakeMs?: number }) {
+  constructor(private host: SessionHost, private transport: Transport, readonly opts: { viaPipe: boolean; ttlMs?: number; handshakeMs?: number; now?: () => number }) {
     this.timer = setTimeout(() => this.close(), opts.handshakeMs ?? HANDSHAKE_TIMEOUT_MS);
   }
 
   get isOpen() {
     return this.state === "open";
+  }
+
+  /** The phone logged in with its passkey (H1 `cred`), not a device key. */
+  get byPasskey() {
+    return this.h1?.cred != null;
   }
 
   /** "LAN" or "relay", for notices. */
@@ -228,6 +236,7 @@ export class PhoneSession {
   }
 
   onBytes(bytes: Uint8Array) {
+    if (this.state === "closed") return;
     try {
       this.step(Buffer.from(bytes));
     } catch (e) {
@@ -265,6 +274,11 @@ export class PhoneSession {
       }
     }
     if (wasOpen) this.host.closed(this);
+  }
+
+  /** Sends `err` with this reason and closes (the daemon has no room for another session, for example). */
+  refuse(reason: ErrReason) {
+    this.fail(reason);
   }
 
   private fail(reason: ErrReason) {
@@ -323,18 +337,21 @@ export class PhoneSession {
       const sig = fromB64u(m.sig);
       if (!sig || m.webauthn !== undefined) throw new Error("H3 needs sig for a device key");
       const th3 = transcript3(this.th2!, this.sigD!);
-      const r = this.host.deviceLogin(h1.dev, th3, sig);
+      const r = this.host.deviceLogin(h1.dev, th3, sig, this);
       if (typeof r === "string") return this.fail(r);
       return this.open(th3, r);
     }
     const nd = m.newDevice as { name?: unknown; publicKey?: unknown } | undefined;
     const pub = fromB64u(nd?.publicKey);
-    if (!m.webauthn || typeof m.webauthn !== "object" || typeof nd?.name !== "string" || !nd.name || !ecPublicKey(pub)) {
+    const normalized = typeof nd?.publicKey === "string" && ecPublicKey(pub) ? deviceKey(nd.publicKey) : null;
+    if (!m.webauthn || typeof m.webauthn !== "object" || typeof nd?.name !== "string" || !normalized) {
       throw new Error("H3 needs webauthn and newDevice for a passkey");
     }
+    // The same names as pairing. The daemon keeps the passkey's own name for the device anyway.
+    if (!NAME.test(nd.name)) throw new Error("bad newDevice name");
     const th3 = transcript3(this.th2!, this.sigD!, pub);
     this.state = "checking";
-    void this.host.passkeyLogin(h1.cred, th3, m.webauthn, { name: nd.name, publicKey: nd.publicKey as string }).then(
+    void this.host.passkeyLogin(h1.cred, th3, m.webauthn, { name: nd.name, publicKey: normalized }, this).then(
       (r) => {
         if (this.state !== "checking") return;
         if (typeof r === "string") return this.fail(r);
@@ -357,7 +374,9 @@ export class PhoneSession {
     this.identity = identity;
     this.state = "open";
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.close(), this.opts.ttlMs ?? SESSION_TTL_MS);
+    // The session ends at the TTL, or when the device key expires if that comes first.
+    const keyLeft = Date.parse(identity.expires) - (this.opts.now ?? Date.now)();
+    this.timer = setTimeout(() => this.close(), Math.max(0, Math.min(this.opts.ttlMs ?? SESSION_TTL_MS, keyLeft)));
     this.sendMessage({ type: "phone_welcome", deviceId: identity.deviceId, expires: identity.expires, workspace: this.host.workspace });
     this.host.opened(this);
   }

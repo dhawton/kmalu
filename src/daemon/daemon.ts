@@ -14,7 +14,8 @@ import { expandPath, type Config } from "../config";
 import { resolvePromptPath } from "../config/prompt-path";
 import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SwitchRecord } from "../router";
 import { startRelay, tokenSource, type RelayHandle } from "../relay";
-import { PhoneHub } from "../phone/hub";
+import { PhoneAudit } from "../phone/audit";
+import { NO_RESTART, PhoneHub, type PasskeyNeed } from "../phone/hub";
 import { Pipe } from "../phone/pipe";
 import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
@@ -116,6 +117,15 @@ interface SavedState {
 
 export class DaemonLockedError extends Error {}
 
+/** Where user text came from: a phone (its device id, and whether a passkey assertion over the text held). */
+export interface UserSource {
+  phone: string;
+  passkey: boolean;
+}
+
+/** A phone message the daemon refuses. The message is what the phone gets (`approval_needs_passkey`, NO_RESTART). */
+export class PhoneRefusal extends Error {}
+
 /** The user asks for a restart: the message starts with "restart" (after "please", "ok" ...). "don't restart" does not count. */
 const RESTART_REQUEST = /^\s*(?:(?:please|pls|ok|okay|yes|go ahead and)[,\s]+)*restart(?:\s+(?:the\s+)?(?:kmalu\s+)?(?:daemon|kmalu|it|now|please))*\s*[.!]?\s*$/i;
 
@@ -151,6 +161,8 @@ export class Daemon {
   pairing?: Pairing;
   /** Phone sessions (LAN `/phone` and the relay pipe), when `[phone] enabled`. */
   phone?: PhoneHub;
+  /** `.kmalu/phone-audit.jsonl`: what phones did (docs/phone.md, "Audit log"). */
+  readonly phoneAudit: PhoneAudit;
   /** The relay pipe, when `[relay] pipe`. */
   pipe?: Pipe;
   /** GitHub intake ([[intake]] searches) and the project repos. */
@@ -190,6 +202,7 @@ export class Daemon {
     this.owner = opts.config.workspace.owner_name;
     this.devices = new Devices(join(this.dir, "devices.json"), { log: (line) => console.error(line) });
     this.devices.onRevoke((r) => this.notice(`Phone '${r.name}' revoked`));
+    this.phoneAudit = new PhoneAudit(join(this.dir, "phone-audit.jsonl"), { log: (line) => console.error(line) });
   }
 
   /** Resolves when the daemon has stopped (by `stop()` or a `shutdown` message). */
@@ -233,10 +246,11 @@ export class Daemon {
       tls: () => this.web?.tlsIdentity(),
       bridge: {
         open: (c) => this.onClient(c, { type: "hello", v: PROTOCOL_VERSION, client: "view" }),
-        message: (c, m) => this.onClient(c, m),
+        message: (c, m, from) => this.onClient(c, m, from),
         closed: (c) => this.onClosed(c),
       },
-      isApproval: (id) => this.questions().some((q) => q.id === id && q.kind === "approval"),
+      needsPasskey: (m) => this.phonePasskeyNeed(m),
+      audit: this.phoneAudit,
       notice: (text) => this.notice(text),
       log,
     });
@@ -276,7 +290,10 @@ export class Daemon {
     if (!plan) return;
     const phone = this.config.workspace.phone;
     if (phone.enabled) {
-      this.pairing = new Pairing({ config: phone, devices: this.devices, workspace: this.config.workspace.name, pipeId: () => this.pipe?.id ?? null, added: (name) => this.notice(`Phone '${name}' added`) });
+      this.pairing = new Pairing({ config: phone, devices: this.devices, workspace: this.config.workspace.name, pipeId: () => this.pipe?.id ?? null, added: (name) => {
+        this.phoneAudit.write({ device: name, session: null, route: "lan", action: "pair", outcome: "ok", passkey: true });
+        this.notice(`Phone '${name}' added`);
+      } });
     }
     const group = new GroupBridge({
       own: { name: this.config.workspace.name, dir: realDir(this.config.dir), machine: hostname() },
@@ -752,12 +769,18 @@ export class Daemon {
     return r.session?.target.split("@")[0];
   }
 
-  /** The user typed into an agent's pane. */
-  /** User text for an agent. With `replace`, the waiting input `id` gets the text; if it already ran, it is new input. */
-  userInput(agent: string, text: string, id?: string, replace = false) {
+  /**
+   * User text for an agent. With `replace`, the waiting input `id` gets the text; if it already ran, it is new input.
+   * Text from a phone that would approve something (`noteApprovals`) needs a passkey; one that would approve a
+   * restart is refused (PhoneRefusal).
+   */
+  userInput(agent: string, text: string, id?: string, replace = false, source?: UserSource) {
     const r = this.runners.get(agent);
     if (!r) throw new Error(`unknown agent ${agent}`);
-    if (r.role === "orchestrator") this.noteApprovals(text);
+    if (r.role === "orchestrator") {
+      if (source) this.checkPhoneText(text, false, source);
+      this.noteApprovals(text, source);
+    }
     if (replace && id && r.replace(id, text)) return;
     r.input(text, "user", id);
   }
@@ -817,8 +840,9 @@ export class Daemon {
     if (cancels.size) this.pushQuestions();
   }
 
-  /** The user answered an open question. */
-  userReply(re: string, text: string) {
+  /** The user answered an open question. From a phone, an approval or approval text needs a passkey (PhoneRefusal). */
+  userReply(re: string, text: string, source?: UserSource) {
+    if (source) this.checkPhoneText(text, this.isApproval(re), source);
     const answer = text.trim().toLowerCase();
     const perm = this.permissions.get(re);
     const asked = perm ?? this.bus.openQuestions().find((q) => q.id === re);
@@ -834,16 +858,44 @@ export class Daemon {
     } else if (this.guard.mode === "ask" && /^(2|no|n)$/.test(answer)) {
       this.guard.deny(re);
     }
-    this.noteApprovals(text);
+    this.noteApprovals(text, source);
     this.bus.post({ type: "user_reply", from: USER, to: ORCH, text, re });
     this.pushQuestions();
   }
 
-  /** "lgtm 12" or "lgtm owner/repo#12" from the user approves that PR for the `lgtm` tool. */
-  private noteApprovals(text: string) {
-    this.restartApproved = RESTART_REQUEST.test(text);
+  /**
+   * "lgtm 12" or "lgtm owner/repo#12" from the user approves that PR for the `lgtm` tool. "restart" approves a daemon
+   * restart, but never from a phone.
+   */
+  private noteApprovals(text: string, source?: UserSource) {
+    this.restartApproved = !source && RESTART_REQUEST.test(text);
     for (const pr of lgtmPrs(text)) this.approvedPrs.add(pr);
     this.save();
+  }
+
+  /** Is this open question an approval (a tool permission or an outward-action ask)? */
+  private isApproval(id: string): boolean {
+    return this.questions().some((q) => q.id === id && q.kind === "approval");
+  }
+
+  /** Phone text: restart approvals are refused; other approvals need a passkey over the text (docs/phone.md). */
+  private checkPhoneText(text: string, approval: boolean, source: UserSource) {
+    if (RESTART_REQUEST.test(text)) throw new PhoneRefusal(NO_RESTART);
+    if ((approval || lgtmPrs(text).length > 0) && !source.passkey) throw new PhoneRefusal("approval_needs_passkey");
+  }
+
+  /** For the phone hub: does this phone message need a passkey, and over what (contract section 9)? */
+  private phonePasskeyNeed(m: Record<string, unknown>): PasskeyNeed | null {
+    if (typeof m.text !== "string" || RESTART_REQUEST.test(m.text)) return null;
+    if (m.type === "user_reply" && typeof m.re === "string") {
+      return this.isApproval(m.re) || lgtmPrs(m.text).length ? { id: m.re, text: m.text, re: m.re } : null;
+    }
+    if (m.type === "input" && typeof m.agent === "string") {
+      const r = this.runners.get(this.resolveAgent(m.agent));
+      const re = typeof m.id === "string" ? m.id : "input";
+      return r?.role === "orchestrator" && lgtmPrs(m.text).length ? { id: "input", text: m.text, re } : null;
+    }
+    return null;
   }
 
   /** Failed agents whose chain has a usable model again run their held input. */
@@ -1016,7 +1068,11 @@ export class Daemon {
 
   questions(): OpenQuestion[] {
     return [
-      ...this.bus.openQuestions().map((q) => ({ id: q.id, from: q.from, at: q.at, text: q.text, options: q.options })),
+      ...this.bus.openQuestions().map((q): OpenQuestion => {
+        // An outward-action ask is an approval: a phone needs its passkey to answer it.
+        const ask = this.guard?.ask(q.id);
+        return { id: q.id, from: q.from, at: q.at, text: q.text, options: q.options, ...(ask ? { kind: "approval", agent: ask.agent, tool: ask.tool, input: ask.input } : {}) };
+      }),
       ...[...this.permissions].map(([id, p]): OpenQuestion => ({
         id, from: p.agent, at: p.at, text: p.text, options: p.options,
         ...(p.approval ? { kind: "approval", agent: p.agent, tool: p.approval.tool, input: p.approval.input } : {}),
@@ -1109,7 +1165,7 @@ export class Daemon {
     for (const id of (c.state.calls as Set<string> | undefined) ?? []) this.calls.get(id)?.abort();
   }
 
-  private onClient(c: Conn, m: ClientMessage) {
+  private onClient(c: Conn, m: ClientMessage, from?: { passkey: boolean }) {
     if (!c.state.kind) {
       if (m.type !== "hello") return this.refuse(c, "send hello first");
       if (Math.floor(m.v) !== PROTOCOL_VERSION) return this.refuse(c, `protocol version ${m.v} is not supported (daemon: ${PROTOCOL_VERSION})`);
@@ -1134,6 +1190,8 @@ export class Daemon {
     }
     if (c.state.kind === "tools") return this.onTools(c, m);
     const fail = (message: string) => c.send({ type: "error", message, re: m.type });
+    const phone = c.state.phone as { deviceId: string } | undefined;
+    const source: UserSource | undefined = phone ? { phone: phone.deviceId, passkey: !!from?.passkey } : undefined;
     // A grouped page: the serving daemon checks the types too, but this workspace does not trust it for that.
     if (c.state.group && !WEB_ALLOWED.has(m.type)) return fail("not allowed from a grouped page");
     switch (m.type) {
@@ -1161,8 +1219,9 @@ export class Daemon {
       }
       case "input":
         try {
-          this.userInput(this.resolveAgent(m.agent), m.text, m.id, m.replace);
+          this.userInput(this.resolveAgent(m.agent), m.text, m.id, m.replace, source);
         } catch (e) {
+          if (e instanceof PhoneRefusal) return c.send({ type: "error", re: m.id ?? m.type, message: e.message });
           fail((e as Error).message);
         }
         return;
@@ -1174,8 +1233,9 @@ export class Daemon {
       }
       case "user_reply":
         try {
-          this.userReply(m.re, m.text);
+          this.userReply(m.re, m.text, source);
         } catch (e) {
+          if (e instanceof PhoneRefusal) return c.send({ type: "error", re: m.re, message: e.message });
           fail((e as Error).message);
         }
         return;
@@ -1261,7 +1321,12 @@ export class Daemon {
       case "devices_revoke": {
         if (c.state.kind !== "cli") return fail("CLI required");
         if (typeof m.name !== "string") return fail("name must be a string");
-        const r = this.devices.revoke(m.name);
+        let r;
+        try {
+          r = this.devices.revoke(m.name);
+        } catch (e) {
+          return fail((e as Error).message);
+        }
         if (!r) return fail(`no passkey or device is named '${m.name}'`);
         return c.send({ type: "devices_revoked", name: m.name, passkeys: r.passkeys.length, devices: r.devices.length });
       }

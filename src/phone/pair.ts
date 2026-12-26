@@ -1,9 +1,11 @@
 // Phone pairing (docs/phone.md, contract section 3): one-time codes from `kmalu pair`, and the two HTTPS steps
 // `POST /phone/pair/start` and `POST /phone/pair/finish` on the LAN web listener.
 //
-// A code is 8 Crockford base32 characters, valid 10 minutes, for one pairing. 5 wrong codes kill it. `start` uses the
-// code up and returns WebAuthn creation options; `finish` checks the new passkey and saves it with the phone's first
-// device key. Neither step ever runs for a request that came through the relay pipe (`viaPipe`).
+// A code is 8 Crockford base32 characters, valid 10 minutes, for one pairing. 5 wrong codes kill it. One client
+// address may send only 3 wrong codes in 10 minutes, so one page on the LAN cannot kill the code; all addresses
+// together may send 12. `start` uses the code up and returns WebAuthn creation options; `finish` checks the new
+// passkey and saves it with the phone's first device key. Neither step ever runs for a request that came through the
+// relay pipe (`viaPipe`).
 import { createHash, createPublicKey, randomBytes, randomInt } from "node:crypto";
 import { verifyRegistrationResponse } from "@simplewebauthn/server";
 import { decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
@@ -12,6 +14,11 @@ import { newDeviceId, type Devices } from "./devices";
 
 export const CODE_TTL_MS = 10 * 60_000;
 export const MAX_WRONG = 5;
+/** Wrong codes one client address may send in WRONG_WINDOW_MS. Then it is refused, and its tries no longer count. */
+export const MAX_WRONG_PER_ADDRESS = 3;
+/** Wrong codes from all addresses together in WRONG_WINDOW_MS. Then every start is refused until the window ends. */
+export const MAX_WRONG_TOTAL = 12;
+export const WRONG_WINDOW_MS = CODE_TTL_MS;
 /** WebAuthn `timeout` in the creation options. */
 export const PAIR_TIMEOUT_MS = 300_000;
 /** A started pairing lives a bit longer than the WebAuthn timeout. */
@@ -40,6 +47,8 @@ export interface PairContext {
   host: string;
   /** b64u SHA-256 of the TLS leaf certificate's SPKI. */
   certPin: string;
+  /** The client address, for the limit of wrong codes per address. */
+  address?: string;
 }
 
 interface Code {
@@ -103,6 +112,8 @@ export class Pairing {
   /** Codes that were used or killed: a second try says `code_used`, not `bad_code`. */
   private spent = new Map<string, number>();
   private pending = new Map<string, Pending>();
+  /** Wrong codes per client address, and from all of them ("*"), each in its own window. */
+  private wrong = new Map<string, { count: number; until: number }>();
 
   constructor(private opts: PairingOptions) {}
 
@@ -129,10 +140,15 @@ export class Pairing {
     if (ctx.viaPipe) return err(403, "bad_origin");
     if (!isObject(body) || typeof body.code !== "string") return err(400, "bad_code");
     this.prune();
+    const address = `ip:${ctx.address ?? ""}`;
+    // A limited address (or all of them) is refused before its code is looked at, and does not count against the code.
+    if (this.limited(address, MAX_WRONG_PER_ADDRESS) || this.limited("*", MAX_WRONG_TOTAL)) return err(403, "bad_code");
     const typed = normalizeCode(body.code);
     const code = this.code;
     if (!code || typed !== code.code) {
       if (this.spent.has(typed)) return err(403, "code_used");
+      this.countWrong(address);
+      this.countWrong("*");
       if (code && ++code.wrong >= MAX_WRONG) this.kill();
       return err(403, "bad_code");
     }
@@ -218,6 +234,17 @@ export class Pairing {
     for (let i = 1; ; i++) if (!this.opts.devices.hasName(`phone${i}`)) return `phone${i}`;
   }
 
+  private limited(key: string, max: number): boolean {
+    const w = this.wrong.get(key);
+    return !!w && w.until > this.now && w.count >= max;
+  }
+
+  private countWrong(key: string) {
+    const w = this.wrong.get(key);
+    if (w && w.until > this.now) w.count++;
+    else this.wrong.set(key, { count: 1, until: this.now + WRONG_WINDOW_MS });
+  }
+
   private kill() {
     if (!this.code) return;
     this.spent.set(this.code.code, this.code.expires);
@@ -228,6 +255,7 @@ export class Pairing {
     const now = this.now;
     for (const [k, until] of this.spent) if (until + CODE_TTL_MS <= now) this.spent.delete(k);
     for (const [k, p] of this.pending) if (p.expires <= now) this.pending.delete(k);
+    for (const [k, w] of this.wrong) if (w.until <= now) this.wrong.delete(k);
   }
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Devices, isExpired, newDeviceId, type Device, type Passkey } from "./devices";
@@ -44,7 +44,7 @@ describe("devices.json", () => {
     now += 1000;
     expect(d.touch(dev.id)).toBe(true);
     expect(d.touch("nope")).toBe(false);
-    d.setSignCount("cred1", 7);
+    expect(d.usePasskey("cred1", 7)).toBe(true);
     const again = new Devices(file);
     expect(again.device(dev.id)?.lastUsed).toBe(new Date(T0 + 1000).toISOString());
     expect(again.passkey("cred1")?.signCount).toBe(7);
@@ -58,7 +58,7 @@ describe("devices.json", () => {
     d.addPasskey(passkey("cred1", "phone1"), a);
     d.addPasskey(passkey("cred2", "tablet"), b);
     const c = device("cred1", "phone1");
-    expect(d.replaceDevices("cred1", c).map((x) => x.id)).toEqual([a.id]);
+    expect(d.replaceDevices("cred1", c).removed.map((x) => x.id)).toEqual([a.id]);
     expect(d.list().devices.map((x) => x.id).sort()).toEqual([b.id, c.id].sort());
   });
 
@@ -68,8 +68,8 @@ describe("devices.json", () => {
     const b = device("cred2", "tablet");
     d.addPasskey(passkey("cred1", "phone1"), a);
     d.addPasskey(passkey("cred2", "tablet"), b);
-    // a device renamed by the app still goes with its passkey
-    d.replaceDevices("cred1", { ...device("cred1", "other"), id: "dev-x" });
+    // a new device key always takes its passkey's name
+    expect(d.replaceDevices("cred1", { ...device("cred1", "other"), id: "dev-x" }).device.name).toBe("phone1");
     const seen: string[] = [];
     const off = d.onRevoke((r) => seen.push(...r.devices.map((x) => x.id), ...r.passkeys.map((p) => p.id)));
     const r = d.revoke("phone1");
@@ -80,6 +80,68 @@ describe("devices.json", () => {
     off();
     d.revoke("tablet");
     expect(seen.length).toBe(2);
+  });
+
+  test("a revoke by a device's name takes its passkey too (older files where the names differ)", () => {
+    const a = device("cred1", "other");
+    writeFileSync(file, JSON.stringify({ v: 1, userId: "dXNlcg", passkeys: [passkey("cred1", "phone1"), passkey("cred2", "tablet")], devices: [a] }), { mode: 0o600 });
+    const d = new Devices(file);
+    const r = d.revoke("other")!;
+    expect(r.passkeys.map((p) => p.id)).toEqual(["cred1"]);
+    expect(r.devices.map((x) => x.id)).toEqual([a.id]);
+    expect(new Devices(file).list().passkeys.map((p) => p.id)).toEqual(["cred2"]);
+  });
+
+  test("names are unique when a passkey is added", () => {
+    const d = new Devices(file);
+    d.addPasskey(passkey("cred1", "phone1"), device("cred1", "phone1"));
+    expect(() => d.addPasskey(passkey("cred2", "phone1"), device("cred2", "phone1"))).toThrow("in use");
+  });
+
+  test("the signature counter must grow, checked when it is saved; all-zero passkeys work", () => {
+    const d = new Devices(file);
+    d.addPasskey(passkey("cred1", "phone1"), device("cred1", "phone1"));
+    expect(d.usePasskey("cred1", 0)).toBe(true); // a passkey that always says 0
+    expect(d.usePasskey("cred1", 0)).toBe(true);
+    // Two checks ran against counter 0 and end out of order: 6 is saved first, then 5 is too old.
+    expect(d.usePasskey("cred1", 6)).toBe(true);
+    expect(d.usePasskey("cred1", 5)).toBe(false);
+    expect(d.usePasskey("cred1", 6)).toBe(false);
+    expect(d.usePasskey("cred1", 0)).toBe(false);
+    expect(new Devices(file).passkey("cred1")!.signCount).toBe(6);
+    expect(d.usePasskey("nope", 9)).toBe(false);
+  });
+
+  test("a failed save changes nothing; a failed revoke still refuses the device until a save works", () => {
+    const logs: string[] = [];
+    const d = new Devices(file, { log: (l) => logs.push(l) });
+    const a = device("cred1", "phone1");
+    d.addPasskey(passkey("cred1", "phone1"), a);
+    const before = readFileSync(file, "utf8");
+    chmodSync(dir, 0o500); // no new files: the temp file cannot be written
+    try {
+      expect(() => d.addPasskey(passkey("cred2", "tablet"), device("cred2", "tablet"))).toThrow();
+      expect(d.passkey("cred2")).toBeUndefined();
+      expect(d.usePasskey("cred1", 3)).toBe(false);
+      expect(d.passkey("cred1")!.signCount).toBe(0);
+
+      const seen: string[] = [];
+      d.onRevoke((r) => seen.push(...r.devices.map((x) => x.id)));
+      expect(() => d.revoke("phone1")).toThrow("is refused and its sessions are closed until a save works");
+      expect(seen).toEqual([a.id]); // sessions close anyway
+      expect(d.device(a.id)).toBeUndefined();
+      expect(d.passkey("cred1")).toBeUndefined();
+      expect(d.hasName("phone1")).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe(before);
+      // A second try finds it again.
+      expect(() => d.revoke("phone1")).toThrow("until a save works");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    const r = d.revoke("phone1")!;
+    expect(r.passkeys.map((p) => p.id)).toEqual(["cred1"]);
+    expect(new Devices(file).list()).toEqual({ passkeys: [], devices: [] });
+    expect(readdirSync(dir)).toEqual(["devices.json"]);
   });
 
   test("writes atomically: no temp file stays", () => {
