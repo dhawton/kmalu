@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encode, LineDecoder, PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type OpenQuestion } from "../daemon/protocol";
+import { encode, LineDecoder, PROTOCOL_VERSION, type AgentStatus, type ClientMessage, type DaemonMessage, type OpenQuestion, type ProjectRepos } from "../daemon/protocol";
 import { parseViewArgs } from "./command";
+import type { ScreenOut } from "./screen";
 import { startView, socketPath, type RunningView, type ViewOptions } from "./view";
 
 const dirs: string[] = [];
@@ -17,7 +18,7 @@ const orch: AgentStatus = { id: "orch", role: "orchestrator", state: "idle", mod
 const worker: AgentStatus = { id: "w1", role: "worker", state: "working", model: { key: "sonnet", name: "Sonnet", effort: "high" }, pending: 0 };
 
 /** A fake daemon: records what the client sends, answers like the real one, and lets the test push messages. */
-function fakeDaemon(opts: { questions?: OpenQuestion[]; history?: DaemonMessage["type"] extends never ? never : any[] } = {}) {
+function fakeDaemon(opts: { questions?: OpenQuestion[]; projects?: ProjectRepos[]; worker?: AgentStatus; history?: DaemonMessage["type"] extends never ? never : any[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "kmalu-view-"));
   dirs.push(dir);
   mkdirSync(join(dir, ".kmalu"));
@@ -47,7 +48,7 @@ function fakeDaemon(opts: { questions?: OpenQuestion[]; history?: DaemonMessage[
   const dec = new LineDecoder<ClientMessage>((m) => {
     got.push(m);
     if (m.type === "hello") push({ type: "welcome", v: PROTOCOL_VERSION, workspace: dir, profile: "p", pid: 1, owner: "me" });
-    if (m.type === "status") push({ type: "status", agents: [orch, worker], questions: opts.questions ?? [] });
+    if (m.type === "status") push({ type: "status", agents: [orch, opts.worker ?? worker], questions: opts.questions ?? [], ...(opts.projects ? { projects: opts.projects } : {}) });
     if (m.type === "subscribe") push({ type: "history", agent: m.agent, entries: opts.history ?? [] });
   });
   up();
@@ -63,7 +64,7 @@ const until = async (f: () => boolean) => {
   for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(10);
   expect(f()).toBe(true);
 };
-async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s = screen(), more: Partial<ViewOptions> = {}) {
+async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s: { out: ScreenOut; text(): string } = screen(), more: Partial<ViewOptions> = {}) {
   const v = await startView({ dir: d.dir, agent, out: s.out, ...more });
   if ("error" in v) throw new Error(v.error);
   stops.push(() => v.close());
@@ -71,6 +72,25 @@ async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s = screen(
 }
 
 describe("kmalu view against a fake daemon", () => {
+  test("PR references are OSC 8 links; a bare #N links only to the agent's known repo", async () => {
+    const entries = [{ type: "assistant", text: "Opened #12 and owner/other#3.", ts: "2030-01-01T00:00:00.000Z" }];
+    const link = (url: string, text: string) => `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
+    const known = fakeDaemon({ history: entries, worker: { ...worker, project: "app" }, projects: [{ name: "app", repos: ["owner/app"] }] });
+    let text = "";
+    await open(known, "w1", { out: { write: s => void (text += s), columns: 80, color: false, links: true }, text: () => text });
+    await until(() => text.includes("owner/other#3"));
+    expect(text).toContain(link("https://github.com/owner/app/pull/12", "#12"));
+    expect(text).toContain(link("https://github.com/owner/other/pull/3", "owner/other#3"));
+
+    // Two repos and no task repo: kmalu does not know which one, so #12 stays text.
+    const unknown = fakeDaemon({ history: entries, worker: { ...worker, project: "app" }, projects: [{ name: "app", repos: ["owner/a", "owner/b"] }] });
+    let plain = "";
+    await open(unknown, "w1", { out: { write: s => void (plain += s), columns: 80, color: false, links: true }, text: () => plain });
+    await until(() => plain.includes("owner/other#3"));
+    expect(plain).toContain("Opened #12 and ");
+    expect(plain).not.toContain("pull/12");
+  });
+
   test("a queue push shows the Next line in the header", async () => {
     const d = fakeDaemon();
     const { s } = await open(d, "orch");

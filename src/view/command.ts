@@ -16,6 +16,11 @@ export function animateIdle(isTTY: boolean, env: Record<string, string | undefin
     !env.REDUCE_MOTION && !env.KMALU_REDUCE_MOTION;
 }
 
+/** OSC 8 hyperlinks only on a terminal that shows styled output: a TTY, no NO_COLOR, not TERM=dumb. */
+export function hyperlinks(isTTY: boolean, env: Record<string, string | undefined>): boolean {
+  return isTTY && env.TERM !== "dumb" && !env.NO_COLOR;
+}
+
 export function parseViewArgs(args: string[]): { agent: string; dir: string } | null {
   let dir = ".";
   const rest: string[] = [];
@@ -50,6 +55,7 @@ export async function viewMain(args: string[], err = console.error, o: { banner?
       get rows() { return process.stdout.rows ?? 24; },
       color: !env.noColor && env.isTTY,
       animateIdle: animateIdle(env.isTTY, process.env),
+      links: !env.noColor && hyperlinks(env.isTTY, process.env),
     },
   });
   if ("error" in v) {

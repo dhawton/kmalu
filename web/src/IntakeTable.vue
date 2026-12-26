@@ -28,11 +28,11 @@ const reviews = { approved: "Approved", changes_requested: "Changes requested", 
         <tr v-for="item in items" :key="item.workspace + '/' + item.url" class="tr">
           <td><ProjectLink :name="item.project" :workspace="item.workspace" labeled /></td>
           <td class="description">
-            <a class="link" :href="externalUrl(item.url)">
+            <a class="link" :href="externalUrl(item.url)" target="_blank" rel="noopener noreferrer">
               <Icon class="sub" :name="item.kind" :size="15" />{{ item.title }}
             </a>
             <div class="flex wrap small sub">
-              {{ item.repo }}#{{ item.number }}
+              <a class="link" :href="externalUrl(item.url)" target="_blank" rel="noopener noreferrer">{{ item.repo }}#{{ item.number }}</a>
               <span v-if="item.assignedToMe" class="badge mint">Assigned to me</span>
               <span v-if="item.draft" class="badge sub">Draft</span>
               <span v-if="item.needsMe" class="badge amber">Needs you · {{ item.needsMe === "review" ? "Review" : "LGTM" }}</span>
