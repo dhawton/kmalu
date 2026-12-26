@@ -12,7 +12,7 @@ import { Grants } from "../grants/service";
 import { Bus, BusError, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
 import { resolvePromptPath } from "../config/prompt-path";
-import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SwitchRecord } from "../router";
+import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SavedRefusals, type SwitchRecord } from "../router";
 import { startRelay, tokenSource, type RelayHandle } from "../relay";
 import { PhoneAudit } from "../phone/audit";
 import { NO_RESTART, PhoneHub, type PasskeyNeed } from "../phone/hub";
@@ -92,6 +92,8 @@ interface SavedAgent {
   task?: TaskRec;
   session?: { id: string; target: string };
   escalated?: boolean;
+  /** Models that refused the content of this agent's current task (kept across a restart). */
+  refused?: SavedRefusals;
 }
 
 /** Planning mode of the orchestrator. */
@@ -397,7 +399,7 @@ export class Daemon {
         if (a.task.id !== a.id || a.role !== "worker") throw Error(`invalid saved task association in ${this.statePath}`);
         this.tasks.set(a.id, a.task);
       }
-      this.addAgent({ id: a.id, role: a.role, cwd: a.cwd, assignment: a.assignment, session: a.session, task: a.task, escalated: a.escalated });
+      this.addAgent({ id: a.id, role: a.role, cwd: a.cwd, assignment: a.assignment, session: a.session, task: a.task, escalated: a.escalated, refused: a.refused });
     }
     const entries = log.read();
     this.bus.restore(entries);
@@ -552,10 +554,13 @@ export class Daemon {
     return fill(role === "worker" ? WORKER_PROMPT : REVIEWER_PROMPT, this.owner);
   }
 
-  addAgent(a: { id: string; role: Role; cwd: string; assignment: Assignment; session?: SavedAgent["session"]; task?: TaskRec; escalated?: boolean; systemPrompt?: string }): AgentRunner {
+  addAgent(a: { id: string; role: Role; cwd: string; assignment: Assignment; session?: SavedAgent["session"]; task?: TaskRec; escalated?: boolean; systemPrompt?: string; refused?: SavedRefusals }): AgentRunner {
     if (this.runners.has(a.id)) throw new Error(`agent ${a.id} exists already`);
     this.bus.register({ id: a.id, role: a.role, task: a.task?.brief.split("\n")[0]?.slice(0, 120), branch: a.task?.branch || undefined });
+    // A new agent is a new task: no content refusals. Only a restart brings saved ones back.
+    this.router.remove(a.id);
     this.router.assign(a.id, a.assignment);
+    if (a.refused) this.router.restoreRefusals(a.id, a.refused);
     const runner = new AgentRunner(
       {
         id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
@@ -592,6 +597,7 @@ export class Daemon {
     if (!r) return;
     this.runners.delete(id);
     await r.stop();
+    this.router.remove(id);
     for (const [t, a] of this.tokens) if (a === id) this.tokens.delete(t);
     rmSync(this.tokenFile(id), { force: true });
     this.lastActivity.delete(id);
@@ -666,9 +672,9 @@ export class Daemon {
     const key = r.model?.key ?? this.lastModel(r);
     if (!key || !ce.from.includes(key)) return false;
     const vendors = this.router.candidates(r.assignment).filter((c) => c.spec.provider === "openai" || c.spec.provider === "anthropic");
-    if (vendors.some((c) => !this.router.blocked(c))) return false;
+    if (vendors.some((c) => !this.router.blocked(c, r.id))) return false;
     const to: Assignment = { ...r.assignment, model: ce.to };
-    const pick = this.router.pick(to);
+    const pick = this.router.pick(to, r.id);
     if (!pick) return false;
     r.escalated = true;
     r.assignment = to;
@@ -903,7 +909,7 @@ export class Daemon {
     for (const r of this.runners.values()) {
       if (this.bus.state(r.id) !== "failed") continue;
       try {
-        if (this.router.pick(r.assignment)) r.retry();
+        if (this.router.pick(r.assignment, r.id)) r.retry();
       } catch {
         // unknown project after a config change: leave it failed
       }
@@ -971,6 +977,11 @@ export class Daemon {
         }
         break;
       case "report":
+        // A done report ends the agent's task for content refusals: its next prompt starts on the chain's first model.
+        if (e.message.kind === "done") {
+          this.router.taskDone(e.message.from);
+          this.save();
+        }
         this.host.onReport(e.message);
         break;
       case "ask_user":
@@ -1019,6 +1030,7 @@ export class Daemon {
         ...(this.tasks.get(r.id) ? { task: this.tasks.get(r.id) } : {}),
         ...(r.session ? { session: r.session } : {}),
         ...(r.escalated ? { escalated: true } : {}),
+        ...(this.router.refusals(r.id) ? { refused: this.router.refusals(r.id) } : {}),
       })),
       queues: this.bus.queues(),
       approvedPrs: [...this.approvedPrs],

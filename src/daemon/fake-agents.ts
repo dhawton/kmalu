@@ -27,7 +27,7 @@ export interface Turn {
 export type Brain = (t: Turn) => Promise<void>;
 
 class Failed extends Error {
-  constructor(readonly reason: FailReason) {
+  constructor(readonly reason: FailReason, readonly words?: string) {
     super(reason);
   }
 }
@@ -126,8 +126,8 @@ export class ScriptBackend implements Backend {
           push({ type: "permission", id, tool, input, toolUseId: `u${id}`, ...(reason ? { reason } : {}) });
         });
       },
-      fail: (reason) => {
-        throw new Failed(reason);
+      fail: (reason, message) => {
+        throw new Failed(reason, message);
       },
       call: async (name, args = {}) => {
         const id = `t${++this.seq}`;
@@ -149,7 +149,7 @@ export class ScriptBackend implements Backend {
         if (brain) await brain(turn);
         push({ type: "turn_end", stopReason: ac.signal.aborted ? "interrupted" : "done" });
       } catch (e) {
-        if (e instanceof Failed) push({ type: "error", reason: e.reason, message: `fake ${e.reason}` });
+        if (e instanceof Failed) push({ type: "error", reason: e.reason, message: e.words ?? `fake ${e.reason}` });
         else push({ type: "turn_end", stopReason: "interrupted" });
       } finally {
         done = true;

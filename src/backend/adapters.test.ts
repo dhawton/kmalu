@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { workerPolicy } from "../grants/policy";
 import { ClaudeBackend } from "./claude";
-import { CodexBackend } from "./codex";
+import { CodexBackend, failure as codexFailure } from "./codex";
 import { OpencodeBackend } from "./opencode";
 import { FakeBackend } from "./fake";
 import type { WorkerAccess } from "./process";
@@ -34,6 +34,7 @@ test("Codex declines edits and commands, reports each once and defers retries", 
     for (const [code, reason] of Object.entries({
       unauthorized: "auth", rateLimitExceeded: "rate_limit", usageLimitExceeded: "quota", spendLimitExceeded: "quota",
       serverOverloaded: "rate_limit", httpConnectionFailed: "crash", responseStreamDisconnected: "crash",
+      cyberPolicy: "content_refused", bioPolicy: "content_refused",
     })) {
       const turn = await collect(b, code);
       expect(turn).toHaveLength(2);
@@ -41,8 +42,25 @@ test("Codex declines edits and commands, reports each once and defers retries", 
       expect(turn[1]).toMatchObject({ type: "error", reason });
     }
     expect(await b.health()).toEqual({ ok: false, reason: "quota", resetsAt: new Date(2000000000000) });
+    expect(await collect(b, "flagged")).toMatchObject([{ type: "error", reason: "content_refused",
+      message: "This content was flagged for possible cybersecurity risk." }]);
     expect(await collect(b, "crash")).toMatchObject([{ type: "error", reason: "crash" }]);
   } finally { await b.stop(); }
+});
+
+test("Codex content refusals: the code or the words, and nothing wider", () => {
+  const reason = (error: unknown) => codexFailure(error).reason;
+  expect(reason({ codexErrorInfo: "cyberPolicy", message: "x" })).toBe("content_refused");
+  expect(reason({ data: { codexErrorInfo: "bioPolicy" } })).toBe("content_refused");
+  for (const message of [
+    "This content was flagged for possible cybersecurity risk.",
+    "Request blocked: cyber_policy",
+    "Your content has been flagged by our safety system",
+  ]) expect(reason({ codexErrorInfo: "other", message })).toBe("content_refused");
+  // Other words about risk, flags or policy stay what they were.
+  expect(reason({ codexErrorInfo: "badRequest", message: "unknown flag --risk" })).toBe("other");
+  expect(reason({ codexErrorInfo: "usageLimitExceeded", message: "usage policy: limit reached" })).toBe("quota");
+  expect(reason({ codexErrorInfo: "policyCapacityUnavailable", message: "try again later" })).toBe("other");
 });
 
 test("Claude warning, MCP, typed errors and rejected quota window", async () => {
@@ -53,6 +71,7 @@ test("Claude warning, MCP, typed errors and rejected quota window", async () => 
     for (const [input, reason] of Object.entries({
       rate_limit: "rate_limit", server_error: "rate_limit", authentication_failed: "auth", billing_error: "out_of_credits", quota: "quota",
     })) expect(await collect(b, input)).toMatchObject([{ type: "error", reason }]);
+    expect(await collect(b, "refusal")).toEqual([{ type: "error", reason: "content_refused", message: "category: cyber" }]);
     expect(await b.health()).toMatchObject({ reason: "quota", resetsAt: expect.any(Date) });
   } finally { await b.stop(); }
 });
@@ -84,6 +103,8 @@ test("OpenRouter enforces routing and maps ACP errors", async () => {
     expect(await collect(b, "503")).toMatchObject([{ reason: "rate_limit" }]);
     expect(await collect(b, "500 The usage limit has been reached")).toMatchObject([{ reason: "quota" }]);
     expect(await collect(b, "Allow models hosted in China")).toMatchObject([{ reason: "refused" }]);
+    // ACP stopReason "refusal" is about the prompt, not the region or the account.
+    expect(await collect(b, "refusal")).toEqual([{ type: "error", reason: "content_refused", message: "Prompt refused" }]);
     expect((await collect(b, "ok")).map(e => e.type)).toEqual(["tool_call", "tool_result", "turn_end"]);
   } finally { await b.stop(); }
 });

@@ -65,7 +65,41 @@ on a 429.
 | Notices | A same-model retry gives one `warning` event: `kmalu: w1 Sonnet rate-limit, retrying in 2s (1/3)`. A switch still gives its one line. |
 
 Rules that did not change: switch only between turns; 15 minute cooldown; back to the first model after it; every
-switch is logged with one line.
+switch is logged with one line. A content refusal has no cooldown (see "Content refusals").
+
+## Content refusals
+
+Sometimes a model is healthy but will not do this one piece of work. Its safety filter refused the content. An
+example: OpenAI answers a security validation task with "This content was flagged for possible cybersecurity risk".
+A cooldown would be wrong here: the model works for every other agent.
+
+**What counts.** The reason is `content_refused`. The notice says "refused the content".
+- Codex: the codexErrorInfo codes `cyberPolicy` and `bioPolicy`. Without such a code, the words "flagged for possible
+  ... risk", "cyber_policy" or "content was flagged".
+- OpenCode: ACP `stopReason: "refusal"` ("Prompt refused"). A region or account refusal stays `refused`, with a
+  normal cooldown.
+- Claude: `stop_reason: "refusal"` on the assistant message. The words name the category if the CLI sends one
+  (`stop_details.category`).
+
+**What the router does.** No global cooldown. The model is blocked for that agent only. The agent switches at its
+next turn edge, like for any failure:
+`kmalu: w1 Astra refused the content (This content was flagged for possible cybersecurity risk.), now Opus for this task`.
+Other agents keep the model. Same-model retry does not retry a content refusal.
+
+**How long.** For the agent's current task. The block clears when:
+- the agent gets a new task (a new agent; a task id used again also starts clean);
+- a worker or reviewer gets its first new prompt after it sent a `report` of kind `done` (a follow-up such as "make
+  these changes"). The daemon marks the agent at the bus `report` event; `AgentRunner.turn` clears the block when the
+  next prompt starts. The retry on the next model inside the same turn does not count as a new prompt;
+- the orchestrator (it has no task) gets a new message from the user.
+
+After a clear the agent starts again on the first model of its chain:
+`kmalu: w1 Opus task done, now Astra`. If that model refuses again, the same fallback happens again. If every model
+of the chain refused, it is the normal "no model left" path.
+
+**Restarts.** The blocks and the done mark are kept in `daemon-state.json` with the agent (field `refused`). A
+restart in the middle of a task keeps them. They are not in `router-state.json`, because they belong to one agent's
+task and go away with it.
 
 ## How the daemon uses it
 

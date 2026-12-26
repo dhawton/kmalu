@@ -47,6 +47,7 @@ export type FailReason =
   | "crash"           // process exited or protocol broke
   | "timeout"         // no output for too long
   | "refused"         // provider or account setting refused the model (e.g. region)
+  | "content_refused" // the model refused this content (a safety filter); the model itself is fine
   | "other";
 
 export type BackendEvent =

@@ -158,6 +158,13 @@ export class ClaudeBackend extends CliBackend {
       }
       case "assistant":
       case "user":
+        // stop_reason "refusal": the model would not answer this content (the CLI marks the assistant frame). The
+        // CLI may add the category (stop_details.category, e.g. "cyber").
+        if (frame.type === "assistant" && frame.message?.stop_reason === "refusal") {
+          const category = frame.message.stop_details?.category;
+          this.error ??= { type: "error", reason: "content_refused",
+            message: typeof category === "string" && category ? `category: ${category}` : "stop reason: refusal" };
+        }
         if (frame.error) {
           this.error ??= { type: "error", message: frame.error,
             reason: frame.error === "authentication_failed" ? "auth" : frame.error === "rate_limit" || frame.error === "server_error" || frame.error === "overloaded" ? "rate_limit"
