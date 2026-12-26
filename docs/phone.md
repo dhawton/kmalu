@@ -1,7 +1,7 @@
 # Phones
 
 A phone app can talk to the daemon. The phone pairs once, on the LAN, with a passkey. After that it proves itself with
-a device key. This page covers pairing, the device list and the config. The app itself is not part of kmalu.
+a device key. This page covers pairing, the device list, sessions, the relay pipe and the config. The app itself is not part of kmalu.
 
 ## Config
 
@@ -83,4 +83,112 @@ A pairing is tried once: after a failed finish, run `kmalu pair` again. Errors a
 | `bad_credential` | The passkey, the challenge or the device key did not pass the checks. |
 | `bad_origin` | The origin is not in `app_origins`, or the request came through the relay pipe. |
 
-The code is in `src/phone/` (`pair.ts` for pairing, `devices.ts` for the device list).
+## Sessions
+
+After pairing, the app opens a session. On the LAN it connects to `wss://<host>:<port>/phone` on the web listener.
+Away from the LAN it goes through the relay pipe (see "Relay pipe"). Both carry the same frames.
+
+- `/phone` takes binary WebSocket frames. It needs no cookie and has no `Origin` check. The `allow` list and the
+  host check apply. A loopback (HTTP) page has no `/phone`.
+- The daemon signs the handshake with the web listener's TLS key: the ACME, own or self-signed key, the one in use
+  now. Phone sessions need a LAN page, also for the relay pipe. The key must be EC P-256 or P-384.
+- After the handshake the phone is a view client. It may send what the web page may send, plus `history_before`.
+  Never `shutdown`, `restart`, `web_login` or tool messages.
+- The phone talks to its own workspace only, not to the grouped workspaces of the web page.
+- Views show "Phone '<name>' connected (LAN)" or "(relay)" when a session opens, and "disconnected" when it ends.
+- A session lives at most 24 hours. Then the daemon closes it and the app connects again.
+- At most 16 sessions are open at once. One more gets `busy`.
+
+### Approvals need the passkey
+
+To answer an approval (an open question with `kind: "approval"`) the phone adds `"webauthn"`: a passkey assertion.
+`grant_confirm` needs one too. The challenge is `SHA-384( lp(LA) || lp(TH3) || lp(id) || lp(text) )`, with the
+question id and the reply text (`""` and the grant id for `grant_confirm`). Without a valid assertion the daemon
+answers `{ "type": "error", "re": "<id>", "message": "approval_needs_passkey" }` and does nothing. Plain questions
+need no passkey.
+
+### Older history
+
+`{ "type": "history_before", "agent", "before": "<ts>", "limit": 200 }` asks for the entries of an agent's transcript
+that are older than `before` (the `ts` of the oldest entry the client has). The daemon answers `history` with those
+entries, oldest first, at most `limit` (default 200, at most 500), and the same `before`. The web page and
+`kmalu view` may send it too.
+
+### The handshake
+
+All hashes are SHA-384. `lp(x)` is a 4-byte big-endian length and then `x`. Handshake frames are UTF-8 JSON.
+
+1. **H1**, phone to daemon: `{ "t": "h1", "v": 1, "e", "n", "dev", "cred" }`. `e` is a fresh P-384 key
+   (uncompressed point, base64url), `n` 32 random bytes. `dev` is the device id, or `cred` the passkey id when the
+   device key is missing or expired. The daemon keeps the raw frame as `h1raw`.
+2. **H2**, daemon to phone: `{ "t": "h2", "e", "n", "ws", "chain", "sig" }`. `chain` is the TLS chain (DER, leaf
+   first). `sig` is ECDSA with the TLS key over `TH2 = SHA-384( lp(L2) || lp(h1raw) || lp(eD) || lp(nD) || lp(ws) ||
+   lp(leaf) )`: SHA-256 for a P-256 key, SHA-384 for P-384. The app checks the chain, the pin, the signature and
+   the workspace name.
+3. **H3**, phone to daemon. `TH3 = SHA-384( lp(L3) || lp(TH2) || lp(sig) || lp(new device key or empty) )`.
+   - With the device key: `{ "t": "h3", "sig" }`, ECDSA over TH3 with the device key.
+   - With the passkey: `{ "t": "h3", "webauthn", "newDevice": { "name", "publicKey" } }`. The WebAuthn challenge is
+     TH3. The daemon checks it as at pairing (type `webauthn.get`, origin, relying party, user verification,
+     signature, a sign counter that grows), then saves `newDevice` in place of that passkey's device keys. Their
+     open sessions end.
+
+Labels: `L2 = "kmalu-remote/1 h2"`, `L3 = "kmalu-remote/1 h3"`, `LK = "kmalu-remote/1 keys"`,
+`LA = "kmalu-remote/1 approve"`.
+
+On a problem the daemon sends `{ "t": "err", "reason" }` and closes:
+
+| Reason | What |
+|---|---|
+| `unknown_device` | No device has this id. The app tries the passkey. |
+| `device_expired` | The device key is past `device_days`. The app tries the passkey. |
+| `bad_signature` | The device signature or the passkey assertion did not pass. |
+| `revoked` | The passkey is gone (revoked). Pair again. |
+| `busy` | Too many sessions. |
+
+Any other wrong frame (bad JSON, a frame out of order, a bad key) closes the session without a reason.
+
+### Sealed frames
+
+The keys come from `Z = ECDH(eP, eD)` and `HKDF-SHA-384(Z, salt = TH3, info = LK, 64 bytes)`: the first 32 bytes
+for phone to daemon, the last 32 for daemon to phone. Each frame after H3 is AES-256-GCM with the nonce
+`4 zero bytes || u64be(counter)` and no extra data. Each direction counts from 0, one per frame. The counter is
+never sent, so a replayed, lost, reordered or changed frame does not open, and the session closes. A frame holds one
+view message (JSON, at most 1 MiB). The first daemon frame is `{ "type": "phone_welcome", "deviceId", "expires",
+"workspace" }`, then the usual `welcome`.
+
+## Relay pipe
+
+The relay pipe lets the phone reach the daemon when it is away from the LAN. The daemon keeps one WebSocket open to
+the relay. The relay passes the session frames through unchanged: it never sees the keys or the messages.
+
+```toml
+[relay]
+url            = "https://relay.example.com"
+pipe           = true
+pipe_token_env = "KMALU_PIPE_TOKEN"   # or: pipe_token_command = ["security", "find-generic-password", "-s", "kmalu-pipe", "-w"]
+```
+
+- `pipe` needs `url`, a pipe token and `[phone] enabled`. It does not need `[relay] enabled` (the older inbox path):
+  the two are independent.
+- Add the token on the relay first. The pipe id is the first 22 characters of base64url(SHA-384(token)). Pairing
+  gives the app this id.
+- The token stays in memory. It goes only in the `Authorization` header and never into a log or an error.
+- The daemon connects to `wss://<relay>/pipe/daemon`. When the socket drops, it tries again after 1 s, 2 s, 4 s and
+  so on, up to 60 s. It sends a ping every 25 s and drops a socket that has been quiet for 2 minutes.
+- Pairing never goes through the pipe.
+
+Frames on the pipe are `type (1 byte) || session (16 bytes) || payload`:
+
+| Type | Way | What |
+|---|---|---|
+| `0x01` open | relay to daemon | A phone session started. No payload. |
+| `0x02` data | both | One session frame (handshake JSON or sealed frame). |
+| `0x03` close | both | The session ended. No payload. |
+| `0x10` notify | daemon to relay | `{ "ref", "count" }`, session all zero. |
+
+When the number of open questions and approvals goes up, the daemon sends `notify` with that number and a random
+`ref`, at most one every 30 seconds. The relay then sends a push message to the phone. `notify` holds no text.
+
+The code is in `src/phone/`: `pair.ts` for pairing, `devices.ts` for the device list, `session.ts` for the handshake
+and the sealed frames, `hub.ts` for sessions in the daemon, `pipe.ts` for the relay pipe and `testing.ts` for a test
+phone.

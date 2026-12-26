@@ -291,6 +291,11 @@ export type ClientMessage =
   | { type: "subscribe"; agent: string; tail?: number }
   | { type: "unsubscribe"; agent: string }
   /**
+   * Older transcript entries of one agent: those before `before` (the `ts` of the oldest entry the client has),
+   * oldest first, at most `limit` (default 200, max 500). Answered with `history` that carries the same `before`.
+   */
+  | { type: "history_before"; agent: string; before: string; limit?: number }
+  /**
    * The user typed into an agent's pane. Starts a turn now if the agent is idle, else waits for the turn edge.
    * `id` names the input. With `replace`, the waiting input `id` gets the new text; if it already ran, the text is
    * a new input.
@@ -382,7 +387,10 @@ export type DaemonMessage =
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
   | { type: "questions"; questions: OpenQuestion[] }
-  | { type: "history"; agent: string; entries: TranscriptEntry[] }
+  /** `before`: set when it answers `history_before`. */
+  | { type: "history"; agent: string; entries: TranscriptEntry[]; before?: string }
+  /** Phone sessions only: the first sealed message (docs/phone.md). */
+  | { type: "phone_welcome"; deviceId: string; expires: string; workspace: string }
   | { type: "event"; agent: string; event: AgentEvent }
   /** Pushed to every view when the work queue changes. All items, sorted by state, then order. */
   | { type: "queue"; items: QueueItem[] }
