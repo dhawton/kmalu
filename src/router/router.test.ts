@@ -7,6 +7,7 @@ import { CHAIN_NAMES, type ChainName, type Config } from "../config";
 import { FakeBackend } from "../backend/fake";
 import { openProfile, workOnly } from "../testing/config";
 import { FileState, MemoryState, Router, type SwitchRecord } from ".";
+import { brief } from "./router";
 
 const MIN = 60_000;
 
@@ -106,6 +107,24 @@ describe("router: filters", () => {
 });
 
 describe("router: fallback", () => {
+  test("a switch notice says in a few words how the model failed", async () => {
+    const c = clock();
+    const router = new Router(workOnly(), { now: c.now });
+    router.assign("app-feature-x", { chain: "build" });
+    await turn(router, "app-feature-x", () => [err("other", { message: "stream disconnected\n before completion: \u001b[31mresponse.failed\u001b[0m" })]);
+    const t2 = await turn(router, "app-feature-x");
+    expect(t2.notices.map((n) => n.text)).toEqual(["kmalu: app-feature-x Sonnet failed (stream disconnected before completion: response.failed), now Sol"]);
+  });
+
+  test("brief keeps one short line and drops words that only repeat the reason", () => {
+    expect(brief("rate_limit", "rate_limit")).toBeUndefined();
+    expect(brief("  Crashed ", "crash")).toBeUndefined();
+    expect(brief(undefined, "other")).toBeUndefined();
+    const long = brief("x".repeat(300), "other")!;
+    expect(long.length).toBe(120);
+    expect(long.endsWith("…")).toBe(true);
+  });
+
   test("a failure switches at the next turn edge with a one-line notice, then cooldown brings back the first model", async () => {
     const c = clock();
     const log: SwitchRecord[] = [];
