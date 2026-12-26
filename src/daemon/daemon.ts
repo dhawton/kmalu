@@ -13,7 +13,9 @@ import { Bus, BusError, HashLog, holdLock, ORCH, USER, type BusEvent, type Messa
 import { expandPath, type Config } from "../config";
 import { resolvePromptPath } from "../config/prompt-path";
 import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SwitchRecord } from "../router";
-import { startRelay, type RelayHandle } from "../relay";
+import { startRelay, tokenSource, type RelayHandle } from "../relay";
+import { PhoneHub } from "../phone/hub";
+import { Pipe } from "../phone/pipe";
 import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
@@ -147,6 +149,10 @@ export class Daemon {
   readonly devices: Devices;
   /** Phone pairing codes and steps, when `[phone] enabled`. */
   pairing?: Pairing;
+  /** Phone sessions (LAN `/phone` and the relay pipe), when `[phone] enabled`. */
+  phone?: PhoneHub;
+  /** The relay pipe, when `[relay] pipe`. */
+  pipe?: Pipe;
   /** GitHub intake ([[intake]] searches) and the project repos. */
   intake!: Intake;
   private lock?: { release(): void };
@@ -210,7 +216,51 @@ export class Daemon {
       }
       throw e;
     }
+    this.startPhone();
     this.startWeb();
+    this.startPipe();
+  }
+
+  /** Phone sessions. They sign the handshake with the web listener's TLS key, so they need a LAN (HTTPS) page. */
+  private startPhone() {
+    const phone = this.config.workspace.phone;
+    if (!phone.enabled) return;
+    const log = this.opts.webLog ?? ((line: string) => console.error(line));
+    this.phone = new PhoneHub({
+      workspace: this.config.workspace.name,
+      devices: this.devices,
+      settings: () => ({ rp_id: phone.rp_id!, app_origins: phone.app_origins, device_days: phone.device_days }),
+      tls: () => this.web?.tlsIdentity(),
+      bridge: {
+        open: (c) => this.onClient(c, { type: "hello", v: PROTOCOL_VERSION, client: "view" }),
+        message: (c, m) => this.onClient(c, m),
+        closed: (c) => this.onClosed(c),
+      },
+      isApproval: (id) => this.questions().some((q) => q.id === id && q.kind === "approval"),
+      notice: (text) => this.notice(text),
+      log,
+    });
+  }
+
+  /** The relay pipe: phone sessions from away. */
+  private startPipe() {
+    const relay = this.config.workspace.relay;
+    if (!relay?.pipe) return;
+    const log = this.opts.webLog ?? ((line: string) => console.error(line));
+    if (!this.phone) return log("kmalu pipe: [relay] pipe needs [phone] enabled. Running without the pipe.");
+    if (!this.web?.tlsIdentity()) log("kmalu pipe: phone sessions need a LAN web page (HTTPS) to sign with. Set [web] listen to a LAN address.");
+    try {
+      this.pipe = new Pipe({
+        url: relay.url!,
+        token: tokenSource({ token_env: relay.pipe_token_env, token_command: relay.pipe_token_command }, this.opts.env),
+        hub: this.phone,
+        log,
+      });
+    } catch (e) {
+      return log(`kmalu pipe: ${(e as Error).message}. Running without the pipe.`);
+    }
+    this.pipe.openItems(this.questions().length, true);
+    this.pipe.start();
   }
 
   /** The web page. It never stops the daemon: a port it cannot open is logged and the daemon runs without it. */
@@ -226,7 +276,7 @@ export class Daemon {
     if (!plan) return;
     const phone = this.config.workspace.phone;
     if (phone.enabled) {
-      this.pairing = new Pairing({ config: phone, devices: this.devices, workspace: this.config.workspace.name, added: (name) => this.notice(`Phone '${name}' added`) });
+      this.pairing = new Pairing({ config: phone, devices: this.devices, workspace: this.config.workspace.name, pipeId: () => this.pipe?.id ?? null, added: (name) => this.notice(`Phone '${name}' added`) });
     }
     const group = new GroupBridge({
       own: { name: this.config.workspace.name, dir: realDir(this.config.dir), machine: hostname() },
@@ -245,6 +295,7 @@ export class Daemon {
       log,
       bridge: group,
       phone: this.pairing,
+      phoneSessions: () => this.phone,
       info: () => ({
         workspace: this.config.workspace.name,
         profile: this.config.workspace.name,
@@ -436,6 +487,8 @@ export class Daemon {
       this.save();
     } finally {
       // Release the socket and the lock even when a step failed, so a replacement is not left waiting.
+      this.pipe?.stop();
+      this.phone?.stop();
       await this.web?.stop();
       this.web = undefined;
       this.server?.stop();
@@ -1021,6 +1074,7 @@ export class Daemon {
     if (ids === this.questionIds) return;
     this.questionIds = ids;
     for (const c of this.views()) c.send({ type: "questions", questions });
+    this.pipe?.openItems(questions.length);
     for (const q of questions) {
       if (this.seenQuestions.has(q.id)) continue;
       this.seenQuestions.add(q.id);
@@ -1096,6 +1150,15 @@ export class Daemon {
       case "unsubscribe":
         (c.state.subs as Set<string>).delete(this.resolveAgent(m.agent));
         return;
+      case "history_before": {
+        const agent = this.resolveAgent(m.agent);
+        const r = this.runners.get(agent);
+        if (!r) return fail(`unknown agent ${m.agent}`);
+        const limit = Math.min(Math.max(Math.floor(m.limit ?? 200), 1), 500);
+        const older = r.store.read().filter((e) => e.ts < m.before);
+        c.send({ type: "history", agent, entries: older.slice(-limit), before: m.before });
+        return;
+      }
       case "input":
         try {
           this.userInput(this.resolveAgent(m.agent), m.text, m.id, m.replace);

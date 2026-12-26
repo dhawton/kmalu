@@ -80,3 +80,6 @@ url            = "https://relay.example.com"
 token_env      = "KMALU_RELAY_TOKEN"                  # or: token_command = ["security", "find-generic-password", "-s", "kmalu-relay", "-w"]
 remote         = "full"                               # "names-only": kinds and task ids only. "off": nothing leaves
 # notify_model_switch = true
+# The relay pipe carries phone sessions when the phone is away from the LAN (docs/phone.md). Needs [phone] enabled.
+# pipe           = true
+# pipe_token_env = "KMALU_PIPE_TOKEN"                 # or: pipe_token_command = ["..."]

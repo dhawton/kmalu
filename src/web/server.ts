@@ -1,5 +1,6 @@
 // The web page server, run inside the daemon. HTTP for the page and /api, one WebSocket (/ws) that speaks the
 // daemon protocol as a `view` client. See docs/web.md.
+import { createPrivateKey } from "node:crypto";
 import { join } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import type { WebListenerConfig } from "../config/schema";
@@ -13,6 +14,8 @@ import { acceptsHost, bracket, linuxPortFix, MACOS_LOW_PORT, webNames, type List
 import { Renewal } from "./renew";
 import { certificateInfo, webTLS, type TlsPair } from "./tls";
 import { spkiPin, type PairContext, type PairReply } from "../phone/pair";
+import type { PhoneSession, TlsIdentity, Transport } from "../phone/session";
+import { MAX_WIRE_FRAME, pemChain } from "../phone/session";
 
 /** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
 export interface WebBridge {
@@ -49,6 +52,14 @@ export interface WebOptions {
   now?: () => number;
   /** Phone pairing (`[phone] enabled`). Its routes exist only on a LAN (HTTPS) listener. */
   phone?: PhoneRoutes;
+  /** Phone sessions on `/phone` (docs/phone.md). Absent or undefined: `/phone` is off. */
+  phoneSessions?: () => PhoneEndpoint | undefined;
+}
+
+/** Where `/phone` WebSockets go: the phone hub. */
+export interface PhoneEndpoint {
+  accept(transport: Transport, viaPipe: boolean): PhoneSession;
+  ended(session: PhoneSession): void;
 }
 
 /** `POST /phone/pair/start` and `/phone/pair/finish` (docs/phone.md). */
@@ -61,7 +72,7 @@ export interface PhoneRoutes {
 const MAX_PAIR_BODY = 64 * 1024;
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;
@@ -82,6 +93,9 @@ const USED_LINK_PAGE = `<!doctype html>
 
 interface WsData {
   conn?: Conn;
+  /** A `/phone` socket: binary frames go to this session. */
+  phone?: PhoneSession;
+  wantsPhone?: boolean;
 }
 
 let connSeq = 1_000_000;
@@ -215,6 +229,13 @@ export class WebServer {
     return this.renewal?.stop();
   }
 
+  /** The TLS chain (leaf first) and key now, for the phone handshake. Undefined on a loopback (HTTP) listener. */
+  tlsIdentity(): TlsIdentity | undefined {
+    const a = this.active;
+    if (!a) return undefined;
+    return { chain: pemChain(a.tls.cert), key: createPrivateKey(a.tls.key) };
+  }
+
   /** A one-time login link. */
   loginUrl(): string {
     if (!this.url) throw new Error("the web page is off");
@@ -228,11 +249,13 @@ export class WebServer {
       port,
       fetch: (req, server) => this.fetch(req, server),
       websocket: {
-        maxPayloadLength: MAX_FRAME,
+        // A sealed phone frame may be a little over 1 MiB. Browser frames are checked against MAX_FRAME below.
+        maxPayloadLength: MAX_WIRE_FRAME,
         open: (ws) => this.wsOpen(ws),
         message: (ws, raw) => this.wsMessage(ws, raw),
         close: (ws) => {
           if (ws.data.conn) this.opts.bridge.closed(ws.data.conn);
+          if (ws.data.phone) this.opts.phoneSessions?.()?.ended(ws.data.phone);
         },
       },
     });
@@ -269,6 +292,12 @@ export class WebServer {
     }
     const isRead = req.method === "GET" || req.method === "HEAD";
     const origin = req.headers.get("origin");
+    if (path === "/phone") {
+      // The phone app: binary frames, no cookie and no Origin check. The handshake signs with the TLS key.
+      if (!tls || !this.opts.phoneSessions?.()) return respond(text(404, "Not found.\n"));
+      if (server.upgrade(req, { data: { wantsPhone: true } })) return undefined;
+      return respond(text(400, "Expected a WebSocket upgrade.\n"));
+    }
     const expected = new URL(`${tls ? "https" : "http"}://${host}`).origin;
     if ((!isRead || path === "/ws" || (tls && origin !== null)) && origin !== expected) {
       return respond(text(403, "Forbidden: bad origin.\n"));
@@ -344,6 +373,12 @@ export class WebServer {
   }
 
   private wsOpen(ws: ServerWebSocket<WsData>) {
+    if (ws.data.wantsPhone) {
+      const hub = this.opts.phoneSessions?.();
+      if (!hub) return ws.close();
+      ws.data.phone = hub.accept({ send: (b) => void ws.sendBinary(b), close: () => ws.close() }, false);
+      return;
+    }
     const conn: Conn = {
       id: ++connSeq,
       state: {},
@@ -357,8 +392,13 @@ export class WebServer {
   }
 
   private wsMessage(ws: ServerWebSocket<WsData>, raw: string | Buffer) {
+    if (ws.data.phone) {
+      if (typeof raw === "string") return ws.close();
+      return ws.data.phone.onBytes(raw);
+    }
     const conn = ws.data.conn;
     if (!conn) return;
+    if (raw.length > MAX_FRAME) return ws.close(1009);
     let msg: unknown;
     try {
       msg = JSON.parse(typeof raw === "string" ? raw : raw.toString("utf8"));
@@ -379,7 +419,7 @@ export class WebServer {
 }
 
 /** The fields each allowed message needs, with their types. A text for the first wrong one, else null. */
-function badFields(m: Record<string, unknown>): string | null {
+export function badFields(m: Record<string, unknown>): string | null {
   const need: Record<string, string[]> = {
     subscribe: ["agent"],
     unsubscribe: ["agent"],
@@ -389,6 +429,7 @@ function badFields(m: Record<string, unknown>): string | null {
     queue_add: ["project", "title"],
     queue_move: ["id"],
     plan_start: ["topic"],
+    history_before: ["agent", "before"],
   };
   for (const f of need[m.type as string] ?? []) if (typeof m[f] !== "string") return `${f} must be a string`;
   if (m.workspace !== undefined && typeof m.workspace !== "string") return "workspace must be a string";
@@ -403,6 +444,7 @@ function badFields(m: Record<string, unknown>): string | null {
     if (m.before !== undefined && typeof m.before !== "string") return "before must be a string";
   }
   if (m.type === "plan_start" && m.file !== undefined && typeof m.file !== "string") return "file must be a string";
+  if (m.type === "history_before" && m.limit !== undefined && (typeof m.limit !== "number" || !Number.isInteger(m.limit) || m.limit < 1)) return "limit must be a whole number above 0";
   if (m.type === "plan_done" && m.force !== undefined && typeof m.force !== "boolean") return "force must be true or false";
   return null;
 }

@@ -125,7 +125,7 @@ Other programs and web pages on the same machine can reach loopback too.
   a Content-Security-Policy that allows only the page's own scripts and connections.
 - A WebSocket frame may be at most 1 MiB.
 - The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply`,
-  `intake_refresh`, `queue_add`, `queue_move`, `plan_start` and `plan_done`. Anything else (for example `shutdown` or grants) gets an error and
+  `intake_refresh`, `queue_add`, `queue_move`, `plan_start`, `plan_done` and `history_before`. Anything else (for example `shutdown` or grants) gets an error and
   is not passed on. The server checks the field types first; the daemon checks the rest.
 
 Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file

@@ -1,5 +1,5 @@
 // A software WebAuthn authenticator for tests: a P-256 passkey, clientDataJSON and authData built by hand.
-import { createHash, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
 
 // ---- a small CBOR encoder (only what WebAuthn needs) --------------------------------------------------------------
 
@@ -97,6 +97,40 @@ export class FakeAuthenticator {
       clientExtensionResults: {},
     };
   }
+
+  /** An AuthenticationResponseJSON for `navigator.credentials.get`: an assertion over `challenge` (b64u). */
+  get(o: GetOptions): FakeAssertion {
+    const clientDataJSON = Buffer.from(JSON.stringify({ type: o.type ?? "webauthn.get", challenge: o.challenge, origin: o.origin }));
+    const count = Buffer.alloc(4);
+    count.writeUInt32BE(o.signCount ?? 0);
+    const authData = Buffer.concat([createHash("sha256").update(o.rpId).digest(), Buffer.from([o.flags ?? FLAG_UP | FLAG_UV]), count]);
+    const signature = sign("sha256", Buffer.concat([authData, createHash("sha256").update(clientDataJSON).digest()]), { key: this.signer, dsaEncoding: "der" });
+    return {
+      id: this.id,
+      rawId: this.id,
+      type: "public-key",
+      response: { clientDataJSON: clientDataJSON.toString("base64url"), authenticatorData: authData.toString("base64url"), signature: signature.toString("base64url") },
+      clientExtensionResults: {},
+    };
+  }
+}
+
+export interface GetOptions {
+  /** b64u. */
+  challenge: string;
+  rpId: string;
+  origin: string;
+  type?: string;
+  flags?: number;
+  signCount?: number;
+}
+
+export interface FakeAssertion {
+  id: string;
+  rawId: string;
+  type: "public-key";
+  response: { clientDataJSON: string; authenticatorData: string; signature: string };
+  clientExtensionResults: Record<string, never>;
 }
 
 /** A device key as the phone app makes it: EC P-256 (or P-384), SPKI DER b64u. */

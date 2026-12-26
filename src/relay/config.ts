@@ -22,8 +22,19 @@ export const RelayConfigSchema = z
     status_interval_seconds: z.number().positive().default(30),
     /** Long-poll wait for replies, in seconds. */
     reply_wait_seconds: z.number().int().min(1).max(60).default(25),
+    /** The relay pipe for phone sessions away from the LAN (docs/phone.md). Needs `[phone] enabled` and `url`. */
+    pipe: z.boolean().default(false),
+    /** Name of the env var that holds the pipe token. */
+    pipe_token_env: z.string().regex(/^[A-Z_][A-Z0-9_]*$/).optional(),
+    /** A command (no shell) that prints the pipe token on stdout. */
+    pipe_token_command: z.array(z.string().min(1)).min(1).optional(),
   })
   .superRefine((c, ctx) => {
+    if (c.pipe) {
+      if (!c.url) ctx.addIssue({ code: "custom", path: ["url"], message: "pipe needs url" });
+      if (!c.pipe_token_env && !c.pipe_token_command)
+        ctx.addIssue({ code: "custom", path: ["pipe_token_env"], message: "pipe needs pipe_token_env or pipe_token_command" });
+    }
     if (!c.enabled) return;
     if (!c.url) ctx.addIssue({ code: "custom", path: ["url"], message: "enabled needs url" });
     else {
