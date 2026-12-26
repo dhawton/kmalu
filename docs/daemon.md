@@ -95,6 +95,27 @@ Paths are relative to the daemon workspace. Listing, reading, and attaching excl
 and protected key and login paths. Follow the workspace's `AGENTS.md` restrictions when selecting files.
 Attached files must be regular UTF-8 text up to 64 KiB each. Attachments are limited to 128 KiB combined.
 
+### herdr panes
+
+When `kmalu start` runs in a herdr pane (`HERDR_ENV=1`), the daemon opens agent panes in that herdr workspace. At
+start it saves the workspace id (`HERDR_WORKSPACE_ID`) and the workspace's label. herdr workspace ids are not stable:
+when the workspace closes or the herdr server restarts, the id is gone, and later it can name another workspace. So
+the label counts, not the id. Before each new pane the daemon runs `herdr workspace get <id>`:
+
+- The id exists and has the saved label: the pane goes there.
+- The id is gone, or it has another label now: the daemon uses the one workspace with the saved label. If there is
+  none, or more than one, it makes a new one: `herdr workspace create --label <label> --cwd <workspace dir> --no-focus`.
+  When the first workspace had no label, the new one is `kmalu <workspace name>`.
+- A herdr call that still says `workspace_not_found` resolves again once and retries once. A second failure is a
+  "no pane" notice. It does not loop.
+
+A new id gives one notice: `kmalu: herdr workspace w1 is gone, now w4 (<label>)`. With no saved label, a reused id
+cannot be seen until it is gone; after the first new workspace there is always a label.
+
+Panes of the old workspace are gone with it. The daemon never closes them, because the old id can name another
+workspace now. A task keeps its old pane id; `kmalu view <id>` in any terminal still shows the agent. New tasks and
+new reviewers get panes in the new workspace.
+
 ## Worker sandboxes
 
 `[workers] sandbox` in kmalu.toml: `"fenced"` (default) or `"off"`. Reviewers are always read-only. Every reviewer

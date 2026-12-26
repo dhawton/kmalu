@@ -6,6 +6,8 @@ export interface Herd {
   openPane(tab: string, cwd: string, command: string[]): Promise<string>;
   /** Close a pane. No error if it is already gone. */
   closePane(paneId: string): Promise<void>;
+  /** Where the herd sends its one-line notices (the daemon sets this). */
+  setNotice?(notice: (text: string) => void): void;
 }
 
 export class HerdrError extends Error {
@@ -15,6 +17,9 @@ export class HerdrError extends Error {
 }
 
 const CALL_TIMEOUT = 20_000;
+
+/** Runs one herdr command and returns its `result`. Tests give a fake. */
+export type HerdrRun = (args: string[]) => Promise<any>;
 
 async function herdr(args: string[]): Promise<any> {
   const proc = Bun.spawn(["herdr", ...args], { stdout: "pipe", stderr: "pipe", timeout: CALL_TIMEOUT });
@@ -38,31 +43,139 @@ export function shellQuote(word: string): string {
   return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
-/** The real herdr, in one herdr workspace (the one `kmalu start` ran in). */
-export class RealHerd implements Herd {
-  constructor(readonly workspace: string) {}
+/** Where the daemon runs, for a workspace kmalu must make itself. */
+export interface HerdHome {
+  /** The daemon's directory: the cwd of a new workspace. */
+  dir: string;
+  /** The kmalu workspace name: a new herdr workspace gets the label "kmalu <name>" when the first one had none. */
+  name: string;
+}
 
-  /** The herdr workspace of this process, or null when it does not run inside a herdr pane. */
-  static fromEnv(env = process.env): RealHerd | null {
-    return env.HERDR_ENV === "1" && env.HERDR_WORKSPACE_ID ? new RealHerd(env.HERDR_WORKSPACE_ID) : null;
+/**
+ * The real herdr, in one herdr workspace (the one `kmalu start` ran in).
+ *
+ * herdr workspace ids are not stable: when a workspace closes or the herdr server restarts, its id is gone, and later
+ * herdr can give the same id to another workspace. So kmalu remembers the label of its workspace too, and the label is
+ * what counts. The rule, before each new pane:
+ *   - `workspace get <id>`: if the id still exists and has our label, use it;
+ *   - else (id gone, or the id now has another label) resolve again: the one workspace with our label, else a new one;
+ *   - a herdr call that still says `workspace_not_found` resolves once more and retries once. No more: one retry.
+ * A new id sends one notice. Pane ids of the old workspace are dead with it: the herd never closes them, because the
+ * old id can name another workspace now.
+ */
+export class RealHerd implements Herd {
+  private label: string | undefined;
+  private resolving: Promise<void> | null = null;
+  /** Workspace ids we left. Their panes are not ours any more. */
+  private readonly left = new Set<string>();
+  private notice: (text: string) => void = (text) => console.error(text);
+  private readonly run: HerdrRun;
+
+  constructor(
+    public workspace: string,
+    private readonly home: HerdHome,
+    o: { label?: string; run?: HerdrRun } = {},
+  ) {
+    this.label = o.label || undefined;
+    this.run = o.run ?? herdr;
+  }
+
+  /**
+   * The herdr workspace of this process, or null when it does not run inside a herdr pane. Reads the workspace's label
+   * now, while the id is surely good.
+   */
+  static async fromEnv(home: HerdHome, env = process.env, run: HerdrRun = herdr): Promise<RealHerd | null> {
+    if (env.HERDR_ENV !== "1" || !env.HERDR_WORKSPACE_ID) return null;
+    const id = env.HERDR_WORKSPACE_ID;
+    let label: string | undefined;
+    try {
+      label = (await run(["workspace", "get", id]))?.workspace?.label;
+    } catch {
+      // no label: kmalu makes its own workspace if this one goes
+    }
+    return new RealHerd(id, home, { label, run });
+  }
+
+  setNotice(notice: (text: string) => void) {
+    this.notice = notice;
+  }
+
+  /** The label kmalu looks for and gives: the first workspace's, else "kmalu <name>". */
+  private get wanted() {
+    return this.label ?? `kmalu ${this.home.name}`;
   }
 
   async openPane(tab: string, cwd: string, command: string[]): Promise<string> {
-    const pane = await this.newPaneInTab(tab, cwd);
-    await herdr(["pane", "run", pane, command.map(shellQuote).join(" ")]);
-    return pane;
+    let resolved = await this.check();
+    for (;;) {
+      try {
+        const pane = await this.newPaneInTab(tab, cwd);
+        await this.run(["pane", "run", pane, command.map(shellQuote).join(" ")]);
+        return pane;
+      } catch (e) {
+        if (resolved || !(e instanceof HerdrError) || e.code !== "workspace_not_found") throw e;
+        await this.resolve(this.workspace);
+        resolved = true;
+      }
+    }
   }
 
   async closePane(paneId: string): Promise<void> {
+    if (this.left.has(paneId.split(":")[0]!)) return; // dead with its workspace; the id may name another pane now
     try {
-      await herdr(["pane", "close", paneId]);
+      await this.run(["pane", "close", paneId]);
     } catch {
       // already gone
     }
   }
 
+  /** Make sure the saved id is still our workspace. True if it had to resolve again. */
+  private async check(): Promise<boolean> {
+    const was = this.workspace;
+    let ok: boolean;
+    try {
+      const label: string | undefined = (await this.run(["workspace", "get", was]))?.workspace?.label;
+      // With no saved label there is nothing to compare: an id that exists is good.
+      ok = this.label === undefined || label === this.label;
+    } catch (e) {
+      if (!(e instanceof HerdrError) || e.code !== "workspace_not_found") throw e;
+      ok = false;
+    }
+    if (ok) return false;
+    await this.resolve(was);
+    return true;
+  }
+
+  /** Find our workspace again: the one with our label, else a new one. One at a time; a caller that waited reuses the answer. */
+  private async resolve(was: string): Promise<void> {
+    while (this.resolving) await this.resolving;
+    if (this.workspace !== was) return; // another call resolved it
+    this.resolving = (async () => {
+      const label = this.wanted;
+      const list: { workspace_id: string; label?: string }[] = (await this.run(["workspace", "list"]))?.workspaces ?? [];
+      const same = list.filter((w) => w.label === label && w.workspace_id !== was);
+      let id = same.length === 1 ? same[0]!.workspace_id : undefined;
+      if (!id) {
+        const r = await this.run(["workspace", "create", "--label", label, "--cwd", this.home.dir, "--no-focus"]);
+        id = r?.workspace?.workspace_id;
+        if (!id) throw new HerdrError(`herdr workspace create returned no workspace`, undefined);
+      }
+      this.left.add(was);
+      this.left.delete(id);
+      this.workspace = id;
+      this.label = label;
+      this.notice(`kmalu: herdr workspace ${was} is gone, now ${id} (${label})`);
+    })();
+    try {
+      await this.resolving;
+    } finally {
+      this.resolving = null;
+    }
+  }
+
   /** A fresh shell pane in the tab: split the biggest pane, right if wide, down if tall. */
   private async newPaneInTab(label: string, cwd: string): Promise<string> {
+    const herdr = this.run;
     const tabs: { tab_id: string; label: string }[] = (await herdr(["tab", "list", "--workspace", this.workspace]))?.tabs ?? [];
     const tab = tabs.find((t) => t.label === label);
     if (!tab) {

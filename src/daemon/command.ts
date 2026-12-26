@@ -65,7 +65,8 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
   const dir = resolve(args.find((a) => !a.startsWith("--")) ?? ".");
   let daemon: Daemon;
   try {
-    daemon = new Daemon({ config: await loadConfig(dir), herd: RealHerd.fromEnv() });
+    const config = await loadConfig(dir);
+    daemon = new Daemon({ config, herd: await RealHerd.fromEnv({ dir, name: config.workspace.name }) });
     await startWhenFree(daemon, dir, wait ? (o.waitMs ?? REPLACEMENT_WAIT_MS) : 0, o.retryMs ?? 100);
   } catch (e) {
     if (e instanceof ConfigError || e instanceof DaemonLockedError) {
