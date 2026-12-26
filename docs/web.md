@@ -91,7 +91,7 @@ The first name goes in the login link. For a wildcard the link uses `kmalu` as t
 Choose one label under the wildcard and make sure the name resolves before opening the link.
 
 The daemon checks on start and every 12 hours. It renews with fewer than 30 days left and backs off
-after errors. Until the first certificate is ready it serves a self-signed one. It saves the account key,
+after errors (8 hours). A change to `[web.acme]` ends that wait: the next start tries again at once. Until the first certificate is ready it serves a self-signed one. It saves the account key,
 server key and certificate in `.kmalu/acme/`. The web listener reopens on the same port with the new
 certificate. The page reconnects and your session stays signed in. If the new listener fails, the daemon
 tries the previous certificate again and logs the result. `kmalu check` reports the files on disk.

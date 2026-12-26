@@ -1,4 +1,4 @@
-import { createPrivateKey } from "node:crypto";
+import { createHash, createPrivateKey } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AcmeConfig, WebListenerConfig } from "../config/schema";
@@ -8,9 +8,18 @@ import { atomicWrite, certificateInfo, certificateNotes, DAY, loadKey, localCert
 
 interface State {
   retryAt?: number;
+  /** The ACME settings the backoff belongs to (see `settingsKey`). */
+  settings?: string;
   error?: string;
   staging?: boolean;
   fingerprint?: string;
+}
+
+/** The ACME settings that decide whether an order can work. A change ends the backoff of a failed order. */
+function settingsKey(c: AcmeConfig): string {
+  const { names, provider, email, staging, ...rest } = c as AcmeConfig & Record<string, unknown>;
+  const parts = { names: [...names].sort(), provider, email, staging: !!staging, ...rest };
+  return createHash("sha256").update(JSON.stringify(parts, Object.keys(parts).sort())).digest("base64url").slice(0, 16);
 }
 
 /** One per daemon. Persist the retry deadline before contacting the CA, including across rapid restarts. */
@@ -35,6 +44,13 @@ export class Renewal {
       } catch {
         this.state.error = "could not read ACME renewal state";
       }
+    }
+    // A failed order waits before the next try. When the settings changed since (a fixed token path, say), try now.
+    if (this.state.retryAt !== undefined && this.state.settings !== settingsKey(config)) {
+      delete this.state.retryAt;
+      delete this.state.error;
+      delete this.state.settings;
+      this.log("kmalu web: ACME settings changed since the last failed order. Trying again now.");
     }
   }
 
@@ -84,6 +100,7 @@ export class Renewal {
       if (pair && !needsRenewal(pair.x509, this.config.names, now)) return pair;
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       this.state.retryAt = now + DAY / 3;
+      this.state.settings = settingsKey(this.config);
       this.save();
       const present = dnsProvider(this.config, join(this.dir, "../.."));
       const account = createPrivateKey(loadKey(join(this.dir, "account.pem"), true));

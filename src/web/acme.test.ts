@@ -216,6 +216,28 @@ test("renewal saves separate keys, reuses the certificate and persists errors an
   expect(renew().saved(due)).toBeDefined();
 });
 
+test("changed ACME settings end the backoff of a failed order", async () => {
+  const dir = tmp();
+  const logs: string[] = [];
+  let calls = 0;
+  const failing = async () => {
+    calls++;
+    throw new Error("token file missing");
+  };
+  const now = Date.now();
+  await new Renewal(dir, config, () => {}, failing).check(now);
+  await new Renewal(dir, config, () => {}, failing).check(now + 60_000);
+  expect(calls).toBe(1); // same settings: still waiting
+  const fixed = { ...config, email: "ops2@example.com" };
+  const again = new Renewal(dir, fixed, (line) => logs.push(line), failing);
+  expect(again.error).toBeUndefined();
+  await again.check(now + 120_000);
+  expect(calls).toBe(2);
+  expect(logs.join(" ")).toContain("settings changed");
+  await new Renewal(dir, fixed, () => {}, failing).check(now + 180_000);
+  expect(calls).toBe(2); // the new failure waits again
+});
+
 test("an order stopped with the daemon is not a failure: no error and no backoff", async () => {
   const dir = tmp();
   const logs: string[] = [];
