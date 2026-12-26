@@ -31,7 +31,7 @@ export function scriptTool(spec: ScriptToolSpec, ctx: { agentId: string; role: R
     },
     async run(input) {
       if (spec.outward) {
-        const wait = ctx.guard.check(spec.name, input);
+        const wait = ctx.guard.check(spec.name, input, ctx.agentId);
         if (wait) return { text: wait };
       }
       const proc = Bun.spawn(spec.command, {

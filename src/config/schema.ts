@@ -116,9 +116,9 @@ export const PhoneConfigSchema = z
     enabled: z.boolean().default(false),
     /** WebAuthn relying party id: the host that serves the app's assetlinks.json. */
     rp_id: dnsName.refine((n) => !n.startsWith("*."), "no wildcard").optional(),
-    /** Allowed clientDataJSON origins: `android:apk-key-hash:<b64u>` or `https://...`. */
+    /** Allowed clientDataJSON origins: only `android:apk-key-hash:<b64u>` (the app's signing key). No web origins. */
     app_origins: z
-      .array(z.string().refine((o) => /^android:apk-key-hash:[A-Za-z0-9_-]+$/.test(o) || /^https:\/\/[^/\s]+$/.test(o), 'must start with "android:apk-key-hash:" or "https://" (an origin, no path)'))
+      .array(z.string().refine((o) => /^android:apk-key-hash:[A-Za-z0-9_-]+$/.test(o), 'must be "android:apk-key-hash:<b64u of the app signing key hash>" (web origins are not allowed)'))
       .default([]),
     /** Device key lifetime in days. */
     device_days: z.number().int().min(1).max(365).default(30),

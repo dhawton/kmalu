@@ -139,6 +139,11 @@ export class TestPhone {
   approve(id: string, text: string) {
     return this.opts.passkey!.assert(approvalChallenge(this.th3!, id, text));
   }
+
+  /** The `webauthn` field of an `input` whose text approves something ("lgtm 12"): the id is the word "input". */
+  approveInput(text: string) {
+    return this.approve("input", text);
+  }
 }
 
 /** b64u SHA-256 of a certificate's SPKI (the pairing `certPin`). */

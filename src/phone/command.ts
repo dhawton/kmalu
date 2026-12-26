@@ -1,8 +1,11 @@
 // `kmalu pair [dir] [--name <name>]`, `kmalu devices [dir]` and `kmalu devices revoke <name> [dir]` (docs/phone.md).
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { renderUnicodeCompact } from "uqr";
+import { holdLock } from "../bus";
 import { cliClient } from "../daemon/command";
 import type { ClientMessage, DaemonMessage, PhoneEntry } from "../daemon/protocol";
+import { Devices } from "./devices";
 import { showCode } from "./pair";
 
 type Print = (s: string) => void;
@@ -70,6 +73,38 @@ function table(rows: PhoneEntry[], expires: boolean): string[] {
   return [head, ...cells].map((c) => `  ${c.map((v, i) => v.padEnd(width[i]!)).join("  ")}`.trimEnd());
 }
 
+/**
+ * `kmalu devices revoke` when no daemon runs: edits `.kmalu/devices.json` itself, under the daemon's lock (so no
+ * daemon starts meanwhile), with the same atomic write.
+ */
+function revokeOffline(dir: string, name: string, out: Print, err: Print): number {
+  const kmalu = join(dir, ".kmalu");
+  const file = join(kmalu, "devices.json");
+  if (!existsSync(file)) {
+    err(`kmalu devices: no daemon runs for ${dir}, and no phone is paired there`);
+    return 1;
+  }
+  const lock = holdLock(join(kmalu, "daemon.lock"));
+  if (!lock) {
+    err(`kmalu devices: a daemon is starting or stopping for ${dir}. Try again in a moment`);
+    return 1;
+  }
+  try {
+    const r = new Devices(file, { log: err }).revoke(name);
+    if (!r) {
+      err(`kmalu devices: no passkey or device is named '${name}'`);
+      return 1;
+    }
+    out(`No daemon runs: revoked '${name}' in ${file}: ${r.passkeys.length} passkey(s), ${r.devices.length} device key(s).`);
+    return 0;
+  } catch (e) {
+    err(`kmalu devices: ${(e as Error).message}`);
+    return 1;
+  } finally {
+    lock.release();
+  }
+}
+
 export async function devicesMain(args: string[], out: Print, err: Print): Promise<number> {
   const usage = "usage: kmalu devices [dir]\n       kmalu devices revoke <name> [dir]";
   if (args[0] === "revoke") {
@@ -79,6 +114,9 @@ export async function devicesMain(args: string[], out: Print, err: Print): Promi
       return 2;
     }
     const dir = resolve(d ?? ".");
+    const running = await cliClient(dir);
+    if (!running) return revokeOffline(dir, name, out, err);
+    running.close();
     const m = await ask(dir, "devices", { type: "devices_revoke", name }, "devices_revoked", err);
     if (!m || m.type !== "devices_revoked") return 1;
     out(`Revoked '${m.name}': ${m.passkeys} passkey(s), ${m.devices} device key(s). Its open sessions are closed.`);

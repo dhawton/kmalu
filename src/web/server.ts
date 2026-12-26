@@ -288,7 +288,7 @@ export class WebServer {
     if (path === "/phone/pair/start" || path === "/phone/pair/finish") {
       if (!tls || !this.opts.phone) return respond(json(404, { error: "not found" }));
       if (req.method !== "POST") return respond(json(405, { error: "method not allowed" }));
-      return this.pair(req, path.endsWith("/start") ? "start" : "finish", host).then(respond);
+      return this.pair(req, path.endsWith("/start") ? "start" : "finish", host, ip).then(respond);
     }
     const isRead = req.method === "GET" || req.method === "HEAD";
     const origin = req.headers.get("origin");
@@ -336,7 +336,7 @@ export class WebServer {
   }
 
   /** A request that reaches this listener never came through the relay pipe: `viaPipe` is false here. */
-  private async pair(req: Request, step: "start" | "finish", host: string): Promise<Response> {
+  private async pair(req: Request, step: "start" | "finish", host: string, address: string): Promise<Response> {
     const phone = this.opts.phone!;
     const bad = json(400, { error: step === "start" ? "bad_code" : "bad_credential" });
     if (Number(req.headers.get("content-length") ?? 0) > MAX_PAIR_BODY) return bad;
@@ -348,7 +348,7 @@ export class WebServer {
     } catch {
       return bad;
     }
-    const ctx: PairContext = { viaPipe: false, host, certPin: this.certPin ?? "" };
+    const ctx: PairContext = { viaPipe: false, host, certPin: this.certPin ?? "", address };
     try {
       const r = await phone[step](body, ctx);
       return json(r.status, r.body);

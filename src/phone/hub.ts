@@ -1,7 +1,9 @@
 // The daemon side of phone sessions: checks devices and passkeys, and joins each open session to the daemon as a
 // `view` client with the web page's allowed set plus `history_before` (docs/phone.md, "Session").
+import type { ClientMessage, DaemonMessage } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
-import { badFields, WEB_ALLOWED, type WebBridge } from "../web/server";
+import { badFields, WEB_ALLOWED } from "../web/server";
+import type { AuditEntry, PhoneAudit } from "./audit";
 import { isExpired, newDeviceId, type Devices, type Revoked } from "./devices";
 import { approvalChallenge, ecdsaVerify, ecPublicKey, fromB64u, PhoneSession, type Check, type ErrReason, type H1, type SessionHost, type TlsIdentity, type Transport } from "./session";
 import { checkAssertion, type PasskeyPolicy } from "./webauthn";
@@ -9,8 +11,30 @@ import { checkAssertion, type PasskeyPolicy } from "./webauthn";
 /** Message types a phone may send: the web page's set plus `history_before`. `grant_confirm` needs the passkey. */
 export const PHONE_ALLOWED = new Set([...WEB_ALLOWED, "history_before", "grant_confirm"]);
 
-/** Max open phone sessions (LAN and relay together). One more gets `busy`. */
+/** Max open (logged in) phone sessions, LAN and relay together. One more gets `busy`. */
 export const MAX_SESSIONS = 16;
+/** Max sessions still in the handshake at once, apart from the open ones. One more gets `busy` at once. */
+export const MAX_HANDSHAKES = 4;
+
+/** The daemon's answer to phone text that would approve a daemon restart. The phone can never do that. */
+export const NO_RESTART = "the phone cannot approve a daemon restart. Run kmalu restart on the computer";
+
+/** Read-only message types: not written to the audit log. */
+const READS = new Set(["status", "subscribe", "unsubscribe", "history_before"]);
+
+/** A phone message that needs a passkey assertion over (`id`, `text`). An error goes back with `re`. */
+export interface PasskeyNeed {
+  id: string;
+  text: string;
+  re: string;
+}
+
+/** The daemon side for phone connections: like the web bridge, but each message says if a passkey held for it. */
+export interface PhoneBridge {
+  open(conn: Conn): void;
+  message(conn: Conn, msg: ClientMessage, from: { passkey: boolean }): void;
+  closed(conn: Conn): void;
+}
 
 export interface PhoneSettings extends PasskeyPolicy {
   /** Device key lifetime in days. */
@@ -25,9 +49,14 @@ export interface HubOptions {
   /** The web listener's TLS identity now (it changes on renewal). */
   tls: () => TlsIdentity | undefined;
   /** The own daemon's handler: `open` does `hello` as a `view` client. */
-  bridge: WebBridge;
-  /** Is this open question an approval (`kind: "approval"`)? */
-  isApproval: (id: string) => boolean;
+  bridge: PhoneBridge;
+  /**
+   * Does this message need the passkey (an approval question, approval text such as "lgtm 12")? The daemon
+   * decides, and checks again when the message reaches it. `grant_confirm` always needs it.
+   */
+  needsPasskey: (msg: Record<string, unknown>) => PasskeyNeed | null;
+  /** `.kmalu/phone-audit.jsonl`. */
+  audit?: PhoneAudit;
   notice: (text: string) => void;
   log: (line: string) => void;
   now?: () => number;
@@ -71,7 +100,12 @@ export class PhoneHub implements SessionHost {
         this.sessions.delete(s);
         transport.close();
       },
-    }, { viaPipe, ttlMs: this.opts.ttlMs });
+    }, { viaPipe, ttlMs: this.opts.ttlMs, now: this.opts.now });
+    if (this.sessions.size - this.open.size >= MAX_HANDSHAKES) {
+      // After the caller has kept the session, so a transport that closes at once finds it.
+      queueMicrotask(() => s.refuse("busy"));
+      return s;
+    }
     this.sessions.add(s);
     return s;
   }
@@ -97,7 +131,7 @@ export class PhoneHub implements SessionHost {
   }
 
   precheck(h1: H1): ErrReason | null {
-    if (this.sessions.size > MAX_SESSIONS) return "busy";
+    if (this.open.size >= MAX_SESSIONS) return "busy";
     const { devices } = this.opts;
     if (h1.dev !== null) {
       const d = devices.device(h1.dev);
@@ -109,40 +143,50 @@ export class PhoneHub implements SessionHost {
     return devices.passkey(h1.cred) ? null : "revoked";
   }
 
-  deviceLogin(deviceId: string, th3: Buffer, sig: Buffer): Check {
+  deviceLogin(deviceId: string, th3: Buffer, sig: Buffer, session?: PhoneSession): Check {
     const { devices } = this.opts;
     const d = devices.device(deviceId);
-    if (!d || !devices.passkey(d.passkeyId)) return "revoked";
-    if (isExpired(d, this.now)) return "device_expired";
-    const key = ecPublicKey(fromB64u(d.publicKey));
-    if (!key || !ecdsaVerify(key, th3, sig)) return "bad_signature";
-    devices.touch(d.id);
-    return { deviceId: d.id, name: d.name, passkeyId: d.passkeyId, expires: d.expires };
+    const r = ((): Check => {
+      if (!d || !devices.passkey(d.passkeyId)) return "revoked";
+      if (isExpired(d, this.now)) return "device_expired";
+      const key = ecPublicKey(fromB64u(d.publicKey));
+      if (!key || !ecdsaVerify(key, th3, sig)) return "bad_signature";
+      if (this.open.size >= MAX_SESSIONS) return "busy";
+      devices.touch(d.id);
+      return { deviceId: d.id, name: d.name, passkeyId: d.passkeyId, expires: d.expires };
+    })();
+    if (typeof r === "string" && session) this.audit(session, d?.name ?? "unknown", "login", r, false);
+    return r;
   }
 
-  async passkeyLogin(credId: string, th3: Buffer, webauthn: unknown, newDevice: { name: string; publicKey: string }): Promise<Check> {
+  async passkeyLogin(credId: string, th3: Buffer, webauthn: unknown, newDevice: { name: string; publicKey: string }, session?: PhoneSession): Promise<Check> {
     const { devices } = this.opts;
     const settings = this.opts.settings();
     const passkey = devices.passkey(credId);
-    if (!passkey) return "revoked";
+    const fail = (r: Check & string) => {
+      if (session) this.audit(session, passkey?.name ?? "unknown", "login", r, false);
+      return r;
+    };
+    if (!passkey) return fail("revoked");
     const count = await checkAssertion(settings, passkey, webauthn, th3);
-    if (count === null) return "bad_signature";
-    if (!devices.passkey(credId)) return "revoked"; // revoked while the check ran
-    devices.setSignCount(credId, count);
-    devices.touch(credId);
+    if (count === null) return fail("bad_signature");
+    if (!devices.passkey(credId)) return fail("revoked"); // revoked while the check ran
+    if (this.open.size >= MAX_SESSIONS) return fail("busy");
+    if (!devices.usePasskey(credId, count)) return fail("bad_signature");
     const now = new Date(this.now);
-    const device = {
+    // The device takes the passkey's name, whatever the phone sent (devices.ts).
+    const { device, removed } = devices.replaceDevices(credId, {
       id: newDeviceId(),
-      name: newDevice.name,
+      name: passkey.name,
       passkeyId: credId,
       publicKey: newDevice.publicKey,
       created: now.toISOString(),
       lastUsed: now.toISOString(),
       expires: new Date(this.now + settings.device_days * 86_400_000).toISOString(),
-    };
-    const removed = new Set(devices.replaceDevices(credId, device).map((d) => d.id));
+    });
     // The old device keys are gone: their sessions end too.
-    for (const s of this.open.keys()) if (removed.has(s.identity!.deviceId)) s.close();
+    const gone = new Set(removed.map((d) => d.id));
+    for (const s of this.open.keys()) if (gone.has(s.identity!.deviceId)) s.close();
     return { deviceId: device.id, name: device.name, passkeyId: credId, expires: device.expires };
   }
 
@@ -156,6 +200,7 @@ export class PhoneHub implements SessionHost {
     this.open.set(s, { conn, chain: Promise.resolve() });
     this.opts.bridge.open(conn);
     conn.state.phone = { deviceId: s.identity!.deviceId, viaPipe: s.opts.viaPipe };
+    this.audit(s, s.identity!.name, "login", "ok", s.byPasskey);
     this.opts.notice(`Phone '${s.identity!.name}' connected (${s.via})`);
   }
 
@@ -165,6 +210,7 @@ export class PhoneHub implements SessionHost {
     if (!o) return;
     this.open.delete(s);
     this.opts.bridge.closed(o.conn);
+    this.audit(s, s.identity!.name, "close", "ok", false);
     this.opts.notice(`Phone '${s.identity!.name}' disconnected (${s.via})`);
   }
 
@@ -179,24 +225,53 @@ export class PhoneHub implements SessionHost {
   private async handle(s: PhoneSession, conn: Conn, msg: Record<string, unknown>) {
     if (!s.isOpen) return;
     const type = msg.type;
-    if (typeof type !== "string") return conn.send({ type: "error", message: "a message needs a type" });
-    if (!PHONE_ALLOWED.has(type)) return conn.send({ type: "error", message: "not allowed from a phone", re: type });
+    const audit = (outcome: string, passkey = false) => {
+      if (typeof type !== "string" || !READS.has(type) || outcome !== "ok") this.audit(s, s.identity!.name, typeof type === "string" ? type : "unknown", outcome, passkey);
+    };
+    if (typeof type !== "string") {
+      audit("bad_message");
+      return conn.send({ type: "error", message: "a message needs a type" });
+    }
+    if (!PHONE_ALLOWED.has(type)) {
+      audit("not_allowed");
+      return conn.send({ type: "error", message: "not allowed from a phone", re: type });
+    }
     const bad = type === "grant_confirm" ? (typeof msg.id === "string" ? null : "id must be a string") : badFields(msg);
-    if (bad) return conn.send({ type: "error", message: bad, re: type });
+    if (bad) {
+      audit("bad_message");
+      return conn.send({ type: "error", message: bad, re: type });
+    }
     const { webauthn, ...rest } = msg;
-    const approval = type === "grant_confirm"
-      ? { id: msg.id as string, text: "" }
-      : type === "user_reply" && this.opts.isApproval(msg.re as string) ? { id: msg.re as string, text: msg.text as string } : undefined;
-    if (approval) {
-      const ok = webauthn !== undefined && await this.approve(s, approval.id, approval.text, webauthn);
-      if (!ok) return conn.send({ type: "error", re: approval.id, message: "approval_needs_passkey" });
+    const need: PasskeyNeed | null = type === "grant_confirm" ? { id: msg.id as string, text: "", re: msg.id as string } : this.opts.needsPasskey(rest);
+    let passkey = false;
+    if (need) {
+      if (webauthn === undefined) {
+        audit("approval_needs_passkey");
+        return conn.send({ type: "error", re: need.re, message: "approval_needs_passkey" });
+      }
+      if (!await this.approve(s, need.id, need.text, webauthn)) {
+        audit("bad_passkey");
+        return conn.send({ type: "error", re: need.re, message: "approval_needs_passkey" });
+      }
       if (!s.isOpen) return;
+      passkey = true;
     }
+    // The daemon answers a refusal at once: note it for the audit log.
+    let outcome = "ok";
+    const send = conn.send;
+    conn.send = (m: DaemonMessage) => {
+      if (m.type === "error" && outcome === "ok") outcome = m.message === "approval_needs_passkey" ? m.message : m.message === NO_RESTART ? "refused" : "error";
+      send(m);
+    };
     try {
-      this.opts.bridge.message(conn, rest as never);
+      this.opts.bridge.message(conn, rest as never, { passkey });
     } catch (e) {
-      conn.send({ type: "error", message: (e as Error).message, re: type });
+      outcome = "error";
+      send({ type: "error", message: (e as Error).message, re: type });
+    } finally {
+      conn.send = send;
     }
+    audit(outcome, passkey);
   }
 
   /** Checks the passkey assertion of one approval and saves the new sign count. */
@@ -206,9 +281,12 @@ export class PhoneHub implements SessionHost {
     if (!passkey) return false;
     const count = await checkAssertion(this.opts.settings(), passkey, webauthn, approvalChallenge(s.th3!, id, text));
     if (count === null || !devices.passkey(passkey.id)) return false;
-    devices.setSignCount(passkey.id, count);
-    devices.touch(passkey.id);
-    return true;
+    return devices.usePasskey(passkey.id, count);
+  }
+
+  private audit(s: PhoneSession, device: string, action: string, outcome: string, passkey: boolean) {
+    const entry: AuditEntry = { device, session: s.ref, route: s.opts.viaPipe ? "relay" : "lan", action, outcome, passkey };
+    this.opts.audit?.write(entry);
   }
 
   /** `kmalu devices revoke`: the sessions of those devices and passkeys close at once. */
@@ -219,6 +297,7 @@ export class PhoneHub implements SessionHost {
       const id = s.identity!;
       if (!devices.has(id.deviceId) && !passkeys.has(id.passkeyId)) continue;
       s.sendMessage({ type: "error", message: "revoked" });
+      this.audit(s, id.name, "revoked", "ok", false);
       s.close();
     }
   }

@@ -15,7 +15,8 @@ device_days = 30                    # device key lifetime, 1 to 365
 
 - `[phone]` is off unless `enabled = true`.
 - `enabled` needs `rp_id` and at least one entry in `app_origins`.
-- Each origin starts with `android:apk-key-hash:` or `https://`. An `https://` origin has no path.
+- Each origin is `android:apk-key-hash:<b64u>`: the hash of the app's signing key. Web (`https://`) origins are
+  refused, so a page on another host can never stand in for the app.
 - Pairing needs the web page on a LAN address, with HTTPS and an `allow` list (see "Open the page on the LAN" in
   `web.md`). A loopback page has no pairing.
 - `kmalu check` shows the phone settings and how many phones are paired.
@@ -32,10 +33,14 @@ counts.
 
 - The code works once and for 10 minutes. A new `kmalu pair` replaces a code that is not used yet.
 - 5 wrong codes kill the code. Run `kmalu pair` again.
+- One client address may send 3 wrong codes in 10 minutes. After that, the daemon refuses that address (also with the
+  right code), and its tries no longer count against the code. So one device or web page on the LAN cannot kill the
+  code. All addresses together may send 12 wrong codes in 10 minutes; then every start is refused until the 10
+  minutes end.
 - The code uses Crockford base32: the app may send it in lower case, with or without the dash. `O` counts as `0`,
   `I` and `L` count as `1`.
 - `--name` sets the name. Without it, the daemon takes the name the app sends, if it is free, else `phone1`,
-  `phone2` and so on. A name has 1 to 32 letters, digits, dots, dashes or underscores.
+  `phone2` and so on. A name has 1 to 32 letters, digits, dots, dashes or underscores. Each name is used once.
 - On the first visit, check the certificate as for the web page. The app keeps a pin of the certificate key.
 - When the phone is added, `kmalu view` and the web page show "Phone '<name>' added".
 
@@ -49,13 +54,22 @@ kmalu devices revoke <name> [dir]    remove the passkeys and device keys with th
 - The list shows the name, when it was made, when it was last used and, for a device key, when it expires. It
   never shows keys.
 - A device key expires after `device_days`. The app then signs in with the passkey again and gets a new device key.
-  That new key replaces the old device keys of that passkey.
-- Revoke removes the passkey with its device keys, and closes the phone's open sessions at once. Views show
-  "Phone '<name>' revoked". To use that phone again, pair it again.
+  That new key replaces the old device keys of that passkey. It always takes the passkey's name, whatever name the
+  app sends. So the name in the list and in the notices is always the name to revoke.
+- Revoke removes the passkey with its device keys, and closes the phone's open sessions at once. A device key's name
+  also takes its passkey with it. Views show "Phone '<name>' revoked". To use that phone again, pair it again.
+- When no daemon runs, `kmalu devices revoke` changes `.kmalu/devices.json` itself and says so. It takes the
+  daemon's lock first, so no daemon starts while it writes. If a daemon is starting or stopping, try again.
+- Do not edit `devices.json` by hand while a daemon runs: the daemon keeps the list in memory and writes it back.
 
 The daemon keeps the list in `.kmalu/devices.json` (mode 0600). It holds only public keys, the passkey sign
 counters and a random WebAuthn user id. The daemon writes it to a temporary file and then renames it, so a crash
 never leaves half a file. A broken file is kept aside as `devices.json.bad-<time>`, and all phones must pair again.
+
+Each change is saved first and used only after the save worked. A change that cannot be saved (a full disk, for
+example) changes nothing and fails. A revoke that cannot be saved still closes the sessions, and the daemon refuses
+that passkey and its device keys until a save works. `kmalu devices revoke` then fails with the reason: fix the
+problem and run it again. If the daemon stops before a save works, the old file comes back: revoke again.
 
 ## How it works
 
@@ -93,19 +107,61 @@ Away from the LAN it goes through the relay pipe (see "Relay pipe"). Both carry 
 - The daemon signs the handshake with the web listener's TLS key: the ACME, own or self-signed key, the one in use
   now. Phone sessions need a LAN page, also for the relay pipe. The key must be EC P-256 or P-384.
 - After the handshake the phone is a view client. It may send what the web page may send, plus `history_before`.
-  Never `shutdown`, `restart`, `web_login` or tool messages.
+  Never `shutdown`, `restart`, `web_login` or tool messages. The phone can never approve a daemon restart (see
+  "Approvals need the passkey").
 - The phone talks to its own workspace only, not to the grouped workspaces of the web page.
 - Views show "Phone '<name>' connected (LAN)" or "(relay)" when a session opens, and "disconnected" when it ends.
-- A session lives at most 24 hours. Then the daemon closes it and the app connects again.
-- At most 16 sessions are open at once. One more gets `busy`.
+- A session lives at most 24 hours, and ends when its device key expires. Then the daemon closes it and the app
+  connects again. A revoke closes it at once.
+- At most 16 sessions are open (logged in) at once. One more gets `busy`.
+- At most 4 sessions may be in the handshake at once, apart from the open ones. One more gets `busy` at once. The
+  phone has 10 seconds to finish the handshake, so sockets that never log in cannot fill the 16 places. With the
+  passkey (H1 has `cred`), it has 60 seconds after H2 for H3, because the person must unlock the passkey first.
 
 ### Approvals need the passkey
 
-To answer an approval (an open question with `kind: "approval"`) the phone adds `"webauthn"`: a passkey assertion.
-`grant_confirm` needs one too. The challenge is `SHA-384( lp(LA) || lp(TH3) || lp(id) || lp(text) )`, with the
-question id and the reply text (`""` and the grant id for `grant_confirm`). Without a valid assertion the daemon
-answers `{ "type": "error", "re": "<id>", "message": "approval_needs_passkey" }` and does nothing. Plain questions
-need no passkey.
+A device key opens a session. It never approves anything alone: each approval needs a fresh passkey assertion in
+`"webauthn"`. The challenge is `SHA-384( lp(LA) || lp(TH3) || lp(id) || lp(text) )`.
+
+| What the phone sends | `id` | `text` |
+|---|---|---|
+| `user_reply` to an approval (`kind: "approval"`): a tool permission or an outward-action ask | the question id | the reply |
+| `user_reply` whose text approves something (below), to any question | the question id | the reply |
+| `input` to the orchestrator whose text approves something (below) | `"input"` | the text |
+| `grant_confirm` | the grant id | `""` |
+
+Text approves something when the daemon would count it as an approval: "lgtm 12" or "lgtm owner/repo#12" approves
+that PR for the `lgtm` tool. Questions that the outward-action guard asks (`guards.outward_actions = "ask"`) are
+approvals too, with `agent`, `tool` and `input`.
+
+Without a valid assertion the daemon answers `{ "type": "error", "re": "<id>", "message": "approval_needs_passkey" }`
+and does nothing. For `input`, `re` is the input's `id` (the phone always sends one). The app then asks for the
+passkey and sends the same message again with it. Plain questions and plain text need no passkey.
+
+Text that would approve a daemon restart ("restart", "please restart the daemon") is refused from a phone, also with
+a passkey. The answer is an `error` with the message "the phone cannot approve a daemon restart. Run kmalu restart on
+the computer". Other phone text never approves a restart.
+
+The daemon checks all this itself when the message arrives. The phone hub only checks the passkey.
+
+### Audit log
+
+The daemon writes what phones do to `.kmalu/phone-audit.jsonl` (mode 0600). It only adds lines, one JSON object per
+action:
+
+```json
+{"time":"2026-12-26T10:00:00.000Z","device":"phone1","session":"Xk3vQ9aB","route":"relay","action":"input","outcome":"approval_needs_passkey","passkey":false}
+```
+
+- `device`: the device (and passkey) name. `session`: a random id per session (`null` for pairing). `route`: `lan`
+  or `relay`.
+- `action`: `pair`, `login`, `close`, `revoked`, or the message type (`input`, `user_reply`, `interrupt`, ...).
+  Reads (`status`, `subscribe`, `unsubscribe`, `history_before`) are only written when they fail.
+- `outcome`: `ok`, or why not: `approval_needs_passkey`, `bad_passkey`, `refused` (a restart), `not_allowed`,
+  `bad_message`, `error`, or for `login` the `err` reason (`bad_signature`, `revoked`, ...).
+- `passkey`: a passkey assertion was checked and held for this action (and for a passkey login).
+
+It never holds message text, pairing codes, assertions, keys or tokens. The daemon does not trim the file.
 
 ### Older history
 
@@ -130,7 +186,8 @@ All hashes are SHA-384. `lp(x)` is a 4-byte big-endian length and then `x`. Hand
    - With the passkey: `{ "t": "h3", "webauthn", "newDevice": { "name", "publicKey" } }`. The WebAuthn challenge is
      TH3. The daemon checks it as at pairing (type `webauthn.get`, origin, relying party, user verification,
      signature, a sign counter that grows), then saves `newDevice` in place of that passkey's device keys. Their
-     open sessions end.
+     open sessions end. `newDevice.name` must be a valid name (as at pairing), but the device takes the passkey's
+     name.
 
 Labels: `L2 = "kmalu-remote/1 h2"`, `L3 = "kmalu-remote/1 h3"`, `LK = "kmalu-remote/1 keys"`,
 `LA = "kmalu-remote/1 approve"`.
@@ -143,7 +200,7 @@ On a problem the daemon sends `{ "t": "err", "reason" }` and closes:
 | `device_expired` | The device key is past `device_days`. The app tries the passkey. |
 | `bad_signature` | The device signature or the passkey assertion did not pass. |
 | `revoked` | The passkey is gone (revoked). Pair again. |
-| `busy` | Too many sessions. |
+| `busy` | Too many sessions, open or in the handshake. |
 
 Any other wrong frame (bad JSON, a frame out of order, a bad key) closes the session without a reason.
 
@@ -189,6 +246,10 @@ Frames on the pipe are `type (1 byte) || session (16 bytes) || payload`:
 When the number of open questions and approvals goes up, the daemon sends `notify` with that number and a random
 `ref`, at most one every 30 seconds. The relay then sends a push message to the phone. `notify` holds no text.
 
+Sign counters: when a passkey's counter is not 0, each assertion must bring a higher one. The daemon checks this
+again at the moment it saves the counter, so two assertions that finish out of order cannot lower it. A passkey
+that always says 0 keeps working.
+
 The code is in `src/phone/`: `pair.ts` for pairing, `devices.ts` for the device list, `session.ts` for the handshake
-and the sealed frames, `hub.ts` for sessions in the daemon, `pipe.ts` for the relay pipe and `testing.ts` for a test
-phone.
+and the sealed frames, `hub.ts` for sessions in the daemon, `audit.ts` for the audit log, `pipe.ts` for the relay
+pipe and `testing.ts` for a test phone (with `approve` and `approveInput` for passkey assertions).

@@ -1,10 +1,11 @@
 // The phone devices of a daemon: `.kmalu/devices.json` (docs/phone.md, contract section 2).
 //
 // A passkey is made once, when a phone pairs. A device key is a short-lived key of the phone app; it belongs to one
-// passkey and has an expiry. Revoking a name removes its passkeys and devices; a passkey takes its devices with it.
-// The file has mode 0600 and is written atomically (temp file + rename). It holds only public keys.
+// passkey and has an expiry, and always has its passkey's name. Revoking a name removes its passkeys and devices; a
+// passkey takes its devices with it. The file has mode 0600 and is written atomically (temp file + rename). Each change
+// builds the new state, saves it, and only then uses it. It holds only public keys.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface Passkey {
   /** Credential id, b64u. */
@@ -59,9 +60,12 @@ export function isExpired(device: Pick<Device, "expires">, now = Date.now()): bo
 }
 
 export class Devices {
+  /** What the file holds (the last state that was saved). */
   private data?: DevicesFile;
   /** Made in memory, not saved yet: reading the list never makes the file. */
   private fresh = false;
+  /** Revoked, but the save failed: refused at once, and left out of every later save until one works. */
+  private held = { passkeys: new Map<string, Passkey>(), devices: new Map<string, Device>() };
   private listeners = new Set<(r: Revoked) => void>();
 
   constructor(readonly file: string, private opts: { now?: () => number; log?: (line: string) => void } = {}) {}
@@ -76,92 +80,134 @@ export class Devices {
 
   /** The WebAuthn user id (b64u). Made and saved on first use. */
   get userId(): string {
-    const d = this.load();
-    if (this.fresh) this.save();
-    return d.userId;
+    const v = this.view();
+    if (this.fresh) this.commit(structuredClone(v));
+    return v.userId;
   }
 
   /** A copy of the passkeys and devices. */
   list(): { passkeys: Passkey[]; devices: Device[] } {
-    const d = this.load();
+    const d = this.view();
     return { passkeys: d.passkeys.map((p) => ({ ...p })), devices: d.devices.map((x) => ({ ...x })) };
   }
 
   device(id: string): Device | undefined {
-    const x = this.load().devices.find((d) => d.id === id);
+    const x = this.view().devices.find((d) => d.id === id);
     return x && { ...x };
   }
 
   passkey(id: string): Passkey | undefined {
-    const p = this.load().passkeys.find((k) => k.id === id);
+    const p = this.view().passkeys.find((k) => k.id === id);
     return p && { ...p };
   }
 
   /** True when a passkey or a device has this name. */
   hasName(name: string): boolean {
-    const d = this.load();
+    const d = this.view();
     return d.passkeys.some((p) => p.name === name) || d.devices.some((x) => x.name === name);
   }
 
-  /** Pairing: saves a new passkey and its first device. Throws when the passkey or device id is known. */
+  /** Pairing: saves a new passkey and its first device. Throws when the passkey id, device id or name is known. */
   addPasskey(passkey: Passkey, device: Device): void {
-    const d = this.load();
-    if (d.passkeys.some((p) => p.id === passkey.id)) throw new Error("this passkey is paired already");
+    const next = structuredClone(this.view());
+    if (next.passkeys.some((p) => p.id === passkey.id)) throw new Error("this passkey is paired already");
     if (device.passkeyId !== passkey.id) throw new Error("the device does not belong to this passkey");
-    if (d.devices.some((x) => x.id === device.id)) throw new Error("device id in use");
-    d.passkeys.push({ ...passkey });
-    d.devices.push({ ...device });
-    this.save();
+    if (next.devices.some((x) => x.id === device.id)) throw new Error("device id in use");
+    if (next.passkeys.some((p) => p.name === passkey.name) || next.devices.some((x) => x.name === passkey.name)) throw new Error(`the name '${passkey.name}' is in use`);
+    next.passkeys.push({ ...passkey });
+    next.devices.push({ ...device, name: passkey.name });
+    this.commit(next);
   }
 
-  /** A passkey login made a new device key: it replaces every device of that passkey. Returns the removed ones. */
-  replaceDevices(passkeyId: string, device: Device): Device[] {
-    const d = this.load();
-    if (!d.passkeys.some((p) => p.id === passkeyId)) throw new Error("unknown passkey");
+  /**
+   * A passkey login made a new device key: it replaces every device of that passkey. The device always takes the
+   * passkey's name, so a revoke by the shown name removes both. Returns the new device and the removed ones.
+   */
+  replaceDevices(passkeyId: string, device: Device): { device: Device; removed: Device[] } {
+    const next = structuredClone(this.view());
+    const passkey = next.passkeys.find((p) => p.id === passkeyId);
+    if (!passkey) throw new Error("unknown passkey");
     if (device.passkeyId !== passkeyId) throw new Error("the device does not belong to this passkey");
-    const removed = d.devices.filter((x) => x.passkeyId === passkeyId);
-    if (d.devices.some((x) => x.id === device.id && x.passkeyId !== passkeyId)) throw new Error("device id in use");
-    d.devices = [...d.devices.filter((x) => x.passkeyId !== passkeyId), { ...device }];
-    this.save();
-    return removed;
+    if (next.devices.some((x) => x.id === device.id && x.passkeyId !== passkeyId)) throw new Error("device id in use");
+    const removed = next.devices.filter((x) => x.passkeyId === passkeyId);
+    const added = { ...device, name: passkey.name };
+    next.devices = [...next.devices.filter((x) => x.passkeyId !== passkeyId), added];
+    this.commit(next);
+    return { device: { ...added }, removed };
   }
 
-  /** Sets lastUsed to now on a device or a passkey (by id). False when neither is known. */
+  /** Sets lastUsed to now on a device or a passkey (by id). False when neither is known. A failed save is logged. */
   touch(id: string): boolean {
-    const d = this.load();
-    const x = d.devices.find((v) => v.id === id) ?? d.passkeys.find((v) => v.id === id);
+    const next = structuredClone(this.view());
+    const x = next.devices.find((v) => v.id === id) ?? next.passkeys.find((v) => v.id === id);
     if (!x) return false;
     x.lastUsed = this.iso();
-    this.save();
+    try {
+      this.commit(next);
+    } catch (e) {
+      this.opts.log?.(`kmalu phone: could not save ${this.file}: ${(e as Error).message}`);
+    }
     return true;
   }
 
-  /** Stores a passkey's new signature counter. */
-  setSignCount(passkeyId: string, signCount: number): void {
-    const p = this.load().passkeys.find((k) => k.id === passkeyId);
-    if (!p) throw new Error("unknown passkey");
+  /**
+   * After a good assertion: checks the new signature counter against the stored one now (other checks of the same
+   * passkey may have finished first), then saves it with lastUsed. A counter must grow, unless the passkey always
+   * says 0. False (nothing saved) when the counter is old, the passkey is gone or the save fails.
+   */
+  usePasskey(passkeyId: string, signCount: number): boolean {
+    const next = structuredClone(this.view());
+    const p = next.passkeys.find((k) => k.id === passkeyId);
+    if (!p) return false;
+    if (!(signCount > p.signCount || (signCount === 0 && p.signCount === 0))) {
+      this.opts.log?.(`kmalu phone: passkey '${p.name}' sent an old signature counter (${signCount}, stored ${p.signCount}). Refused.`);
+      return false;
+    }
     p.signCount = signCount;
-    this.save();
+    p.lastUsed = this.iso();
+    try {
+      this.commit(next);
+      return true;
+    } catch (e) {
+      this.opts.log?.(`kmalu phone: could not save ${this.file}: ${(e as Error).message}`);
+      return false;
+    }
   }
 
-  /** Removes the passkeys and devices with this name, and the devices of those passkeys. Null when nothing has it. */
+  /**
+   * Removes the passkeys and devices with this name, the devices of those passkeys and the passkeys of those devices.
+   * Null when nothing has it. When the save fails, the listeners still run (open sessions close) and those entries
+   * are refused until a save works; then it throws, and a second revoke tries the save again.
+   */
   revoke(name: string): Revoked | null {
-    const d = this.load();
-    const passkeys = d.passkeys.filter((p) => p.name === name);
+    const v = this.view();
+    const parents = new Set(v.devices.filter((x) => x.name === name).map((x) => x.passkeyId));
+    const passkeys = v.passkeys.filter((p) => p.name === name || parents.has(p.id));
     const gone = new Set(passkeys.map((p) => p.id));
-    const devices = d.devices.filter((x) => x.name === name || gone.has(x.passkeyId));
-    if (!passkeys.length && !devices.length) return null;
-    const ids = new Set(devices.map((x) => x.id));
-    d.passkeys = d.passkeys.filter((p) => !gone.has(p.id));
-    d.devices = d.devices.filter((x) => !ids.has(x.id));
-    this.save();
-    const r: Revoked = { name, passkeys, devices };
+    const devices = v.devices.filter((x) => x.name === name || gone.has(x.passkeyId));
+    // A revoke of this name whose save failed before.
+    const heldP = [...this.held.passkeys.values()].filter((p) => p.name === name);
+    const heldIds = new Set(heldP.map((p) => p.id));
+    const heldD = [...this.held.devices.values()].filter((x) => x.name === name || heldIds.has(x.passkeyId));
+    if (!passkeys.length && !devices.length && !heldP.length && !heldD.length) return null;
+    for (const p of passkeys) this.held.passkeys.set(p.id, p);
+    for (const x of devices) this.held.devices.set(x.id, x);
+    let failed: Error | undefined;
+    try {
+      this.commit(structuredClone(this.view()));
+    } catch (e) {
+      failed = e as Error;
+    }
+    const r: Revoked = { name, passkeys: [...passkeys, ...heldP].map((p) => ({ ...p })), devices: [...devices, ...heldD].map((x) => ({ ...x })) };
     for (const fn of this.listeners) {
       try {
         fn(r);
       } catch (e) {
         this.opts.log?.(`kmalu phone: revoke listener failed: ${(e as Error).message}`);
       }
+    }
+    if (failed) {
+      throw new Error(`could not save ${this.file} (${failed.message}). '${name}' is refused and its sessions are closed until a save works. Fix the problem and run the revoke again`);
     }
     return r;
   }
@@ -170,6 +216,14 @@ export class Devices {
   onRevoke(fn: (r: Revoked) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  /** The saved state without the held (revoked, not saved) entries. */
+  private view(): DevicesFile {
+    const d = this.load();
+    const { passkeys, devices } = this.held;
+    if (!passkeys.size && !devices.size) return d;
+    return { ...d, passkeys: d.passkeys.filter((p) => !passkeys.has(p.id)), devices: d.devices.filter((x) => !devices.has(x.id)) };
   }
 
   private load(): DevicesFile {
@@ -189,11 +243,20 @@ export class Devices {
     return this.data;
   }
 
-  private save() {
-    this.fresh = false;
+  /** Saves `next` (made from `view()`), then makes it the state. On a failed save nothing changes, and it throws. */
+  private commit(next: DevicesFile) {
     const tmp = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.data, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
+    try {
+      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      renameSync(tmp, this.file);
+    } catch (e) {
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+    this.data = next;
+    this.fresh = false;
+    this.held.passkeys.clear();
+    this.held.devices.clear();
   }
 }
 

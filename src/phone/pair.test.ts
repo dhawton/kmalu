@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSync } from "node:crypto";
@@ -11,9 +11,11 @@ import { cliClient } from "../daemon/command";
 import type { DaemonMessage } from "../daemon/protocol";
 import { makeConfig } from "../testing/config";
 import { devicesMain, pairMain } from "./command";
+import { holdLock } from "../bus";
 import { Devices } from "./devices";
+import { pairTestPhone } from "./testing";
 import { deviceKeyPair, FakeAuthenticator, FLAG_AT, FLAG_UP } from "./fake-authenticator";
-import { CODE_TTL_MS, coseToSpki, MAX_WRONG, normalizeCode, pairUrl, Pairing, showCode, type PairContext } from "./pair";
+import { CODE_TTL_MS, coseToSpki, MAX_WRONG, MAX_WRONG_PER_ADDRESS, MAX_WRONG_TOTAL, normalizeCode, WRONG_WINDOW_MS, pairUrl, Pairing, showCode, type PairContext } from "./pair";
 
 const RP = "relay.example.com";
 const ORIGIN = "android:apk-key-hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -67,9 +69,9 @@ describe("[phone] config", () => {
     expect(problems({ enabled: false })).toBe("");
   });
 
-  test("origins must be an app key hash or an https origin", () => {
-    expect(problems({ ...PHONE, app_origins: ["https://app.example.com"] })).toBe("");
-    for (const bad of ["http://app.example.com", "android:apk-key-hash:", "app", "https://app.example.com/path"]) {
+  test("origins must be an app key hash, never a web origin", () => {
+    expect(problems({ ...PHONE, app_origins: [ORIGIN] })).toBe("");
+    for (const bad of ["https://app.example.com", "http://app.example.com", "android:apk-key-hash:", "app", "https://app.example.com/path"]) {
       expect(problems({ ...PHONE, app_origins: [bad] })).toContain("phone.app_origins.0");
     }
     expect(problems({ ...PHONE, rp_id: "*.example.com" })).toContain("phone.rp_id");
@@ -102,11 +104,31 @@ describe("pairing codes", () => {
     expect(pairUrl("kmalu.lan.example.com:3860", "ABCD1234", "phone1")).toBe("kmalu-remote://pair?host=kmalu.lan.example.com:3860&code=ABCD1234&name=phone1");
   });
 
-  test("5 wrong codes kill the code", async () => {
-    const { pairing } = setup();
-    const { code } = pairing.newCode();
-    for (let i = 0; i < MAX_WRONG; i++) expect((await pairing.start({ code: "00000000", name: "x" }, CTX)).body).toEqual({ error: "bad_code" });
-    expect(await pairing.start({ code, name: "x" }, CTX)).toEqual({ status: 403, body: { error: "code_used" } });
+  test("5 wrong codes kill the code; one address cannot do it alone", async () => {
+    let now = Date.parse("2026-12-26T10:00:00Z");
+    const { pairing } = setup(() => now);
+    const from = (address: string) => ({ ...CTX, address });
+    let { code } = pairing.newCode();
+    // One address: after 3 wrong codes it is refused, even with the right code, and its tries no longer count.
+    for (let i = 0; i < MAX_WRONG + 2; i++) expect((await pairing.start({ code: "00000000", name: "x" }, from("10.0.0.9"))).body).toEqual({ error: "bad_code" });
+    expect((await pairing.start({ code, name: "x" }, from("10.0.0.9"))).body).toEqual({ error: "bad_code" });
+    // The phone, on its own address, still pairs.
+    expect((await pairing.start({ code, name: "x" }, from("10.0.0.5"))).status).toBe(200);
+
+    // Two addresses together reach 5: the code is dead.
+    ({ code } = pairing.newCode());
+    for (let i = 0; i < MAX_WRONG_PER_ADDRESS; i++) await pairing.start({ code: "00000000", name: "x" }, from("10.0.0.7"));
+    for (let i = 0; i < MAX_WRONG - MAX_WRONG_PER_ADDRESS; i++) await pairing.start({ code: "00000000", name: "x" }, from("10.0.0.8"));
+    expect(await pairing.start({ code, name: "x" }, from("10.0.0.5"))).toEqual({ status: 403, body: { error: "code_used" } });
+
+    // All addresses together: after MAX_WRONG_TOTAL wrong codes in the window, every start is refused.
+    for (let i = 0; i < MAX_WRONG_TOTAL; i++) await pairing.start({ code: "00000000", name: "x" }, from(`10.0.1.${i}`));
+    ({ code } = pairing.newCode());
+    expect((await pairing.start({ code, name: "x" }, from("10.0.0.5"))).body).toEqual({ error: "bad_code" });
+    now += WRONG_WINDOW_MS;
+    ({ code } = pairing.newCode());
+    expect((await pairing.start({ code: "00000000", name: "x" }, from("10.0.0.9"))).body).toEqual({ error: "bad_code" });
+    expect((await pairing.start({ code, name: "x" }, from("10.0.0.5"))).status).toBe(200);
   });
 
   test("valid 10 minutes, once; a new code replaces the old one", async () => {
@@ -284,6 +306,29 @@ describe("pairing in the daemon", () => {
     for (let i = 0; i < 50 && !notices.includes("Phone 'phone1' revoked"); i++) await Bun.sleep(10);
     expect(notices).toContain("Phone 'phone1' revoked");
     view.close();
+  });
+
+  test("revoke without a daemon edits devices.json under the daemon lock", async () => {
+    const dir = tmp();
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(await devicesMain(["revoke", "phone1", dir], (l) => out.push(l), (l) => err.push(l))).toBe(1);
+    expect(err.at(-1)).toContain("no phone is paired there");
+    const file = join(dir, ".kmalu", "devices.json");
+    mkdirSync(join(dir, ".kmalu"), { recursive: true });
+    const devices = new Devices(file);
+    pairTestPhone(devices, "phone1");
+    pairTestPhone(devices, "tablet");
+    // A daemon that holds the lock but does not answer yet (starting): nothing changes.
+    const lock = holdLock(join(dir, ".kmalu", "daemon.lock"))!;
+    expect(await devicesMain(["revoke", "phone1", dir], (l) => out.push(l), (l) => err.push(l))).toBe(1);
+    expect(err.at(-1)).toContain("a daemon is starting or stopping");
+    lock.release();
+    expect(await devicesMain(["revoke", "phone1", dir], (l) => out.push(l), (l) => err.push(l))).toBe(0);
+    expect(out.at(-1)).toBe(`No daemon runs: revoked 'phone1' in ${file}: 1 passkey(s), 1 device key(s).`);
+    expect(new Devices(file).list().passkeys.map((p) => p.name)).toEqual(["tablet"]);
+    expect(await devicesMain(["revoke", "phone1", dir], (l) => out.push(l), (l) => err.push(l))).toBe(1);
+    expect(err.at(-1)).toBe("kmalu devices: no passkey or device is named 'phone1'");
   });
 
   test("a loopback page has no pairing", async () => {

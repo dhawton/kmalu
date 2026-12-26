@@ -7,8 +7,8 @@ import type { ClientMessage, DaemonMessage } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
 import { selfSigned } from "../web/tls";
 import { Devices } from "./devices";
-import { MAX_SESSIONS, PhoneHub } from "./hub";
-import { b64u, FrameKey, lp, pemChain, sessionKeys, type TlsIdentity } from "./session";
+import { MAX_HANDSHAKES, MAX_SESSIONS, PhoneHub } from "./hub";
+import { b64u, FrameKey, HANDSHAKE_TIMEOUT_MS, lp, PASSKEY_H3_TIMEOUT_MS, pemChain, PhoneSession, sessionKeys, type TlsIdentity } from "./session";
 import { certPin, deviceKey, pairTestPhone, TEST_ORIGIN, TEST_RP_ID, TestPhone } from "./testing";
 
 const dirs: string[] = [];
@@ -51,7 +51,7 @@ function setup(opts: { approvals?: string[]; tls?: TlsIdentity } = {}) {
       message: (_c, m) => got.push(m),
       closed: (c) => conns.splice(conns.indexOf(c), 1),
     },
-    isApproval: (id) => (opts.approvals ?? []).includes(id),
+    needsPasskey: (m) => (m.type === "user_reply" && (opts.approvals ?? []).includes(m.re as string) ? { id: m.re as string, text: m.text as string, re: m.re as string } : null),
     notice: (t) => notices.push(t),
     log: () => {},
     now: () => now,
@@ -144,6 +144,76 @@ describe("phone handshake", () => {
     // The new device key works.
     const again = await login(hub, new TestPhone({ workspace: "demo", device: { id: saved.id, key: phone.newDevice!.key } }));
     expect(again.state.closed).toBe(false);
+  });
+
+  test("the new device key takes the passkey's name; a bad name closes the session", async () => {
+    const { hub, devices } = setup();
+    const { passkey } = pairTestPhone(devices, "phone1");
+    pairTestPhone(devices, "tablet");
+    // Another phone's name: the device still gets the passkey's own name, so revoking "phone1" removes both.
+    const phone = new TestPhone({ workspace: "demo", passkey, name: "tablet" });
+    const l = await login(hub, phone);
+    const welcome = phone.open(l.out.shift()!);
+    expect(devices.device(welcome.deviceId as string)!.name).toBe("phone1");
+    expect(devices.list().devices.filter((d) => d.name === "tablet")).toHaveLength(1);
+    // Escape codes and long names are refused like at pairing.
+    for (const name of ["\u001b[31mred", "x".repeat(33), "-dash"]) {
+      const bad = await login(hub, new TestPhone({ workspace: "demo", passkey, name }));
+      expect(bad.state.closed).toBe(true);
+    }
+    const r = devices.revoke("phone1")!;
+    expect(r.passkeys.map((p) => p.id)).toEqual([passkey.id]);
+    expect(devices.list().devices.map((d) => d.name)).toEqual(["tablet"]);
+  });
+
+  test("a session ends when its device key expires", async () => {
+    const { hub, devices, notices } = setup();
+    const { device } = pairTestPhone(devices, "phone1", 60 / 86_400_000, Date.now()); // the key lives 60 ms
+    const l = await login(hub, new TestPhone({ workspace: "demo", device }));
+    expect(l.state.closed).toBe(false);
+    await until(() => l.state.closed, "closed at expiry");
+    expect(notices.at(-1)).toBe("Phone 'phone1' disconnected (LAN)");
+  });
+
+  test("the handshake has 10 s; a passkey H3 gets 60 s after H2", async () => {
+    expect(HANDSHAKE_TIMEOUT_MS).toBe(10_000);
+    expect(PASSKEY_H3_TIMEOUT_MS).toBe(60_000);
+    const { hub, devices } = setup();
+    const { device, passkey } = pairTestPhone(devices);
+    const start = (phone?: TestPhone) => {
+      const state = { closed: false, out: [] as Buffer[] };
+      const s = new PhoneSession(hub, { send: (b) => state.out.push(Buffer.from(b)), close: () => (state.closed = true) }, { viaPipe: false, handshakeMs: 40, passkeyMs: 200 });
+      if (phone) s.onBytes(phone.h1());
+      return state;
+    };
+    const silent = start();
+    const byDevice = start(new TestPhone({ workspace: "demo", device }));
+    const byPasskey = start(new TestPhone({ workspace: "demo", passkey }));
+    expect(byDevice.out).toHaveLength(1);
+    expect(byPasskey.out).toHaveLength(1);
+    await Bun.sleep(100);
+    // No H1, or a device key with no H3: closed at 40 ms. The passkey phone still has time.
+    expect(silent.closed).toBe(true);
+    expect(byDevice.closed).toBe(true);
+    expect(byPasskey.closed).toBe(false);
+    await until(() => byPasskey.closed, "passkey H3 timeout");
+  });
+
+  test("at most 4 sessions in the handshake at once; open sessions do not count", async () => {
+    const { hub, devices } = setup();
+    const { device } = pairTestPhone(devices);
+    const open = await login(hub, new TestPhone({ workspace: "demo", device }));
+    const idle = Array.from({ length: MAX_HANDSHAKES }, () => link(hub));
+    const extra = link(hub);
+    await Bun.sleep(1);
+    expect(JSON.parse(extra.out[0]!.toString())).toEqual({ t: "err", reason: "busy" });
+    expect(extra.state.closed).toBe(true);
+    expect(idle.every((l) => !l.state.closed && !l.out.length)).toBe(true);
+    // One idle socket goes: the next phone gets in and logs in.
+    idle[0]!.s.close();
+    const next = await login(hub, new TestPhone({ workspace: "demo", device }));
+    expect(next.state.closed).toBe(false);
+    expect(open.state.closed).toBe(false);
   });
 
   test("a passkey assertion with a wrong origin, without UV or with an old counter gets bad_signature", async () => {
