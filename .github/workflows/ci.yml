@@ -20,6 +20,10 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      - name: The committed web assets file is the empty stub
+        run: |
+          grep -q '= {};' src/web/assets.generated.ts || {
+            echo "src/web/assets.generated.ts must stay the empty stub in git (build output was committed)" >&2; exit 1; }
       - run: bun run typecheck:web
       - run: bun run build:web
       - run: bun test src
