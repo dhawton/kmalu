@@ -6,6 +6,7 @@ import Agent from "./Agent.vue";
 import Health from "./Health.vue";
 import Icon from "./Icon.vue";
 import IntakeTable from "./IntakeTable.vue";
+import Linked from "./Linked";
 import Project from "./Project.vue";
 import Overview from "./Overview.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
@@ -110,7 +111,7 @@ connect().then(route);
           <div class="sectionhead"><h2><Icon name="inbox" />Notices</h2></div>
           <div class="panel">
             <div v-for="(notice, index) in store.notices" :key="index" class="row between notice">
-              {{ notice.text }}<time :title="notice.at">{{ age(notice.at) }}</time>
+              <span><Linked :text="notice.text" /></span><time :title="notice.at">{{ age(notice.at) }}</time>
             </div>
           </div>
         </section>

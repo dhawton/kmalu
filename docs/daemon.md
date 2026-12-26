@@ -53,6 +53,9 @@ the running turn. A worker switch is also told to the orchestrator.
 Text typed in `kmalu view` while the agent works waits for the turn edge. The view shows it as a gray
 `queued you> ...` line. Ctrl-C stops the running turn, and the waiting text then runs at once.
 
+PR and issue references (`owner/repo#123`, GitHub PR or issue URLs, and `#123` when kmalu knows the agent's repo)
+are links: OSC 8 hyperlinks in `kmalu view` on a TTY without `NO_COLOR` or `TERM=dumb`, and links on the web page.
+
 The view's input line edits like a shell: Left, Right, Home, End, Delete, Ctrl-A/E/K/U/W, and Alt or Ctrl with Left
 or Right to move by word. Up and Down move between the lines of the input, then through what you sent. Enter on a
 recalled input that still waits changes it in the queue (`input` with its `id` and `replace`). If it already ran,

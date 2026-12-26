@@ -15,6 +15,30 @@ test("Markdown formats model text without interpreting HTML or executable links"
   expect(html).toContain('href="https://example.com"');
 });
 
+test("PR references in model text and notices are safe links; agent HTML stays text", async () => {
+  const { default: Linked } = await import("./Linked");
+  const { h } = await import("vue");
+  const html = await renderToString(Markdown({
+    text: "Fixed #12 in owner/repo#3 <script>alert(1)</script>, not `owner/repo#4`. **https://github.com/owner/repo/pull/5**",
+    repo: "owner/app",
+  }));
+  expect(html).toContain('<a class="link" href="https://github.com/owner/app/pull/12" target="_blank" rel="noopener noreferrer" title="https://github.com/owner/app/pull/12">#12</a>');
+  expect(html).toContain('href="https://github.com/owner/repo/pull/3" target="_blank" rel="noopener noreferrer"');
+  expect(html).toContain("<strong><a class=\"link\" href=\"https://github.com/owner/repo/pull/5\"");
+  expect(html).toContain(">owner/repo#5</a></strong>");
+  expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+  expect(html).not.toContain("<script>");
+  expect(html).toContain("<code>owner/repo#4</code>");
+
+  // A notice has no agent: a bare #12 stays text. A tricky reference cannot break out of the attribute.
+  const notice = await renderToString(h("div", [h(Linked, { text: 'kmalu: #12 merged owner/repo#7 "><img src=x onerror=alert(1)>' })]));
+  expect(notice).toContain("kmalu: #12 merged ");
+  expect(notice).not.toContain("pull/12");
+  expect(notice).toContain('href="https://github.com/owner/repo/pull/7"');
+  expect(notice).toContain("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;");
+  expect(notice).not.toContain("<img");
+});
+
 test("history replaces old turns, streamed chunks join and late events stay with their agent", () => {
   const agent = "orch";
   follow(agent);

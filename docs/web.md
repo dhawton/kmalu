@@ -2,6 +2,7 @@
 
 The daemon serves a web page for its workspace. The page shows the same agents, questions and live output as
 `kmalu view`, and you can type to agents and answer questions there. It runs inside the daemon: no other process.
+PR and issue references in agent text and notices open GitHub in a new tab.
 
 ## Open it
 

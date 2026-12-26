@@ -3,7 +3,9 @@
 import { join } from "node:path";
 import { watchUpdates, type UpdateCheck } from "../upgrade-check";
 import { encode, LineDecoder, PROTOCOL_VERSION, SOCKET_NAME, type ClientMessage, type DaemonMessage } from "../daemon/protocol";
+import type { ProjectRepos } from "../daemon/protocol";
 import { agentEvents, entryEvents, findAgent, headerEvent, isOrchestrator, questionEvent } from "./adapter";
+import { agentRepo } from "./links";
 import { LineEditor } from "./input";
 import { initialState, oneLine, reduce, type ViewEvent, type ViewState } from "./model";
 import { Screen, type ScreenOut } from "./screen";
@@ -51,6 +53,9 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
   let updateAvailable = false;
   /** The work queue's "Next: ..." line, or null. */
   let queueLine: string | null = null;
+  /** The projects' repos from the last status, and the agent's own repo when kmalu knows it. */
+  let projects: ProjectRepos[] = [];
+  let repo: string | null = null;
   let stopUpdates: (() => void) | undefined;
   let sock: Awaited<ReturnType<typeof Bun.connect>> | null = null;
   /** Counts connections, so a late event of a dead socket is ignored. */
@@ -95,6 +100,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       updateAvailable,
       reconnecting,
       queue: queueLine,
+      repo,
     });
   };
   /** The last notice shown, so the same notice from two sources (agent event and daemon) shows once. */
@@ -132,6 +138,8 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         }
         agentId = a.id;
         if (m.queue) queueLine = nextLine(m.queue);
+        if (m.projects) projects = m.projects;
+        repo = agentRepo(a, projects);
         const first = !state.header.role || state.header.role === "?";
         const ids = new Set(m.questions.map((q) => q.id));
         const closed: ViewEvent[] = state.questions.filter((q) => !ids.has(q.id)).map((q) => ({ kind: "question_closed", id: q.id }));
@@ -144,7 +152,10 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       }
       case "agents": {
         const a = findAgent(m.agents, o.agent);
-        if (a) apply([headerEvent(a)]);
+        if (a) {
+          repo = agentRepo(a, projects);
+          apply([headerEvent(a)]);
+        }
         break;
       }
       case "queue":

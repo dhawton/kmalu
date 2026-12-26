@@ -1,5 +1,5 @@
 import type { Header, Line, Question } from "./model";
-import { clean, clip, isTableRow, isTableSeparator, markdown, paint, table, wrap } from "./markdown";
+import { clean, clip, isTableRow, isTableSeparator, markdown, paint, table, wrap, type Links } from "./markdown";
 import { headerLine, idleFrames, questionBox } from "./render";
 
 const ESC = "\x1b[";
@@ -12,6 +12,8 @@ export interface ScreenOut {
   rows?: number;
   color: boolean;
   animateIdle?: boolean;
+  /** PR and issue references become OSC 8 hyperlinks. */
+  links?: boolean;
 }
 
 interface Panel {
@@ -26,6 +28,8 @@ interface Panel {
   updateAvailable?: boolean;
   /** The work queue's "Next: ..." line. Shown under the status line when there is room. */
   queue?: string | null;
+  /** The agent's GitHub repo ("owner/name") when kmalu knows it, so a bare "#123" can link. */
+  repo?: string | null;
 }
 
 /**
@@ -91,6 +95,7 @@ export class Screen {
   private idleTimer?: ReturnType<typeof setInterval>;
   private idleFrame?: number;
   private closed = false;
+  private repo: string | null = null;
   synced = false;
 
   /**
@@ -108,6 +113,11 @@ export class Screen {
   update(panel: Panel) {
     if (this.closed) return;
     this.panel = panel;
+    if ((panel.repo ?? null) !== this.repo) {
+      // Bare "#123" references now link differently: lay out the transcript again.
+      this.repo = panel.repo ?? null;
+      this.width = 0;
+    }
     if (this.out.animateIdle && panel.header.state === "idle" && !panel.reconnecting) {
       if (!this.idleTimer) {
         this.idleFrame = 0;
@@ -158,9 +168,14 @@ export class Screen {
     this.schedule();
   }
 
+  private get links(): Links {
+    return this.out.links ? { repo: this.repo } : null;
+  }
+
   // Cache completed lines at the current width. Only the unfinished line changes per token.
   private reflow(w: number) {
     const { color } = this.out;
+    const links = this.links;
     if (w !== this.width) {
       this.width = w;
       this.rows = this.banner ? this.banner.trimEnd().split("\n").filter(l => Bun.stringWidth(l) <= w) : [];
@@ -174,19 +189,19 @@ export class Screen {
         // A table that runs to the end may get more rows: frame() draws it fresh until it ends.
         if (t === "open") break;
         if (t) {
-          this.rows.push(...table(this.history.slice(this.rendered, t).map(l => l.text), w, color));
+          this.rows.push(...table(this.history.slice(this.rendered, t).map(l => l.text), w, color, links));
           this.rendered = t;
           continue;
         }
       }
       this.rendered++;
       if (style === "text") {
-        const block = markdown(text, w, color, this.fenced);
+        const block = markdown(text, w, color, this.fenced, links);
         this.rows.push(...block.rows);
         this.fenced = block.fenced;
       } else {
         this.fenced = false;
-        const lines = style === "tool" ? [clip(clean(text).replaceAll("\n", " "), w)] : wrap(text, w);
+        const lines = style === "tool" ? [clip(clean(text).replaceAll("\n", " "), w)] : wrap(text, w, links);
         for (const line of lines) this.rows.push(paint(line, styles[style], color));
       }
     }
@@ -210,8 +225,8 @@ export class Screen {
   private pending(w: number): string[] {
     const lines = this.history.slice(this.rendered).map(l => l.text);
     if (!lines.length) return [];
-    if (lines.length > 1 && isTableSeparator(lines[1]!)) return table(lines, w, this.out.color);
-    return lines.flatMap(l => markdown(l, w, this.out.color, false).rows);
+    if (lines.length > 1 && isTableSeparator(lines[1]!)) return table(lines, w, this.out.color, this.links);
+    return lines.flatMap(l => markdown(l, w, this.out.color, false, this.links).rows);
   }
 
   frame(): string[] {
@@ -222,7 +237,7 @@ export class Screen {
     const unread = Math.max(0, this.total - this.seen);
     const resized = w !== this.width;
     this.reflow(w);
-    const tail = [...this.pending(w), ...(partial ? markdown(partial, w, color, this.fenced).rows : [])];
+    const tail = [...this.pending(w), ...(partial ? markdown(partial, w, color, this.fenced, this.links).rows : [])];
     this.total = this.rows.length + tail.length;
     const count = question ? question.more + 1 : 0;
     const title = headerLine(header, w, count, reconnecting, this.idleFrame, this.panel.updateAvailable);

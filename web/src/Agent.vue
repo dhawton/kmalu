@@ -4,7 +4,9 @@ import { modelName } from "../../src/view/adapter";
 import { age, colors, current, grouped, isApproval, live as isLive, members, send, stateName, store } from "./store";
 import Approval from "./Approval.vue";
 import Icon from "./Icon.vue";
+import Linked from "./Linked";
 import Markdown from "./Markdown";
+import { agentRepo } from "../../src/view/links";
 import Planning from "./Planning.vue";
 import Question from "./Question.vue";
 
@@ -25,6 +27,8 @@ watch(() => {
     chat.value.scrollIntoView({ block: "end" });
   }
 });
+// Bare "#123" links only when kmalu knows the agent's repo.
+const repo = computed(() => agentRepo(current.value, store.spaces[workspace]?.projects ?? []));
 const questions = computed(() => (store.spaces[workspace]?.questions ?? []).filter(q => q.from === current.value?.id));
 const tools = computed(() => {
   const names = new Map<string, string>();
@@ -71,8 +75,8 @@ function submit() {
               <strong>{{ line.type === "user" ? "You" : line.model ?? current.id }}</strong>
               <time :title="line.ts">{{ age(line.ts) }}</time>
             </div>
-            <Markdown v-if="line.type === 'assistant'" :text="line.text" />
-            <p v-else>{{ line.text }}</p>
+            <Markdown v-if="line.type === 'assistant'" :text="line.text" :repo="repo" />
+            <p v-else><Linked :text="line.text" :repo="repo" /></p>
           </div>
           <details v-else-if="line.type === 'tool_call' || line.type === 'tool_result'" class="tool">
             <summary class="small sub">
@@ -82,15 +86,15 @@ function submit() {
             </summary>
             <code>{{ line.type === "tool_call" ? JSON.stringify(line.input, null, 2) : line.output }}</code>
           </details>
-          <div v-else-if="line.type === 'warning'" class="row flex small note amber"><Icon name="alert" />{{ line.message }}</div>
+          <div v-else-if="line.type === 'warning'" class="row flex small note amber"><Icon name="alert" /><span><Linked :text="line.message" :repo="repo" /></span></div>
           <div v-else-if="line.type === 'model_switch' || line.type === 'info'" class="row flex small note dim">
-            <Icon name="refresh" />{{ line.text }}
+            <Icon name="refresh" /><span><Linked :text="line.text" :repo="repo" /></span>
           </div>
           <div v-else-if="line.type === 'turn_end'" class="row flex small note" :class="line.stopReason === 'error' ? 'red' : 'dim'">
-            <i class="dot"></i>Turn {{ line.stopReason }} {{ line.error }}
+            <i class="dot"></i>Turn {{ line.stopReason }} <Linked :text="line.error ?? ''" :repo="repo" />
           </div>
         </template>
-        <div v-if="current.detail" class="row note" :class="colors[current.state]">{{ current.detail }}</div>
+        <div v-if="current.detail" class="row note" :class="colors[current.state]"><Linked :text="current.detail" :repo="repo" /></div>
         <template v-for="q in questions" :key="q.id">
           <Approval v-if="isApproval(q)" :approval="q" />
           <Question v-else :question="q" />

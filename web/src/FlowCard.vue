@@ -24,7 +24,7 @@ const href = computed(() => externalUrl(source.value?.url) ?? externalUrl(q.valu
         <Icon :name="source.kind" :size="14" />{{ source.number ? "#" + source.number : q?.id }}
       </span>
       <span v-else-if="q">{{ q.id }}</span>
-      <a v-if="q?.pr && q.pr.url !== source?.url" class="link purple" :href="externalUrl(q.pr.url)" :title="q.pr.repo">
+      <a v-if="q?.pr && q.pr.url !== source?.url" class="link purple" :href="externalUrl(q.pr.url)" :title="q.pr.repo" target="_blank" rel="noopener noreferrer">
         <Icon name="pr" :size="14" />#{{ q.pr.number }}
       </a>
       <span v-if="q?.state === 'review'" class="badge purple">Review</span>
