@@ -115,7 +115,8 @@ Away from the LAN it goes through the relay pipe (see "Relay pipe"). Both carry 
   connects again. A revoke closes it at once.
 - At most 16 sessions are open (logged in) at once. One more gets `busy`.
 - At most 4 sessions may be in the handshake at once, apart from the open ones. One more gets `busy` at once. The
-  phone has 10 seconds to finish the handshake. So sockets that never log in cannot fill the 16 places.
+  phone has 10 seconds to finish the handshake, so sockets that never log in cannot fill the 16 places. With the
+  passkey (H1 has `cred`), it has 60 seconds after H2 for H3, because the person must unlock the passkey first.
 
 ### Approvals need the passkey
 

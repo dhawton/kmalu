@@ -8,7 +8,7 @@ import type { Conn } from "../daemon/server";
 import { selfSigned } from "../web/tls";
 import { Devices } from "./devices";
 import { MAX_HANDSHAKES, MAX_SESSIONS, PhoneHub } from "./hub";
-import { b64u, FrameKey, HANDSHAKE_TIMEOUT_MS, lp, pemChain, sessionKeys, type TlsIdentity } from "./session";
+import { b64u, FrameKey, HANDSHAKE_TIMEOUT_MS, lp, PASSKEY_H3_TIMEOUT_MS, pemChain, PhoneSession, sessionKeys, type TlsIdentity } from "./session";
 import { certPin, deviceKey, pairTestPhone, TEST_ORIGIN, TEST_RP_ID, TestPhone } from "./testing";
 
 const dirs: string[] = [];
@@ -175,8 +175,31 @@ describe("phone handshake", () => {
     expect(notices.at(-1)).toBe("Phone 'phone1' disconnected (LAN)");
   });
 
-  test("at most 4 sessions in the handshake at once; open sessions do not count", async () => {
+  test("the handshake has 10 s; a passkey H3 gets 60 s after H2", async () => {
     expect(HANDSHAKE_TIMEOUT_MS).toBe(10_000);
+    expect(PASSKEY_H3_TIMEOUT_MS).toBe(60_000);
+    const { hub, devices } = setup();
+    const { device, passkey } = pairTestPhone(devices);
+    const start = (phone?: TestPhone) => {
+      const state = { closed: false, out: [] as Buffer[] };
+      const s = new PhoneSession(hub, { send: (b) => state.out.push(Buffer.from(b)), close: () => (state.closed = true) }, { viaPipe: false, handshakeMs: 40, passkeyMs: 200 });
+      if (phone) s.onBytes(phone.h1());
+      return state;
+    };
+    const silent = start();
+    const byDevice = start(new TestPhone({ workspace: "demo", device }));
+    const byPasskey = start(new TestPhone({ workspace: "demo", passkey }));
+    expect(byDevice.out).toHaveLength(1);
+    expect(byPasskey.out).toHaveLength(1);
+    await Bun.sleep(100);
+    // No H1, or a device key with no H3: closed at 40 ms. The passkey phone still has time.
+    expect(silent.closed).toBe(true);
+    expect(byDevice.closed).toBe(true);
+    expect(byPasskey.closed).toBe(false);
+    await until(() => byPasskey.closed, "passkey H3 timeout");
+  });
+
+  test("at most 4 sessions in the handshake at once; open sessions do not count", async () => {
     const { hub, devices } = setup();
     const { device } = pairTestPhone(devices);
     const open = await login(hub, new TestPhone({ workspace: "demo", device }));

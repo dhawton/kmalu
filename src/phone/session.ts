@@ -32,6 +32,8 @@ const MAX_HANDSHAKE = 64 * 1024;
 export const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 /** How long the phone may take to finish the handshake (contract section 9). */
 export const HANDSHAKE_TIMEOUT_MS = 10_000;
+/** A passkey H3 (H1 had `cred`) may come this long after H2: the person must unlock the passkey first. */
+export const PASSKEY_H3_TIMEOUT_MS = 60_000;
 
 export type ErrReason = "unknown_device" | "device_expired" | "bad_signature" | "revoked" | "busy";
 
@@ -217,7 +219,7 @@ export class PhoneSession {
   private timer?: ReturnType<typeof setTimeout>;
   identity?: PhoneIdentity;
 
-  constructor(private host: SessionHost, private transport: Transport, readonly opts: { viaPipe: boolean; ttlMs?: number; handshakeMs?: number; now?: () => number }) {
+  constructor(private host: SessionHost, private transport: Transport, readonly opts: { viaPipe: boolean; ttlMs?: number; handshakeMs?: number; passkeyMs?: number; now?: () => number }) {
     this.timer = setTimeout(() => this.close(), opts.handshakeMs ?? HANDSHAKE_TIMEOUT_MS);
   }
 
@@ -328,6 +330,11 @@ export class PhoneSession {
     this.sigD = ecdsaSign(tls.key, this.th2);
     this.state = "h3";
     this.transport.send(Buffer.from(JSON.stringify({ t: "h2", e: b64u(eD), n: b64u(nD), ws, chain: tls.chain.map(b64u), sig: b64u(this.sigD) })));
+    if (this.h1.cred !== null) {
+      // A passkey H3 needs the person: more time, counted from H2.
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.close(), this.opts.passkeyMs ?? PASSKEY_H3_TIMEOUT_MS);
+    }
   }
 
   private onH3(raw: Buffer) {
