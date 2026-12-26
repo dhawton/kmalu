@@ -326,6 +326,15 @@ export type ClientMessage =
    * off, the plan file is not saved and no `force`).
    */
   | { type: "plan_done"; force?: boolean }
+  /**
+   * CLI only (`kmalu pair`): a one-time pairing code for a phone (docs/phone.md). `name`: the name of the phone.
+   * Answered with `phone_pair_code`, or `error` (phone off, no LAN listener, name taken).
+   */
+  | { type: "phone_pair_code"; name?: string }
+  /** CLI only (`kmalu devices`): the paired passkeys and device keys. Answered with `devices`. */
+  | { type: "devices_list" }
+  /** CLI only (`kmalu devices revoke`): remove the passkeys and devices with this name. Answered with `devices_revoked` or `error`. */
+  | { type: "devices_revoke"; name: string }
   // tool relay
   /** The tools of the relay's agent. Answered with `tools`. */
   | { type: "tools_list"; id: string }
@@ -348,6 +357,16 @@ export interface WebCertificate {
   names: string[];
   daysLeft: number;
   error?: string;
+}
+
+/** One paired passkey or device key, as `kmalu devices` shows it. Never key material. */
+export interface PhoneEntry {
+  name: string;
+  /** ISO times. */
+  created: string;
+  lastUsed: string | null;
+  /** Device keys only. */
+  expires?: string;
 }
 
 export type DaemonMessage =
@@ -377,6 +396,10 @@ export type DaemonMessage =
   | { type: "metrics"; metrics: Metrics }
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string; certificate?: WebCertificate; alternatives?: string[]; wildcard?: string }
+  /** A pairing code for `phone_pair_code`. `host`: the LAN page as `<host>:<port>`. `url`: the QR payload. */
+  | { type: "phone_pair_code"; host: string; code: string; name: string; url: string; expires: string }
+  | { type: "devices"; passkeys: PhoneEntry[]; devices: PhoneEntry[] }
+  | { type: "devices_revoked"; name: string; passkeys: number; devices: number }
   | { type: "tools"; id: string; tools: ToolInfo[] }
   | { type: "tool_result"; id: string; text: string; isError?: boolean }
   /** Web page only: the state of a grouped workspace changed (the web server sends it, not a daemon). */

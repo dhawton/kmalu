@@ -60,6 +60,8 @@ export function isExpired(device: Pick<Device, "expires">, now = Date.now()): bo
 
 export class Devices {
   private data?: DevicesFile;
+  /** Made in memory, not saved yet: reading the list never makes the file. */
+  private fresh = false;
   private listeners = new Set<(r: Revoked) => void>();
 
   constructor(readonly file: string, private opts: { now?: () => number; log?: (line: string) => void } = {}) {}
@@ -74,7 +76,9 @@ export class Devices {
 
   /** The WebAuthn user id (b64u). Made and saved on first use. */
   get userId(): string {
-    return this.load().userId;
+    const d = this.load();
+    if (this.fresh) this.save();
+    return d.userId;
   }
 
   /** A copy of the passkeys and devices. */
@@ -181,11 +185,12 @@ export class Devices {
       }
     }
     this.data = data ?? { v: 1, userId: randomBytes(32).toString("base64url"), passkeys: [], devices: [] };
-    if (!data) this.save();
+    this.fresh = !data;
     return this.data;
   }
 
   private save() {
+    this.fresh = false;
     const tmp = `${this.file}.${process.pid}.tmp`;
     writeFileSync(tmp, `${JSON.stringify(this.data, null, 2)}\n`, { mode: 0o600 });
     renameSync(tmp, this.file);

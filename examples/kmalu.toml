@@ -50,6 +50,12 @@ access = "tools"                   # "full": the orchestrator runs commands and 
 # listen = "127.0.0.1:3860"        # default; the next free port up to 3869 if 3860 is taken. "off": no web page
                                    # only 127.0.0.1, [::1] or localhost for now (LAN needs TLS, a later version)
 
+[phone]                            # pair a phone app with a passkey (docs/phone.md); needs a LAN listener in [web]
+enabled     = false
+rp_id       = "relay.example.com"  # WebAuthn relying party id: the host that serves the app's assetlinks.json
+app_origins = ["android:apk-key-hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]   # made up: the app's signing cert hash
+device_days = 30                   # device key lifetime
+
 [guards]
 outward_actions = "allow"          # "ask": every GitHub, mail or issue write waits for a human
 
