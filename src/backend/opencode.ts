@@ -128,7 +128,8 @@ export class OpencodeBackend extends CliBackend {
   protected async prompt(text: string) {
     try {
       const result = await this.wire.call("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] });
-      if (result.stopReason === "refusal") this.emit({ type: "error", reason: "refused", message: "Prompt refused" });
+      // ACP "refusal": the model would not answer this prompt. That is about the content, not the model or the region.
+      if (result.stopReason === "refusal") this.emit({ type: "error", reason: "content_refused", message: "Prompt refused" });
       else this.emit({ type: "turn_end", stopReason: result.stopReason === "cancelled" ? "interrupted" : "done",
         usage: result.usage && { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens } });
     } catch (e) {

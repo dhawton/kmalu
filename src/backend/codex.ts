@@ -2,10 +2,20 @@ import { realpathSync } from "node:fs";
 import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
 
-function failure(error: any): Failure {
+/**
+ * OpenAI's safety filter refused the content, not the model or the account: the codexErrorInfo codes for that
+ * (`codex app-server generate-ts`), and the words when the code is missing ("This content was flagged for possible
+ * cybersecurity risk").
+ */
+const CONTENT_CODES = new Set(["cyberPolicy", "bioPolicy"]);
+const CONTENT_FLAGGED = /flagged for possible [\w -]*risk|\bcyber_policy\b|content (?:was |has been )?flagged/i;
+
+export function failure(error: any): Failure {
   const info = error?.codexErrorInfo ?? error?.data?.codexErrorInfo;
   const code = typeof info === "string" ? info : Object.keys(info ?? {})[0] ?? "";
-  const reason = code === "rateLimitExceeded" ? "rate_limit"
+  const message = typeof error?.message === "string" ? error.message : "";
+  const reason = CONTENT_CODES.has(code) || CONTENT_FLAGGED.test(message) ? "content_refused"
+    : code === "rateLimitExceeded" ? "rate_limit"
     : /usageLimitExceeded|spendLimit/i.test(code) ? "quota"
     : /overloaded/i.test(code) ? "rate_limit"
     : /connection|disconnected|internalServerError/i.test(code) ? "crash"

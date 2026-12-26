@@ -60,7 +60,7 @@ export interface BackendHealth {
   backend: "codex" | "claude" | "opencode";
   provider: string;
   ok: boolean;
-  /** Why not ok: rate_limit, quota, out_of_credits, auth, crash, timeout, refused, other. */
+  /** Why not ok: rate_limit, quota, out_of_credits, auth, crash, timeout, refused, content_refused, other. */
   reason?: string;
   detail?: string;
   /** When the limit resets, if the backend says (ISO). */

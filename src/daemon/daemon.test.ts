@@ -276,6 +276,54 @@ describe("daemon", () => {
     await until(() => toldOrch(d, fakes).includes("now Sol"), "orchestrator told about the switch");
   });
 
+  test("a content refusal moves only that agent, for its current task; a follow-up after done starts on the first model again", async () => {
+    const config = workspace();
+    const flagged = "This content was flagged for possible cybersecurity risk.";
+    let refusals = 0;
+    const worker: Brain = async (t) => {
+      // Sonnet refuses anything about the security validation; it is healthy for other work.
+      if (t.spec.key === "sonnet" && t.input.includes("SECVAL")) {
+        refusals++;
+        t.fail("content_refused", flagged);
+      }
+      await t.call("report", { kind: "done", text: `${t.agent} done on ${t.spec.key}` });
+    };
+    const fakes = new FakeAgents({
+      "*worker": worker,
+      [ORCH]: async (t) => {
+        if (t.input.includes("follow up")) await t.call("order", { to: "app-5", text: "Make these changes to the SECVAL report." });
+      },
+    });
+    const first = await start(config, fakes);
+    const done = (d: Daemon, text: string) => d.bus.log.read().filter((e) => e.kind === "report" && e.text === text).length;
+    const switches = (d: Daemon) => d.runners.get("app-5")!.store.read().flatMap((e) => (e.type === "model_switch" ? [e.text] : []));
+
+    await first.d.host.taskStart({ project: "app", brief: "Run the SECVAL security validation.", id: "app-5" });
+    await until(() => done(first.d, "app-5 done on sol") === 1, "the task finished on the next model");
+    expect(switches(first.d)).toEqual([`kmalu: app-5 Sonnet refused the content (${flagged}), now Sol for this task`]);
+    // No global cooldown: another agent still gets Sonnet.
+    expect(first.d.router.activeCooldowns()).toEqual([]);
+    await first.d.host.taskStart({ project: "app", brief: "Write docs.", id: "app-6" });
+    await until(() => done(first.d, "app-6 done on sonnet") === 1, "the other agent ran on Sonnet");
+
+    // A restart keeps the refusal of the open task.
+    await first.d.runners.get("app-5")!.whenIdle();
+    await first.d.stop();
+    running.splice(running.indexOf(first.d), 1);
+    const second = await start(config, fakes);
+    const sonnet = second.d.router.candidates({ chain: "build" }).find((c) => c.spec.key === "sonnet")!;
+    expect(second.d.router.blocked(sonnet, "app-5")).toBe("content_refused");
+    expect(second.d.router.blocked(sonnet, "app-6")).toBeUndefined();
+
+    // The orchestrator's follow-up after the done report starts on Sonnet again, which refuses again: same fallback.
+    second.d.userInput(ORCH, "follow up with app-5");
+    await until(() => done(second.d, "app-5 done on sol") === 2, "the follow-up finished on the next model");
+    expect(refusals).toBe(2);
+    // (After a restart the first turn picks a model with no switch line; the router test checks "task done, now ...".)
+    expect(switches(second.d).slice(1)).toEqual([`kmalu: app-5 Sonnet refused the content (${flagged}), now Sol for this task`]);
+    expect(second.d.router.activeCooldowns()).toEqual([]);
+  });
+
   test("a daemon restart restores an open ask, and the answer reaches the worker as a message", async () => {
     const config = workspace();
     const fakes = new FakeAgents({

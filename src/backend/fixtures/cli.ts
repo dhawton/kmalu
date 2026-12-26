@@ -109,6 +109,12 @@ for await (const line of console) {
         input: { body: "hi" }, decision_reason: "Your organization requires approval for this tool", tool_use_id: "t1" } });
       continue;
     }
+    if (message.content === "refusal") {
+      // The model refused the content: stop_reason "refusal" on the assistant frame.
+      send({ type: "assistant", message: { stop_reason: "refusal", stop_details: { category: "cyber" }, content: [] } });
+      send({ type: "result", is_error: false });
+      continue;
+    }
     if (message.content === "ok") {
       send({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } });
       send({ type: "assistant", message: { content: [{ type: "tool_use", id: "1", name: "ping", input: {} }] } });
@@ -212,7 +218,11 @@ for await (const line of console) {
         }
       } else if (text === "wait") notify("item/agentMessage/delta", { delta: "start" });
       else if (text === "crash") process.exit(1);
-      else {
+      else if (text === "flagged") {
+        // A content refusal with no specific code: only the words say what it is.
+        notify("error", { error: { message: "This content was flagged for possible cybersecurity risk.", codexErrorInfo: "other" }, willRetry: false });
+        finish("failed");
+      } else {
         notify("error", { error: { codexErrorInfo: "rateLimitExceeded" }, willRetry: true });
         notify("error", { error: { codexErrorInfo: text }, willRetry: false });
         finish("failed");
@@ -286,7 +296,8 @@ for await (const line of console) {
         send({ jsonrpc: "2.0", id: "perm", method: "session/request_permission", params: { options: [
           { kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "no" }, { kind: "allow_once", optionId: "yes" },
         ] } });
-      } else if (text === "ok") {
+      } else if (text === "refusal") reply({ stopReason: "refusal" });
+      else if (text === "ok") {
         update({ sessionUpdate: "tool_call", toolCallId: "1", title: "execute", rawInput: {} });
         update({ sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed", rawOutput: "pong" });
         reply({ stopReason: "end_turn" });

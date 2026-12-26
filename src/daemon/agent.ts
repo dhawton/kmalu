@@ -217,6 +217,9 @@ export class AgentRunner {
   /** One request, on as many models as it takes (each switch hands over to the next model). */
   private async turn(input: Input) {
     const { router } = this.host;
+    // A new prompt (not the retry after a switch below) may start a new task for content refusals: for a worker or
+    // reviewer, the first prompt after its done report; for the orchestrator, a message from the user.
+    if (this.role === "orchestrator" ? input.source === "user" && router.newTask(this.id) : router.newPrompt(this.id)) this.host.save();
     let text = input.text;
     let record = true;
     for (let attempt = 0; attempt < 8 && !this.stopped; attempt++) {
@@ -300,6 +303,8 @@ export class AgentRunner {
         if (e.type === "error") {
           failure = e;
           for (const r of router.fail(this.id, e)) this.host.notice(r.text);
+          // The refusal is kept for this agent's task: a restart mid-task keeps it.
+          if (e.reason === "content_refused") this.host.save();
         }
         if (e.type === "turn_end") this.host.emit(this.id, { type: "turn_end", stopReason: e.stopReason });
         else if (e.type === "error") this.host.emit(this.id, { type: "turn_end", stopReason: "error", error: `${e.reason}: ${e.message}` });

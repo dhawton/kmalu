@@ -18,7 +18,7 @@ kmalu plan start|done  start or end planning mode (see "Planning mode")
 |---|---|
 | `daemon.lock` | Profile lock (flock). A second daemon for the same workspace is refused. |
 | `daemon.sock` | Unix socket, mode 0600. Protocol: `src/daemon/protocol.ts` (NDJSON, versioned). |
-| `daemon-state.json` | Agents, tasks, backend session ids, waiting messages, approved PR numbers. Mode 0600. |
+| `daemon-state.json` | Agents, tasks, backend session ids, content refusals per agent, waiting messages, approved PR numbers. Mode 0600. |
 | `messages.jsonl` | The hash-chained message log. Open asks and open questions are rebuilt from it after a restart. |
 | `sessions/<agent>.jsonl` | kmalu's own transcript per agent (and its stored summary). |
 | `router-state.json` | Route and request windows. |
@@ -40,7 +40,8 @@ Each agent has one loop (`src/daemon/agent.ts`):
    input is a hand-over (system prompt, stored summary, last turns from kmalu's transcript).
 3. The turn runs through `runTurn` (same-model retry). Every event goes to the transcript and to the views.
 4. Only the final error goes to `router.fail`. A failed or malformed tool call never switches the model: the model
-   reads the error and tries again.
+   reads the error and tries again. A content refusal moves only this agent, for its current task, with no global
+   cooldown (`retry.md`, "Content refusals").
 5. A backend tool call with no result after `daemon.tool_timeout_minutes` (default 20) stops the turn. kmalu's own
    `ask` is not counted: it waits for the orchestrator on purpose.
 6. A request that finds no model left is held. The agent is marked failed and the orchestrator is told. When a model

@@ -212,6 +212,104 @@ describe("router: fallback", () => {
   });
 });
 
+describe("router: content refusals", () => {
+  const flagged = "This content was flagged for possible cybersecurity risk.";
+  const refuse = (spec: ModelSpec) => (spec.key === "astra" ? [err("content_refused", { message: flagged })] : []);
+
+  test("only that agent moves, with no global cooldown; the notice says it is for this task", async () => {
+    const c = clock();
+    const log: SwitchRecord[] = [];
+    const router = new Router(workOnly(), { now: c.now, log: (r) => log.push(r) });
+    router.assign("a", { chain: "ui" }); // astra, sonnet
+    router.assign("b", { chain: "ui" });
+    expect((await turn(router, "a", refuse)).spec!.key).toBe("astra");
+    expect(router.activeCooldowns()).toEqual([]);
+    const next = await turn(router, "a");
+    expect(next.spec!.key).toBe("sonnet");
+    expect(next.notices.map((n) => n.text)).toEqual([`kmalu: a Astra refused the content (${flagged}), now Sonnet for this task`]);
+    expect(log.map((r) => r.reason)).toEqual(["content_refused"]);
+    // Other agents keep Astra.
+    expect((await turn(router, "b")).spec!.key).toBe("astra");
+    expect(router.pick({ chain: "ui" })!.spec.key).toBe("astra");
+    expect(router.pick({ chain: "ui" }, "a")!.spec.key).toBe("sonnet");
+    // It lasts for the task, not for cooldown_minutes.
+    c.advance(60 * MIN);
+    expect((await turn(router, "a")).spec!.key).toBe("sonnet");
+    // A new assignment (planning, escalation) is not a new task.
+    router.assign("a", { chain: "ui" }, "route");
+    expect((await turn(router, "a")).spec!.key).toBe("sonnet");
+    // markFailed (a health check, a backend that did not start) never cools a model for a content refusal.
+    router.markFailed({ key: "astra", provider: "openai" }, { reason: "content_refused" });
+    expect(router.activeCooldowns()).toEqual([]);
+  });
+
+  test("a new prompt clears it only after a done report; a refusal again falls back again", async () => {
+    const router = new Router(workOnly());
+    router.assign("a", { chain: "ui" });
+    await turn(router, "a", refuse);
+    expect((await turn(router, "a")).spec!.key).toBe("sonnet");
+    // A new prompt in the middle of the task (an answer, a reminder) keeps the block.
+    expect(router.newPrompt("a")).toBe(false);
+    expect((await turn(router, "a")).spec!.key).toBe("sonnet");
+
+    router.taskDone("a");
+    expect(router.newPrompt("a")).toBe(true);
+    const back = await turn(router, "a", refuse);
+    expect(back.spec!.key).toBe("astra");
+    expect(back.notices.map((n) => n.text)).toEqual(["kmalu: a Sonnet task done, now Astra"]);
+    const again = await turn(router, "a");
+    expect(again.spec!.key).toBe("sonnet");
+    expect(again.notices.map((n) => n.text)).toEqual([`kmalu: a Astra refused the content (${flagged}), now Sonnet for this task`]);
+    // The done mark was used up: the next prompt keeps the new block.
+    expect(router.newPrompt("a")).toBe(false);
+    expect((await turn(router, "a")).spec!.key).toBe("sonnet");
+  });
+
+  test("a new task clears it, also under the same agent id", async () => {
+    const router = new Router(workOnly());
+    router.assign("a", { chain: "ui" });
+    await turn(router, "a", refuse);
+    expect(router.newTask("a")).toBe(true);
+    expect((await turn(router, "a")).spec!.key).toBe("astra");
+
+    await turn(router, "a", refuse);
+    router.remove("a");
+    router.assign("a", { chain: "ui" });
+    expect((await turn(router, "a")).spec!.key).toBe("astra");
+  });
+
+  test("every model refused: the normal no-model-left path", async () => {
+    const router = new Router(workOnly());
+    router.assign("a", { chain: "ui" });
+    await turn(router, "a", () => [err("content_refused", { message: flagged })]);
+    await turn(router, "a", () => [err("content_refused", { message: "Prompt refused" })]);
+    const plan = router.beforeTurn("a");
+    expect(plan.ok).toBe(false);
+    if (plan.ok) return;
+    expect(plan.notice.text).toBe("kmalu: a Sonnet refused the content (Prompt refused), no model left");
+    expect(plan.why).toEqual(["astra: refused the content", "sonnet: refused the content"]);
+    expect(router.activeCooldowns()).toEqual([]);
+  });
+
+  test("saved refusals come back after a restart", async () => {
+    const router = new Router(workOnly());
+    router.assign("a", { chain: "ui" });
+    expect(router.refusals("a")).toBeUndefined();
+    await turn(router, "a", refuse);
+    router.taskDone("a");
+    const saved = JSON.parse(JSON.stringify(router.refusals("a")));
+    expect(saved).toEqual({ targets: { "astra@openai": flagged }, done: true });
+
+    const after = new Router(workOnly());
+    after.assign("a", { chain: "ui" });
+    after.restoreRefusals("a", saved);
+    expect((await turn(after, "a")).spec!.key).toBe("sonnet");
+    // The done mark came back too: the follow-up starts on Astra.
+    expect(after.newPrompt("a")).toBe(true);
+    expect((await turn(after, "a")).spec!.key).toBe("astra");
+  });
+});
+
 describe("router: planning mode", () => {
   test("the plan chain falls back to the orchestrator chain; the reassignment keeps the model to the turn edge and names the reason", async () => {
     const config = workOnly();
