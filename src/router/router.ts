@@ -67,6 +67,21 @@ const REASON_TEXT: Record<SwitchReason, string> = {
 interface Block {
   until: number;
   reason: SwitchReason;
+  /** The backend's own words, short (see `brief`). */
+  detail?: string;
+}
+
+const DETAIL_MAX = 120;
+
+/**
+ * One short line from a backend error for a switch notice: no escape codes, one line, at most DETAIL_MAX characters.
+ * Undefined when it adds nothing to the reason (empty, or only the reason code or its notice text).
+ */
+export function brief(message: string | undefined, reason: SwitchReason): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  const line = (message ?? "").replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\s+/g, " ").trim();
+  if (!line || line === reason || line.toLowerCase() === REASON_TEXT[reason]) return undefined;
+  return line.length > DETAIL_MAX ? `${line.slice(0, DETAIL_MAX - 1).trimEnd()}…` : line;
 }
 
 interface AgentState {
@@ -143,6 +158,12 @@ export class Router {
     return undefined;
   }
 
+  /** " (the backend's words)" when the candidate cools down for this reason and the error said more; else "". */
+  private detail(c: Candidate, reason: SwitchReason): string {
+    const b = this.cooldowns.get(target(c.spec));
+    return b?.detail && b.reason === reason ? ` (${b.detail})` : "";
+  }
+
   /** Models that are cooling down or unhealthy now, with the time they come back (unhealthy with no time: none). */
   activeCooldowns(): { model: string; provider: string; until?: number; reason: SwitchReason | FailReason }[] {
     const now = this.now();
@@ -188,7 +209,7 @@ export class Router {
       const reason = prev ? (this.blocked(prev) ?? "other") : "other";
       const from = prev ? prev.name : "-";
       const text = prev
-        ? `kmalu: ${agent} ${prev.name} ${REASON_TEXT[reason]}, no model left`
+        ? `kmalu: ${agent} ${prev.name} ${REASON_TEXT[reason]}${this.detail(prev, reason)}, no model left`
         : `kmalu: ${agent} no model available for ${st.assignment.model ?? st.assignment.chain}`;
       const notice = this.record({ kind: "model_switch", agent, from, to: null, reason, text });
       st.current = undefined;
@@ -202,7 +223,7 @@ export class Router {
       return { ok: true, candidate: next };
     }
     const reason: SwitchReason = reassigned ?? this.blocked(prev) ?? (next.index < prev.index ? "cooldown_over" : "route");
-    const text = `kmalu: ${agent} ${prev.name} ${REASON_TEXT[reason]}, now ${next.name}`;
+    const text = `kmalu: ${agent} ${prev.name} ${REASON_TEXT[reason]}${this.detail(prev, reason)}, now ${next.name}`;
     return { ok: true, candidate: next, notice: this.record({ kind: "model_switch", agent, from: prev.spec.key, to: next.spec.key, reason, text }) };
   }
 
@@ -221,7 +242,8 @@ export class Router {
   markFailed(spec: Pick<ModelSpec, "key" | "provider">, info: FailInfo): SwitchRecord[] {
     if (info.reason === "out_of_credits" && spec.provider === "openrouter") return this.spendOpenrouter();
     const until = info.resetsAt?.getTime() ?? this.now() + Math.max(this.cooldownMs, info.retryAfterMs ?? 0);
-    const block = { until, reason: info.label ?? info.reason };
+    const reason = info.label ?? info.reason;
+    const block: Block = { until, reason, detail: brief(info.message, reason) };
     if (info.reason === "auth") {
       // A login covers every model of the provider.
       for (const key of Object.keys(this.config.models.roster)) this.cooldowns.set(target({ key, provider: spec.provider }), block);
