@@ -22,6 +22,9 @@ const USAGE = `usage:
   kmalu stop [dir]                           stop the daemon and all its agents
   kmalu restart [dir]                        restart the daemon on the installed binary; agents and asks come back
   kmalu web [dir] [--no-open]                open the web page (a one-time login link; needs the daemon)
+  kmalu pair [dir] [--name <name>]           pair a phone: a one-time code and QR (needs the daemon and [phone])
+  kmalu devices [dir]                        list paired phones (passkeys and device keys)
+  kmalu devices revoke <name> [dir]          remove a phone's passkey and device keys, close its sessions
   kmalu plan start "<topic>" [--file x.md] [dir]  start planning mode with the orchestrator (needs the daemon)
   kmalu plan done [--force] [dir]            end planning mode: start the work, or drop the plan with --force
   kmalu daemon [dir]                         run the daemon in the foreground (one per workspace)
@@ -119,6 +122,14 @@ export async function main(argv: string[], out = console.log, err = console.erro
     case "web": {
       const { webMain } = await import("./web/command");
       return webMain(rest, out, err);
+    }
+    case "pair": {
+      const { pairMain } = await import("./phone/command");
+      return pairMain(rest, out, err);
+    }
+    case "devices": {
+      const { devicesMain } = await import("./phone/command");
+      return devicesMain(rest, out, err);
     }
     case "plan": {
       const { planMain } = await import("./daemon/command");

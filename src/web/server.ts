@@ -12,6 +12,7 @@ import { allowedClients, canonicalIP, isLoopback } from "./ip";
 import { acceptsHost, bracket, linuxPortFix, MACOS_LOW_PORT, webNames, type ListenPlan } from "./listen";
 import { Renewal } from "./renew";
 import { certificateInfo, webTLS, type TlsPair } from "./tls";
+import { spkiPin, type PairContext, type PairReply } from "../phone/pair";
 
 /** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
 export interface WebBridge {
@@ -46,7 +47,18 @@ export interface WebOptions {
   log: (line: string) => void;
   assets?: Record<string, { file: string; type: string }>;
   now?: () => number;
+  /** Phone pairing (`[phone] enabled`). Its routes exist only on a LAN (HTTPS) listener. */
+  phone?: PhoneRoutes;
 }
+
+/** `POST /phone/pair/start` and `/phone/pair/finish` (docs/phone.md). */
+export interface PhoneRoutes {
+  start(body: unknown, ctx: PairContext): Promise<PairReply>;
+  finish(body: unknown, ctx: PairContext): Promise<PairReply>;
+}
+
+/** Max size of a pairing request body. */
+const MAX_PAIR_BODY = 64 * 1024;
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
 export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done"]);
@@ -226,7 +238,12 @@ export class WebServer {
     });
   }
 
-  private fetch(req: Request, server: Server<WsData>): Response | undefined {
+  /** b64u SHA-256 of the active TLS leaf's SPKI (the phone's `certPin`). */
+  get certPin(): string | undefined {
+    return this.active && spkiPin(this.active.x509.publicKey.export({ type: "spki", format: "der" }));
+  }
+
+  private fetch(req: Request, server: Server<WsData>): Response | Promise<Response> | undefined {
     const peer = server.requestIP(req)?.address ?? "";
     const ip = canonicalIP(this.opts.clientAddress?.(peer) ?? peer);
     if (!ip || (this.allows && !this.allows(ip))) {
@@ -244,6 +261,12 @@ export class WebServer {
     const respond = (res: Response) => secure(res, host, tls);
     const url = new URL(req.url);
     const path = url.pathname;
+    // The phone app is no browser: no cookie and no Origin check. LAN (HTTPS) only; `allow` and the host check apply.
+    if (path === "/phone/pair/start" || path === "/phone/pair/finish") {
+      if (!tls || !this.opts.phone) return respond(json(404, { error: "not found" }));
+      if (req.method !== "POST") return respond(json(405, { error: "method not allowed" }));
+      return this.pair(req, path.endsWith("/start") ? "start" : "finish", host).then(respond);
+    }
     const isRead = req.method === "GET" || req.method === "HEAD";
     const origin = req.headers.get("origin");
     const expected = new URL(`${tls ? "https" : "http"}://${host}`).origin;
@@ -281,6 +304,29 @@ export class WebServer {
     }
     if (!isRead) return respond(text(405, "Method not allowed.\n"));
     return respond(this.asset(path));
+  }
+
+  /** A request that reaches this listener never came through the relay pipe: `viaPipe` is false here. */
+  private async pair(req: Request, step: "start" | "finish", host: string): Promise<Response> {
+    const phone = this.opts.phone!;
+    const bad = json(400, { error: step === "start" ? "bad_code" : "bad_credential" });
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_PAIR_BODY) return bad;
+    let body: unknown;
+    try {
+      const raw = await req.text();
+      if (raw.length > MAX_PAIR_BODY) return bad;
+      body = JSON.parse(raw);
+    } catch {
+      return bad;
+    }
+    const ctx: PairContext = { viaPipe: false, host, certPin: this.certPin ?? "" };
+    try {
+      const r = await phone[step](body, ctx);
+      return json(r.status, r.body);
+    } catch (e) {
+      this.opts.log(`kmalu phone: pairing failed: ${(e as Error).message}`);
+      return json(500, { error: "internal" });
+    }
   }
 
   private asset(path: string): Response {

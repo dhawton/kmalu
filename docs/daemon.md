@@ -26,6 +26,7 @@ kmalu plan start|done  start or end planning mode (see "Planning mode")
 | `web-sessions.json` | Web page sessions: SHA-256 of each cookie and its expiry. Mode 0600. See `web.md`. |
 | `projects.json` | GitHub intake results and each project's repos. Mode 0600. See "Intake". |
 | `queue.json` | The work queue. Mode 0600. See "Work queue" below. |
+| `devices.json` | Paired phones: passkeys and device keys (public keys only). Mode 0600. See `phone.md`. |
 | `metrics.jsonl` | One line per day: demand score and counts per project. Mode 0600. See "Metrics and demand". |
 
 ## Agents

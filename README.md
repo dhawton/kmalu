@@ -26,7 +26,7 @@ Checks never download binaries or send workspace data.
 ## Web page
 
 The daemon also serves a web page on `http://localhost:3860`. Run `kmalu web` to open it (a one-time login link).
-See `docs/web.md`.
+See `docs/web.md`. To pair a phone app with the daemon on the LAN, see `docs/phone.md`.
 
 ## Config
 

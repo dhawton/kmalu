@@ -60,7 +60,26 @@ export async function check(dir: string, opts: { defaultsPath?: string; state?: 
       notes.push(`web: a firewall like ufw may need to allow TCP port ${plan.ports[0] || "shown by kmalu status"} from these clients.`);
     }
   }
+  const phone = config.workspace.phone;
+  if (phone.enabled) {
+    if (!plan || isLoopback(plan.host)) problems.push("phone: pairing needs a LAN listener in [web] listen (with allow)");
+    notes.push(`phone: rp_id ${phone.rp_id}, app origins: ${phone.app_origins.join(", ")}, device keys last ${phone.device_days} days`);
+    notes.push(`phone: ${pairedCount(join(config.dir, ".kmalu", "devices.json"))}`);
+  }
   return { ok: problems.length === 0, problems, report, notes };
+}
+
+/** Reads devices.json without making it (check never writes). */
+function pairedCount(file: string): string {
+  if (!existsSync(file)) return "no phone paired yet (kmalu pair)";
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as { passkeys?: unknown[]; devices?: unknown[] };
+    const mode = statSync(file).mode & 0o777;
+    const perm = mode & 0o077 ? ` (mode ${mode.toString(8)}: should be 600)` : "";
+    return `${raw.passkeys?.length ?? 0} passkeys, ${raw.devices?.length ?? 0} device keys in ${file}${perm}`;
+  } catch (e) {
+    return `cannot read ${file}: ${(e as Error).message}`;
+  }
 }
 
 function isDir(p: string) {

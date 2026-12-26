@@ -110,6 +110,27 @@ const acme = z.strictObject({
 
 export type AcmeConfig = z.infer<typeof acme>;
 
+/** `[phone]`: pairing a phone app with a passkey and its device keys (docs/phone.md). Off unless `enabled = true`. */
+export const PhoneConfigSchema = z
+  .strictObject({
+    enabled: z.boolean().default(false),
+    /** WebAuthn relying party id: the host that serves the app's assetlinks.json. */
+    rp_id: dnsName.refine((n) => !n.startsWith("*."), "no wildcard").optional(),
+    /** Allowed clientDataJSON origins: `android:apk-key-hash:<b64u>` or `https://...`. */
+    app_origins: z
+      .array(z.string().refine((o) => /^android:apk-key-hash:[A-Za-z0-9_-]+$/.test(o) || /^https:\/\/[^/\s]+$/.test(o), 'must start with "android:apk-key-hash:" or "https://" (an origin, no path)'))
+      .default([]),
+    /** Device key lifetime in days. */
+    device_days: z.number().int().min(1).max(365).default(30),
+  })
+  .superRefine((p, ctx) => {
+    if (!p.enabled) return;
+    if (!p.rp_id) ctx.addIssue({ code: "custom", path: ["rp_id"], message: "enabled needs rp_id" });
+    if (!p.app_origins.length) ctx.addIssue({ code: "custom", path: ["app_origins"], message: "enabled needs at least one entry" });
+  });
+
+export type PhoneConfig = z.infer<typeof PhoneConfigSchema>;
+
 /** A workspace's kmalu.toml. */
 export const WorkspaceSchema = z.strictObject({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "use lower-case letters, digits and dashes"),
@@ -135,6 +156,8 @@ export const WorkspaceSchema = z.strictObject({
   intake: z.array(IntakeSchema).default([]),
   /** The phone path (relay client). Off unless `enabled = true`. */
   relay: RelayConfigSchema.optional(),
+  /** Phone pairing and device keys (docs/phone.md). */
+  phone: PhoneConfigSchema.default({ enabled: false, app_origins: [], device_days: 30 }),
   /**
    * Worker sandboxes. "fenced": Claude and OpenCode workers may write only their worktree and the repo's git common
    * dir. "off": Claude workers run without the OS sandbox. OpenCode keeps its macOS sandbox in both modes. Codex

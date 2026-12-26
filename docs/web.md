@@ -146,6 +146,8 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
   - `{ type: "queue_move", id, state?, before? }`: a new state (`queued`, `next`, `review`, `done` or `dropped`)
     and/or a new place: just before item `before`, or at the end of the state.
   - Both are answered with `ok` (`re` is the message type) and a `queue` message, or with `error`.
+- `POST /phone/pair/start` and `/phone/pair/finish`: phone pairing, on a LAN listener with `[phone] enabled` only
+  (see `phone.md`). No cookie and no `Origin` check.
 - `/assets/*`: the hashed build files. A missing one is a 404.
 - Other paths: the built page (`web/`, built into `src/web/assets.generated.ts`). Without a build, `/` shows a short
   note: run `bun run build:web`.

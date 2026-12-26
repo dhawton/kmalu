@@ -33,6 +33,8 @@ import { WEB_ALLOWED, WebServer } from "../web/server";
 import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
+import { Devices } from "../phone/devices";
+import { pairUrl, Pairing } from "../phone/pair";
 
 export { CLI_PATH } from "../self";
 
@@ -141,6 +143,10 @@ export class Daemon {
   private server?: SocketServer;
   /** The web page server, while it runs. */
   web?: WebServer;
+  /** Paired phones (`.kmalu/devices.json`, docs/phone.md). */
+  readonly devices: Devices;
+  /** Phone pairing codes and steps, when `[phone] enabled`. */
+  pairing?: Pairing;
   /** GitHub intake ([[intake]] searches) and the project repos. */
   intake!: Intake;
   private lock?: { release(): void };
@@ -176,6 +182,8 @@ export class Daemon {
     this.dir = kmaluDir(opts.config);
     this.socketPath = opts.socketPath ?? join(this.dir, SOCKET_NAME);
     this.owner = opts.config.workspace.owner_name;
+    this.devices = new Devices(join(this.dir, "devices.json"), { log: (line) => console.error(line) });
+    this.devices.onRevoke((r) => this.notice(`Phone '${r.name}' revoked`));
   }
 
   /** Resolves when the daemon has stopped (by `stop()` or a `shutdown` message). */
@@ -216,6 +224,10 @@ export class Daemon {
       return;
     }
     if (!plan) return;
+    const phone = this.config.workspace.phone;
+    if (phone.enabled) {
+      this.pairing = new Pairing({ config: phone, devices: this.devices, workspace: this.config.workspace.name, added: (name) => this.notice(`Phone '${name}' added`) });
+    }
     const group = new GroupBridge({
       own: { name: this.config.workspace.name, dir: realDir(this.config.dir), machine: hostname() },
       peers: groupDirs(this.config),
@@ -232,6 +244,7 @@ export class Daemon {
       dir: this.dir,
       log,
       bridge: group,
+      phone: this.pairing,
       info: () => ({
         workspace: this.config.workspace.name,
         profile: this.config.workspace.name,
@@ -1160,6 +1173,35 @@ export class Daemon {
           type: "web_login", url: this.web.loginUrl(), certificate: this.web.certificate,
           alternatives: this.web.alternatives, wildcard: this.web.wildcard,
         });
+      case "phone_pair_code": {
+        if (c.state.kind !== "cli") return fail("CLI required");
+        if (!this.config.workspace.phone.enabled) return fail("phone pairing is off. Set [phone] enabled = true in kmalu.toml");
+        if (!this.pairing || !this.web?.url?.startsWith("https://")) return fail("phone pairing needs the web page on a LAN address. Set [web] listen and allow in kmalu.toml, or see the daemon log");
+        if (m.name !== undefined && typeof m.name !== "string") return fail("name must be a string");
+        try {
+          const host = this.web.url.slice("https://".length);
+          const { code, name, expires } = this.pairing.newCode(m.name);
+          return c.send({ type: "phone_pair_code", host, code, name, expires, url: pairUrl(host, code, name) });
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+      }
+      case "devices_list": {
+        if (c.state.kind !== "cli") return fail("CLI required");
+        const { passkeys, devices } = this.devices.list();
+        return c.send({
+          type: "devices",
+          passkeys: passkeys.map((p) => ({ name: p.name, created: p.created, lastUsed: p.lastUsed })),
+          devices: devices.map((d) => ({ name: d.name, created: d.created, lastUsed: d.lastUsed, expires: d.expires })),
+        });
+      }
+      case "devices_revoke": {
+        if (c.state.kind !== "cli") return fail("CLI required");
+        if (typeof m.name !== "string") return fail("name must be a string");
+        const r = this.devices.revoke(m.name);
+        if (!r) return fail(`no passkey or device is named '${m.name}'`);
+        return c.send({ type: "devices_revoked", name: m.name, passkeys: r.passkeys.length, devices: r.devices.length });
+      }
       default:
         return fail(`a ${String(c.state.kind)} client cannot send ${m.type}`);
     }
