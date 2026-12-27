@@ -25,6 +25,14 @@ describe("config", () => {
     expect(c.models.chains.ui).toEqual(["astra", "sonnet"]);
   });
 
+  test("[workers] go defaults on and accepts only a boolean", () => {
+    const config = (workers?: object) => makeConfig({ providers: ["openai"], workers }).workspace.workers;
+    expect(config().go).toBe(true);
+    expect(config({ hosts: ["example.org"] }).go).toBe(true);
+    expect(config({ go: false }).go).toBe(false);
+    expect(problems(() => config({ go: "off" })).join("\n")).toContain("workers.go");
+  });
+
   test("[[intake]]: default none; a query and an optional known project", () => {
     expect(makeConfig({ providers: ["openai"] }).workspace.intake).toEqual([]);
     const c = makeConfig({ providers: ["openai"], projects: { demo: { folder: "/tmp" } }, intake: [{ query: "is:pr is:open author:@me" }, { query: "is:issue", project: "demo" }] });

@@ -141,6 +141,28 @@ is read-only too, unless `[orchestrator] access = "full"` (see below).
   (edit tools work in the worktree; sandboxed Bash runs without prompts) and `off` uses `bypassPermissions`. The
   sandbox has no documented "any host" setting, so a fenced worker reaches only the listed hosts.
 
+### Go in fenced workers
+
+Writable fenced workers get Go support by default. To disable it in one workspace, set `go = false` under
+`[workers]` in `kmalu.toml`.
+
+```toml
+[workers]
+sandbox = "fenced"
+go = true
+```
+
+Run `go build ./...` and `go test -count=1 ./...` directly. kmalu sets `GOCACHE` to
+`<workspace>/.kmalu-go-cache` (private, shared across that workspace's workers) and gives each backend process
+its own short temporary directory, removed when it stops. The module cache, Go flags, host rules and grants
+stay unchanged. Dependencies must already be available if the module cache is read-only.
+
+Claude gets Bash rules for `go build`, `go test`, `go vet`, `go list`, `go fmt` and `gofmt`. Claude checks shell
+segments separately. On macOS its sandbox permits Unix sockets under the private temp directory, worktree and
+explicit socket grants. On Linux and WSL2 Claude cannot allow individual socket paths, so the socket restriction
+stays in place. OpenCode keeps its macOS fence and open network even with `sandbox = "off"`. Codex, unfenced
+workers, read-only tasks and reviewers keep their existing environment and permissions.
+
 ## Orchestrator access
 
 `[orchestrator] access` in kmalu.toml: `"tools"` (default) or `"full"`. Workers and reviewers are not affected.

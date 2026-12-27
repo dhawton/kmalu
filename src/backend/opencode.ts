@@ -1,7 +1,7 @@
-import { mkdtempSync, realpathSync, rmSync, existsSync } from "node:fs";
-import { tmpdir, homedir } from "node:os";
+import { realpathSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
+import { childEnv, CliBackend, crash, goBuildCache, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
 
 function canonical(path: string): string {
@@ -52,8 +52,6 @@ function failure({ message, data, code }: any): Failure {
 }
 
 export class OpencodeBackend extends CliBackend {
-  private temp?: string;
-
   constructor(spec: ModelSpec, private access: WorkerAccess = {}) {
     super(spec);
   }
@@ -90,9 +88,10 @@ export class OpencodeBackend extends CliBackend {
     });
     let cmd = ["opencode", "acp"];
     if (reviewerShell || (opts.role === "worker" && (readOnly || !this.access.admin))) {
-      this.temp = mkdtempSync(join(tmpdir(), "kmalu-"));
-      env.TMPDIR = env.TMP = env.TEMP = this.temp;
-      cmd = sandboxCommand(opts.cwd, this.temp, env, cmd, reviewer ? [] : this.access.writable, readOnly || reviewer);
+      const cache = !reviewer && !readOnly && this.access.goCache;
+      const writable = reviewer ? [] : [...(this.access.writable ?? [])];
+      if (cache) writable.push(goBuildCache(cache, env));
+      cmd = sandboxCommand(opts.cwd, this.privateTemp(env, !!cache), env, cmd, writable, readOnly || reviewer);
     }
     const wire = this.wire = new Wire(cmd, opts.cwd, env);
     wire.onFrame = frame => {
@@ -139,12 +138,6 @@ export class OpencodeBackend extends CliBackend {
 
   async interrupt() {
     if (this.active) this.wire.write({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: this.sessionId } });
-  }
-
-  async stop() {
-    await super.stop();
-    if (this.temp) rmSync(this.temp, { recursive: true, force: true });
-    this.temp = undefined;
   }
 
   async health(): Promise<Health> {

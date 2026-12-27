@@ -1,8 +1,54 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { sandboxCommand } from "./opencode";
+import { goBuildCache } from "./process";
+
+test.skipIf(process.platform !== "darwin" || !Bun.which("go"))("Go builds and tests with private Unix sockets inside the OpenCode fence", () => {
+  const root = realpathSync(mkdtempSync("/tmp/km-go-"));
+  const cwd = join(root, "work");
+  const temp = join(root, "tmp");
+  const env = { HOME: root, TMPDIR: temp, PATH: process.env.PATH };
+  try {
+    mkdirSync(cwd);
+    mkdirSync(temp);
+    const cache = goBuildCache(join(root, "cache"), env);
+    writeFileSync(join(cwd, "go.mod"), "module example.org/fixture\n\ngo 1.20\n");
+    writeFileSync(join(cwd, "fixture.go"), "package fixture\n");
+    writeFileSync(join(cwd, "fixture_test.go"), `package fixture
+
+import ("errors"; "net"; "os"; "path/filepath"; "syscall"; "testing")
+
+func TestSocket(t *testing.T) {
+    path := filepath.Join(t.TempDir(), "local.sock")
+    listener, err := net.Listen("unix", path)
+    if err != nil { t.Fatal(err) }
+    defer listener.Close()
+    conn, err := net.Dial("unix", path)
+    if err != nil { t.Fatal(err) }
+    conn.Close()
+    denied := func(err error) {
+        if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.EACCES) {
+            t.Fatalf("expected permission error, got %v", err)
+        }
+    }
+    denied(os.WriteFile("../outside", nil, 0600))
+    _, err = net.Listen("unix", "../outside.sock")
+    denied(err)
+}
+`);
+    for (const command of [["go", "build", "./..."], ["go", "test", "-count=1", "./..."]]) {
+      const result = Bun.spawnSync(sandboxCommand(cwd, temp, env, command, [cache]), { cwd, env });
+      expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
+      if (command[1] === "test") expect(result.stdout.toString()).toContain("example.org/fixture");
+    }
+    expect(existsSync(join(root, "outside"))).toBe(false);
+    expect(existsSync(join(root, "outside.sock"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
 
 test.skipIf(process.platform !== "darwin")("OpenCode worker in a git worktree can commit only when the git common dir is writable", () => {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-git-")));

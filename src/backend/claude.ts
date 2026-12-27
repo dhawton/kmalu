@@ -1,9 +1,12 @@
 import { realpathSync } from "node:fs";
-import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
+import { childEnv, CliBackend, goBuildCache, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
 
 /** The tools that edit files. A read-only worker does not get them. */
 const READ_ONLY_DENIED = ["Edit", "Write", "NotebookEdit"];
+
+// Claude matches each Bash segment separately. The space before * keeps the subcommand boundary.
+const GO_COMMANDS = ["go build", "go test", "go vet", "go list", "go fmt", "gofmt"].map(cmd => `Bash(${cmd} *)`);
 
 /** The temp folder Claude sets as TMPDIR for sandboxed commands (/tmp/claude-<uid>), with its real path. */
 const claudeTemp = (): string[] => {
@@ -51,15 +54,28 @@ export class ClaudeBackend extends CliBackend {
     // folder (the working folder is denied, which beats the default write access to it).
     const readOnly = !!this.access.readOnly;
     const fenced = readOnly || this.access.sandbox !== "off";
-    const settings = { sandbox: {
-      enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
-      filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: this.access.writable ?? [] },
-      network: {
-        allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true,
-        // Worktree, Claude temp, and explicitly granted socket directories only.
-        allowUnixSockets: [...real(opts.cwd), ...claudeTemp(), ...(this.access.sockets ?? [])],
+    const env = childEnv(this.spec, opts.env);
+    const writable = [...(this.access.writable ?? [])];
+    let temp = claudeTemp();
+    const cache = worker && fenced && !readOnly && this.access.goCache;
+    if (cache) {
+      writable.push(goBuildCache(cache, env));
+      // Sandboxed Bash resets TMPDIR to <CLAUDE_CODE_TMPDIR>/claude-<uid>.
+      env.CLAUDE_CODE_TMPDIR = this.privateTemp(env, true);
+      temp = real(env.CLAUDE_CODE_TMPDIR);
+      writable.push(...temp);
+    }
+    const settings = {
+      ...(cache ? { permissions: { allow: GO_COMMANDS } } : {}),
+      sandbox: {
+        enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+        filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: writable },
+        network: {
+          allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true,
+          allowUnixSockets: [...real(opts.cwd), ...temp, ...(this.access.sockets ?? [])],
+        },
       },
-    } };
+    };
     const reviewerSettings = { sandbox: {
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
       filesystem: { allowWrite: [], denyWrite: real(opts.cwd) },
@@ -86,7 +102,7 @@ export class ClaudeBackend extends CliBackend {
         : ["--restricted", "--tools", tools.join(","), "--permission-mode", "dontAsk",
           ...(reviewer ? ["--settings", JSON.stringify(reviewerSettings)] : [])]),
       ...(allowed.length ? ["--allowedTools", allowed.join(",")] : []),
-    ], opts.cwd, childEnv(this.spec, opts.env));
+    ], opts.cwd, env);
     this.wire.onFrame = frame => {
       // The CLI emits init only after its first user frame.
       if (frame.type === "system" && frame.subtype === "init") {

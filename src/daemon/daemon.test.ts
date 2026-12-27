@@ -677,12 +677,13 @@ describe("daemon", () => {
   });
 
   test("[workers] sandbox and hosts reach every worker backend", async () => {
-    const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"] } });
+    const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"], go: false } });
     const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "x" })) });
     const { d } = await start(config, fakes);
     await d.host.taskStart({ project: "app", brief: "x", id: "app-11" });
     await until(() => !!fakes.last("app-11"));
     expect(fakes.last("app-11")!.access).toMatchObject({ sandbox: "off", hosts: ["registry.example.com"] });
+    expect(fakes.last("app-11")!.access.goCache).toBeUndefined();
   });
 
   test("git_fetch and ship: the daemon fetches, pushes the task's own branch and opens its PR", async () => {
@@ -1498,6 +1499,7 @@ describe("temporary worker grants", () => {
     const runner = d.runners.get("demo")!;
     await runner.whenIdle();
     const first = fakes.last("demo")!.starts[0]!;
+    expect(runner.access.goCache).toBe(join(d.config.dir, ".kmalu-go-cache"));
     expect(first.env).toEqual({ KMALU_AGENT: "demo", KMALU_ROLE: "worker" });
     const bin = join(d.config.dir, "bin");
     mkdirSync(bin);
@@ -1514,6 +1516,7 @@ describe("temporary worker grants", () => {
         await backend.start({ ...first, env: {
           ...first.env, PATH: bin + ":" + dirname(process.execPath), TEST_GRANT_CLI: CLI_PATH,
           TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify(runner.access.writable ?? []),
+          ...(spec.backend === "codex" ? {} : { TEST_GO_CACHE: runner.access.goCache! }),
         } });
         if (spec.backend === "claude") expect((await Array.fromAsync(backend.send("ok"))).at(-1)?.type).toBe("turn_end");
       } finally { await backend.stop(); }

@@ -1,3 +1,6 @@
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from "./types";
 
 export type Failure = Extract<BackendEvent, { type: "error" }>;
@@ -10,6 +13,8 @@ export type Failure = Extract<BackendEvent, { type: "error" }>;
  */
 export interface WorkerAccess {
   writable?: string[];
+  /** Workspace build cache, provisioned only when a writable backend starts fenced. */
+  goCache?: string;
   /** Explicit task admin grant. Workspace sandbox=off alone does not lift OpenCode's fence. */
   admin?: boolean;
   sockets?: string[];
@@ -156,6 +161,7 @@ export abstract class CliBackend implements Backend {
   protected sessionId = "";
   protected opts!: SessionOptions;
   private stream?: ReadableStreamDefaultController<BackendEvent>;
+  private temp?: string;
   protected get active() { return !!this.stream; }
 
   constructor(readonly spec: ModelSpec) {}
@@ -163,6 +169,13 @@ export abstract class CliBackend implements Backend {
   protected abstract prompt(input: string): Promise<void>;
   abstract interrupt(): Promise<void>;
   abstract health(): Promise<Health>;
+
+  protected privateTemp(env: NodeJS.ProcessEnv, short = false) {
+    // macOS's per-user tmpdir leaves little room for Go's t.TempDir() and an AF_UNIX name.
+    this.temp = mkdtempSync(join(short ? "/tmp" : tmpdir(), "kmalu-"));
+    env.TMPDIR = env.TMP = env.TEMP = this.temp;
+    return this.temp;
+  }
 
   async start(opts: SessionOptions) {
     this.opts = opts;
@@ -211,7 +224,25 @@ export abstract class CliBackend implements Backend {
 
   async stop() {
     this.sessionId = "";
-    await this.wire?.stop();
-    this.emit(crash());
+    try {
+      await this.wire?.stop();
+      this.emit(crash());
+    } finally {
+      if (this.temp) rmSync(this.temp, { recursive: true, force: true });
+      this.temp = undefined;
+    }
   }
+}
+
+/** Never turn a redirected cache or a Claude filesystem glob into a write grant. */
+export function goBuildCache(path: string, env: NodeJS.ProcessEnv): string {
+  const cache = join(realpathSync(dirname(path)), basename(path));
+  if (/[*?\[\]{}\\\p{C}]/u.test(cache))
+    throw Error("Expected a literal Go cache directory");
+  mkdirSync(cache, { mode: 0o700, recursive: true });
+  const stat = lstatSync(cache);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
+    throw Error("Expected a private Go cache directory owned by the daemon user");
+  env.GOCACHE = cache;
+  return cache;
 }
