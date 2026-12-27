@@ -198,7 +198,9 @@ Errors use `type: "error"` and `re` equal to the request type. `restart_disabled
 authorized passkey, `restart_denied` takes precedence over workspace settings. For `bad_message`, `restart_expired`,
 `restart_mismatch`, `restart_changed` or `bad_passkey`, discard the prompt. Any retry needs a new prepare
 and explicit confirmation. Expect `restart_changed` if any count changed during confirmation.
-Offer to refresh the impact. `restart_failed` means the daemon could not launch a replacement and keeps
+Offer to refresh the impact. `restart_counter_failed` means the assertion passed but the daemon
+could not advance or save its counter. Check for concurrent use and local storage errors.
+`restart_failed` means the daemon could not launch a replacement and keeps
 running. Check the installation on the computer. No launcher output is sent to the phone.
 
 ### Audit log
@@ -215,7 +217,7 @@ action:
 - `action`: `pair`, `login`, `close`, `revoked`, or the message type (`input`, `user_reply`, `interrupt`, ...).
   Unknown types are logged as `unknown`. Restart entries contain the action and outcome (including
   `accepted` and the error codes above), never the offer, assertion or receipt. Repeated prepares
-  and failures with the same action and outcome are logged once per session per 30 seconds.
+  and failures with the same action, outcome and passkey flag are logged once per session per 30 seconds.
   Views get a notice on launch.
   Reads (`status`, `subscribe`, `unsubscribe`, `history_before`) are only written when they fail.
 - `outcome`: `ok`, or why not: `approval_needs_passkey`, `bad_passkey`, `refused` (a restart), `not_allowed`,

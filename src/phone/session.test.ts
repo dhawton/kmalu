@@ -422,7 +422,7 @@ describe("phone session messages", () => {
 
   test("a restart offer expires before or during a passkey check", async () => {
     let calls = 0;
-    const { hub, devices, advance } = setup({ launch: () => calls++ });
+    const { hub, devices, entries, advance } = setup({ launch: () => calls++ });
     const { device, passkey } = pairTestPhone(devices);
     devices.setRestart("phone1", true);
     const workspace = "demo";
@@ -447,6 +447,8 @@ describe("phone session messages", () => {
       expect(await next()).toMatchObject({ type: "error", message: "restart_expired" });
     }
     expect(calls).toBe(0);
+    expect(devices.passkey(passkey.id)?.signCount).toBe(0);
+    expect(entries.filter(e => e.outcome === "restart_expired").map(e => e.passkey)).toEqual([false, true]);
     hub.stop();
   });
 

@@ -310,10 +310,10 @@ export class PhoneHub implements SessionHost {
     const o = this.open.get(s);
     if (!o) return;
     const name = s.identity!.name;
-    // Bound repeated prepares and rejections by session and fixed outcome. Always record a launch.
+    // Bound repeated prepares and rejections by session and fixed outcome. Always record an accepted launch.
     const record = (outcome: string, verified: boolean) => {
       const times = o.restartAudit ??= new Map<string, number>();
-      const key = `${type}/${outcome}`;
+      const key = `${type}/${outcome}/${verified}`;
       const now = this.now;
       if (now - (times.get(key) ?? -Infinity) < 30_000) return;
       times.set(key, now);
@@ -350,10 +350,12 @@ export class PhoneHub implements SessionHost {
     if (count === null) return fail("bad_passkey");
     if (this.open.get(s) !== o || o.pending !== pending || offer.workspace !== this.workspace ||
         revision !== devices.restartRevision(passkey.id) || this.restartPasskey(s)?.id !== passkey.id ||
-        restart.status() !== "ready") return fail("restart_denied");
-    if (!isDeepStrictEqual(offer.impact, restart.impact())) return fail("restart_changed");
-    if (!devices.usePasskey(passkey.id, count)) return fail("bad_passkey");
-    if (this.now >= Math.min(s.expiresAt, Date.parse(offer.expires))) return fail("restart_expired", true);
+        restart.status() !== "ready") return fail("restart_denied", true);
+    if (!isDeepStrictEqual(offer.impact, restart.impact())) return fail("restart_changed", true);
+    const deadline = Math.min(s.expiresAt, Date.parse(offer.expires));
+    if (this.now >= deadline) return fail("restart_expired", true);
+    if (!devices.usePasskey(passkey.id, count)) return fail("restart_counter_failed", true);
+    if (this.now >= deadline) return fail("restart_expired", true); // saving the counter can take time
     delete o.pending;
     try {
       restart.launch();

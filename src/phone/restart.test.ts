@@ -252,6 +252,7 @@ test("a change in live impact requires a new offer", async () => {
   d.userInput(ORCH, "working");
   await c.next("questions");
   expect(await c.error(valid)).toBe("restart_changed");
+  expect(readFileSync(join(d.dir, "phone-audit.jsonl"), "utf8")).toContain('"outcome":"restart_changed","passkey":true');
   expect(await c.error(valid)).toBe("restart_mismatch");
   expect(launches).toHaveLength(0);
 });
@@ -259,11 +260,13 @@ test("a change in live impact requires a new offer", async () => {
 test("failed local saves cannot grant or retain restart permission", async () => {
   const { d, dir, login, paired } = await setup();
   const c = login();
-  const valid = c.confirm(await c.offer());
+  let valid = c.confirm(await c.offer());
   // A directory in place of the destination makes atomic rename fail even when running as root.
   renameSync(d.devices.file, join(d.dir, "previous"));
   mkdirSync(d.devices.file);
   try {
+    expect(await c.error(valid)).toBe("restart_counter_failed");
+    valid = c.confirm(await c.offer());
     for (const op of ["deny-restart", "allow-restart"]) {
       expect(await devicesMain([op, "phone1", dir], () => {}, () => {})).toBe(1);
       expect(await c.error(valid)).toBe("restart_denied");
