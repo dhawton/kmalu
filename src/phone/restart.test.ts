@@ -88,6 +88,16 @@ async function setup(opts: { off?: boolean; managed?: boolean; fail?: boolean; d
   return { d, dir, launches, paired, login };
 }
 
+test("Android interoperability vector from docs/phone.md", () => {
+  const th3 = Uint8Array.from({ length: 48 }, (_, i) => i);
+  const challenge = restartChallenge(th3, {
+    id: "11111111-2222-4333-8444-555555555555", workspace: "demo", instance: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    route: "relay", expires: "2026-12-27T12:01:00.000Z",
+    impact: { agents: 3, busy: 1, tasks: 2, reviews: 0, questions: 4 },
+  });
+  expect(challenge.toString("base64url")).toBe("kAfkXwLh_wqvRp7GR_UdbZOvPrQli3eaCSsH1HKpBuoDG41DZNxM3yCTlSXZX3EP");
+});
+
 test("workspace default off, old status and a second passkey cannot prepare", async () => {
   const off = await setup({ off: true });
   const a = off.login();

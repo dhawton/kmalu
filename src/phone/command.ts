@@ -5,8 +5,9 @@ import { renderUnicodeCompact } from "uqr";
 import { holdLock } from "../bus";
 import { cliClient } from "../daemon/command";
 import type { ClientMessage, DaemonMessage, PhoneEntry } from "../daemon/protocol";
+import type { Client } from "../daemon/server";
 import { Devices } from "./devices";
-import { showCode } from "./pair";
+import { NAME, showCode } from "./pair";
 
 type Print = (s: string) => void;
 
@@ -20,12 +21,10 @@ export function terminalQr(text: string, ansi: boolean): string {
 }
 
 /** Sends one CLI message and waits for its answer (`type` or an `error` for it). */
-async function ask(dir: string, cmd: string, msg: ClientMessage, answer: DaemonMessage["type"], err: Print): Promise<DaemonMessage | null> {
-  const c = await cliClient(dir);
+async function ask(dir: string, cmd: string, msg: ClientMessage, answer: DaemonMessage["type"], err: Print, running?: Client): Promise<DaemonMessage | null> {
+  const c = running ?? await cliClient(dir);
   if (!c) {
-    if (msg.type === "devices_restart" && !msg.allow) {
-      err("kmalu devices: no daemon runs. Set [phone] restart = false before starting, or use devices revoke to unpair offline");
-    } else err(`kmalu ${cmd}: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
+    err(`kmalu ${cmd}: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
     return null;
   }
   try {
@@ -76,23 +75,29 @@ function table(rows: PhoneEntry[], expires: boolean): string[] {
 }
 
 /**
- * `kmalu devices revoke` when no daemon runs: edits `.kmalu/devices.json` itself, under the daemon's lock (so no
+ * Revoke or deny restart when no daemon runs: edits `.kmalu/devices.json` itself, under the daemon's lock (so no
  * daemon starts meanwhile), with the same atomic write.
  */
-function revokeOffline(dir: string, name: string, out: Print, err: Print): number {
+function removeOffline(dir: string, name: string, action: "revoke" | "deny-restart", out: Print, err: Print): number {
   const kmalu = join(dir, ".kmalu");
   const file = join(kmalu, "devices.json");
   if (!existsSync(file)) {
-    err(`kmalu devices: no daemon runs for ${dir}, and no phone is paired there`);
+    err(`kmalu devices: could not reach the daemon for ${dir}, and no phone is paired there`);
     return 1;
   }
   const lock = holdLock(join(kmalu, "daemon.lock"));
   if (!lock) {
-    err(`kmalu devices: a daemon is starting or stopping for ${dir}. Try again in a moment`);
+    err(`kmalu devices: workspace locked for ${dir}. No change made. Check daemon status and retry`);
     return 1;
   }
   try {
-    const r = new Devices(file, { log: err }).revoke(name);
+    const devices = new Devices(file, { log: err });
+    if (action === "deny-restart") {
+      devices.setRestart(name, false);
+      out(`No daemon runs: removed restart permission for '${name}'. The passkey remains paired.`);
+      return 0;
+    }
+    const r = devices.revoke(name);
     if (!r) {
       err(`kmalu devices: no passkey or device is named '${name}'`);
       return 1;
@@ -111,22 +116,25 @@ export async function devicesMain(args: string[], out: Print, err: Print): Promi
   const usage = "usage: kmalu devices [dir]\n       kmalu devices revoke|allow-restart|deny-restart <name> [dir]";
   if (args[0] === "revoke" || args[0] === "allow-restart" || args[0] === "deny-restart") {
     const [, name, d, ...extra] = args;
-    if (!name || extra.length || name.startsWith("-") || d?.startsWith("-")) {
+    if (!name || extra.length || name.startsWith("-") || d?.startsWith("-") || (args[0] !== "revoke" && !NAME.test(name))) {
       err(usage);
       return 2;
     }
     const dir = resolve(d ?? ".");
+    const running = await cliClient(dir);
+    if (!running) {
+      if (args[0] !== "allow-restart") return removeOffline(dir, name, args[0], out, err);
+      err("kmalu devices: could not reach the daemon. Check daemon status and retry");
+      return 1;
+    }
     if (args[0] !== "revoke") {
       const allow = args[0] === "allow-restart";
-      const m = await ask(dir, "devices", { type: "devices_restart", name, allow }, "devices_restart", err);
+      const m = await ask(dir, "devices", { type: "devices_restart", name, allow }, "devices_restart", err, running);
       if (m?.type !== "devices_restart") return 1;
       out(`Restart permission for '${m.name}': ${m.allow ? "allowed (also needs [phone] restart = true)" : "denied"}.`);
       return 0;
     }
-    const running = await cliClient(dir);
-    if (!running) return revokeOffline(dir, name, out, err);
-    running.close();
-    const m = await ask(dir, "devices", { type: "devices_revoke", name }, "devices_revoked", err);
+    const m = await ask(dir, "devices", { type: "devices_revoke", name }, "devices_revoked", err, running);
     if (!m || m.type !== "devices_revoked") return 1;
     out(`Revoked '${m.name}': ${m.passkeys} passkey(s), ${m.devices} device key(s). Its open sessions are closed.`);
     return 0;

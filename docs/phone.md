@@ -56,27 +56,26 @@ kmalu devices revoke <name> [dir]    remove the passkeys and device keys with th
 
 - The list shows the name, when it was made, when it was last used and, for a device key, when it expires. It
   shows restart permission for each passkey and never shows keys.
-- Both restart permission commands require the local CLI and a running daemon. Only the named passkey
+- Both restart permission commands require the local CLI. Enabling also needs a running daemon. Only the named passkey
   gets permission. A device key renewal keeps it. Revoking the passkey removes it, even if a phone pairs
-  again with the same name. A failed removal applies in memory until a save works. Retry before stopping.
-  While stopped, set `[phone] restart = false` before starting or use `devices revoke` to unpair offline.
+  again with the same name. Turning off the workspace setting leaves stored permissions in place.
 - A device key expires after `device_days`. The app then signs in with the passkey again and gets a new device key.
   That new key replaces the old device keys of that passkey. It always takes the passkey's name, whatever name the
   app sends. So the name in the list and in the notices is always the name to revoke.
 - Revoke removes the passkey with its device keys, and closes the phone's open sessions at once. A device key's name
   also takes its passkey with it. Views show "Phone '<name>' revoked". To use that phone again, pair it again.
-- When no daemon runs, `kmalu devices revoke` changes `.kmalu/devices.json` itself and says so. It takes the
-  daemon's lock first, so no daemon starts while it writes. If a daemon is starting or stopping, try again.
+- When no daemon runs, `kmalu devices revoke` and `deny-restart` can update `.kmalu/devices.json`
+  under the daemon lock. Use `deny-restart` to keep the pairing. If locked, check daemon status and retry.
 - Do not edit `devices.json` by hand while a daemon runs: the daemon keeps the list in memory and writes it back.
 
 The daemon keeps the list in `.kmalu/devices.json` (mode 0600). It holds only public keys, the passkey sign
 counters, restart permissions and a random WebAuthn user id. The daemon writes it to a temporary file and then renames it, so a crash
 never leaves half a file. A broken file is kept aside as `devices.json.bad-<time>`, and all phones must pair again.
 
-Each change is saved first and used only after the save worked. A change that cannot be saved (a full disk, for
-example) changes nothing and fails. A revoke that cannot be saved still closes the sessions, and the daemon refuses
-that passkey and its device keys until a save works. `kmalu devices revoke` then fails with the reason: fix the
-problem and run it again. If the daemon stops before a save works, the old file comes back: revoke again.
+Changes take effect after a successful save, except that a running daemon enforces removals even if
+the save fails. A failed revoke closes sessions and blocks that passkey and its devices. A failed
+`deny-restart` save blocks restart in memory. Fix the storage problem and retry. If the daemon stops
+before a save succeeds, the previous permissions on disk return.
 
 ## How it works
 
@@ -169,7 +168,7 @@ or deep link may start or confirm it.
    route before showing a confirmation. An example sealed reply follows.
 
 ```json
-{"type":"restart_offer","id":"<uuid>","workspace":"demo","instance":"<uuid>","route":"relay","expires":"2026-12-27T12:01:00.000Z","impact":{"agents":3,"busy":1,"tasks":2,"reviews":0,"questions":1}}
+{"type":"restart_offer","id":"11111111-2222-4333-8444-555555555555","workspace":"demo","instance":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","route":"relay","expires":"2026-12-27T12:01:00.000Z","impact":{"agents":3,"busy":1,"tasks":2,"reviews":0,"questions":4}}
 ```
 
 3. Show the workspace name, paired host, LAN or relay, expiry, total agents, agents in a turn, tasks,
@@ -192,6 +191,10 @@ or deep link may start or confirm it.
    A disconnect alone proves nothing. If the instance cannot be verified or the timeout expires, report
    “Restart unconfirmed” and suggest checking `kmalu status`, `.kmalu/daemon.log` and, if stopped,
    `kmalu start` on the computer. See [Restart](daemon.md#restart).
+
+For Android interoperability tests, use the example offer above with a synthetic TH3 of 48 consecutive
+bytes from 0 to 47. The expected base64url WebAuthn challenge is
+`kAfkXwLh_wqvRp7GR_UdbZOvPrQli3eaCSsH1HKpBuoDG41DZNxM3yCTlSXZX3EP`.
 
 All restart handler replies (offer, receipt and error) use trailing JSON spaces to reach exactly
 512 bytes plus the UTF-8 length of the workspace name already in H2, before sealing. Android must

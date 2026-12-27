@@ -309,7 +309,7 @@ describe("pairing in the daemon", () => {
     view.close();
   });
 
-  test("revoke without a daemon edits devices.json under the daemon lock", async () => {
+  test("offline revoke and deny-restart edit devices.json only under the daemon lock", async () => {
     const dir = tmp();
     const out: string[] = [];
     const err: string[] = [];
@@ -319,12 +319,21 @@ describe("pairing in the daemon", () => {
     mkdirSync(join(dir, ".kmalu"), { recursive: true });
     const devices = new Devices(file);
     pairTestPhone(devices, "phone1");
-    pairTestPhone(devices, "tablet");
+    const tablet = pairTestPhone(devices, "tablet");
+    devices.setRestart("tablet", true);
+    const permission = () => new Devices(file).passkey(tablet.passkey.id)?.restart;
+    const change = (op: string) => devicesMain([op, "tablet", dir], l => out.push(l), l => err.push(l));
     // A daemon that holds the lock but does not answer yet (starting): nothing changes.
     const lock = holdLock(join(dir, ".kmalu", "daemon.lock"))!;
     expect(await devicesMain(["revoke", "phone1", dir], (l) => out.push(l), (l) => err.push(l))).toBe(1);
-    expect(err.at(-1)).toContain("a daemon is starting or stopping");
+    expect(err.at(-1)).toContain("workspace locked");
+    expect(await change("deny-restart")).toBe(1);
+    expect(permission()).toBe(true);
     lock.release();
+    expect(await change("deny-restart")).toBe(0);
+    expect(await change("allow-restart")).toBe(1);
+    expect(permission()).toBeUndefined();
+    expect(new Devices(file).device(tablet.device.id)).toBeDefined();
     expect(await devicesMain(["revoke", "phone1", dir], (l) => out.push(l), (l) => err.push(l))).toBe(0);
     expect(out.at(-1)).toBe(`No daemon runs: revoked 'phone1' in ${file}: 1 passkey(s), 1 device key(s).`);
     expect(new Devices(file).list().passkeys.map((p) => p.name)).toEqual(["tablet"]);
