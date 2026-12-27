@@ -181,6 +181,7 @@ test("preflight checks prompts and the persisted route that a replacement would 
   const { dir, d, write, chat, launches } = await start();
   new FileState(statePath(dir)).save({ route: "opencode-go", requests: {} });
   for (const config of [
+    base + '[phone]\nenabled=true\nrp_id="example.com"\napp_origins=["android:apk-key-hash:example"]\n',
     base.replace("AGENTS.md", "."),
     base.replace("[web]", 'prompts_dir="../invalid"\n[web]'),
     base.replace('"anthropic"', '"anthropic", "openrouter"') +
@@ -192,6 +193,58 @@ test("preflight checks prompts and the persisted route that a replacement would 
     expect(d.config.workspace.projects.other).toBeUndefined();
   }
   expect(launches).toEqual([]);
+});
+
+test("input is protected between dequeue and a slow backend start", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const agents = new FakeAgents({});
+  const { d, chat, launches } = await start({
+    backend: (...args) => {
+      const backend = agents.factory(...args);
+      const startBackend = backend.start.bind(backend);
+      backend.start = async (options) => {
+        started.resolve();
+        await finish.promise;
+        return startBackend(options);
+      };
+      return backend;
+    },
+  });
+  d.userInput(ORCH, "first");
+  await started.promise;
+  try {
+    expect(d.runners.get(ORCH)!.pending).toBe(0);
+    expect(await chat("/restart")).toContain("queued input");
+    expect(launches).toEqual([]);
+  } finally {
+    finish.resolve();
+  }
+  await d.runners.get(ORCH)!.whenIdle();
+  expect(agents.inputs(ORCH)).toEqual(["first"]);
+});
+
+test("discovery failure leaves both project registries and cached intake untouched", async () => {
+  let fail = false;
+  const { d, write, chat } = await start({
+    exec: async () => {
+      if (fail) throw new Error("failed lookup");
+      return { code: 0, out: "https://github.com/example/app.git", err: "" };
+    },
+  });
+  const plain = app.replace("umbrella = true", "");
+  write(base + plain);
+  expect(await chat("/reload")).toContain("Configuration matches disk");
+  expect(d.intake.projects[0]?.repos).toEqual(["example/app"]);
+  const registry = d.config.workspace.projects;
+  const repos = d.intake.projects;
+  const intake = d.intake.state;
+  fail = true;
+  write(base + plain + other);
+  expect(await chat("/reload")).toContain("Reload failed");
+  expect(d.config.workspace.projects).toBe(registry);
+  expect(d.intake.projects).toBe(repos);
+  expect(d.intake.state).toBe(intake);
 });
 
 test("chat restart refuses to discard input queued behind an active turn", async () => {

@@ -110,6 +110,13 @@ export class AgentRunner {
     return this.inputs.length + this.held.length;
   }
 
+  // next() dequeues a message before the backend starts. Until rec.user() it exists only in this process.
+  private startingTurn = false;
+
+  get hasUnsavedInput() {
+    return this.startingTurn || this.pending > 0;
+  }
+
   /** A failed agent: try again (a model is usable again). Held inputs run first. */
   retry() {
     if (this.host.bus.state(this.id) !== "failed") return;
@@ -198,7 +205,12 @@ export class AgentRunner {
       if (edge) await this.summarize();
       const input = this.next(edge);
       if (!input) return;
-      await this.turn(input);
+      this.startingTurn = true;
+      try {
+        await this.turn(input);
+      } finally {
+        this.startingTurn = false;
+      }
       edge = true;
     }
   }
@@ -259,6 +271,7 @@ export class AgentRunner {
     const c = this.candidate!;
     const rec = new TurnRecorder(this.store, c.spec.key);
     if (record) rec.user(shown);
+    this.startingTurn = false;
     if (bus.state(this.id) !== "working" && bus.state(this.id) !== "waiting_ask") bus.turnStart(this.id);
     this.host.emit(this.id, { type: "turn_start", source, input: shown });
     router.recordRequest(this.id);

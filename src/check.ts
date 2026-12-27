@@ -64,7 +64,6 @@ export async function check(dir: string, opts: { defaultsPath?: string; state?: 
   }
   const phone = config.workspace.phone;
   if (phone.enabled) {
-    if (!plan || isLoopback(plan.host)) problems.push("phone: pairing needs a LAN listener in [web] listen (with allow)");
     notes.push(`phone: rp_id ${phone.rp_id}, app origins: ${phone.app_origins.join(", ")}, device keys last ${phone.device_days} days`);
     notes.push(`phone: ${pairedCount(join(config.dir, ".kmalu", "devices.json"))}`);
   }
@@ -100,6 +99,10 @@ function isGitRoot(p: string) {
 export function checkPaths(config: Config): string[] {
   const { dir, workspace } = config;
   const out: string[] = [];
+  if (workspace.phone.enabled) {
+    const plan = listenPlan(workspace.web.listen);
+    if (!plan || isLoopback(plan.host)) out.push("phone: pairing needs a LAN listener in [web] listen (with allow)");
+  }
   const prompt = expandPath(workspace.prompt, dir);
   if (!existsSync(prompt)) out.push(`prompt: file not found (${prompt})`);
   else {
@@ -144,13 +147,19 @@ export function checkTools({ dir, workspace }: Config): string[] {
       out.push(`${at}.input: file not found (${input})`);
       return;
     }
+    let schema;
     try {
       if (!statSync(input).isFile()) throw new Error("expected a regular file");
-      const schema = JSON.parse(readFileSync(input, "utf8"));
+      schema = JSON.parse(readFileSync(input, "utf8"));
+    } catch (e) {
+      out.push(`${at}.input: not valid JSON (${(e as Error).message})`);
+      return;
+    }
+    try {
       if (schema?.type !== "object") out.push(`${at}.input: the schema's "type" must be "object"`);
       else validator!.getValidator(schema);
-    } catch {
-      out.push(`${at}.input: not valid JSON or invalid tool schema`);
+    } catch (e) {
+      out.push(`${at}.input: invalid tool schema (${(e as Error).message})`);
     }
   });
   return out;

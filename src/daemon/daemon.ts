@@ -817,7 +817,7 @@ export class Daemon {
     const pendingApproval = "Project changes would redirect an outstanding PR approval. Finish that approval first.";
     switch (command) {
       case "help":
-        return "/version shows the running daemon. /reload updates projects. /restart saves and restarts (computer only). /help lists commands.";
+        return "/version shows the running daemon. /reload updates projects. /restart saves and restarts from terminal or web. /help lists commands.";
       case "version": {
         const spec = this.router.current(ORCH)?.spec;
         return this.version + (spec ? ` · orchestrator ${spec.backend} / ${spec.model}` : "");
@@ -834,7 +834,7 @@ export class Daemon {
           return "Cannot restart. Check kmalu.toml with kmalu check.";
         }
         if (this.stopping || this.restarting) return "Daemon already stopping or restarting.";
-        if ([...this.runners.values()].some((r) => r.pending)) {
+        if ([...this.runners.values()].some((r) => r.hasUnsavedInput)) {
           return "Cannot restart while an agent has queued input. Retry after the waiting messages run.";
         }
         try {

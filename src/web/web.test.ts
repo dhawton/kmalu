@@ -632,6 +632,25 @@ describe("web page in the daemon", () => {
     expect(d.web?.url).toBe(web.url);
   });
 
+  test("signed-in owner chat can dispatch /restart while the raw restart message remains CLI-only", async () => {
+    const { d, dir } = await daemon("127.0.0.1:0");
+    writeFileSync(join(dir, "kmalu.toml"), 'name="test"\nprompt="AGENTS.md"\nproviders=["openai","anthropic"]\n[web]\nlisten="127.0.0.1:0"\n');
+    let launches = 0;
+    d.opts.launch = () => { launches++; };
+    const web = d.web!;
+    const { ws, next, opened } = openWs(web, { Cookie: await login(web), Origin: base(web) });
+    await opened;
+    expect(await next()).toMatchObject({ type: "welcome" });
+    ws.send(JSON.stringify({ type: "restart" }));
+    expect(await next()).toMatchObject({ type: "error", re: "restart" });
+    expect(launches).toBe(0);
+    ws.send(JSON.stringify({ type: "input", agent: "orch", text: "/restart" }));
+    expect(await next()).toMatchObject({ type: "event", event: { type: "warning", message: expect.stringContaining("Restarting") } });
+    expect(launches).toBe(1);
+    expect(d.restartApproved).toBe(false);
+    await d.stopped;
+  });
+
   test("web, status and check show the LAN certificate fingerprint", async () => {
     const { d, dir } = await daemon("0.0.0.0:0", ["10.0.0.5"]);
     const cert = d.web!.certificate!;

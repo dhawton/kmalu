@@ -67,6 +67,6 @@ export async function prepareReload(active: Config, exec: Exec, route: (project:
     `Active projects: ${Object.keys(projects).join(", ") || "(none)"}.`,
     pending.length ? `On disk only, restart required: ${pending.join(", ")}.` : "Configuration matches disk.",
   ].join(" ");
-  const repos = changed.length || reordered ? await projectRepos({ ...active, workspace }, exec) : undefined;
+  const repos = changed.length || reordered ? await projectRepos({ ...active, workspace }, exec, { strict: true }) : undefined;
   return { projects, repos, result };
 }
