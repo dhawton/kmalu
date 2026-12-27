@@ -115,6 +115,10 @@ describe("[web] group", () => {
     b.send({ type: "subscribe", agent: "orch", workspace: "work" });
     expect(await b.next((m) => m.type === "history")).toMatchObject({ agent: "orch", workspace: "work" });
 
+    b.send({ type: "input", agent: "orch", workspace: "work", text: "/help" });
+    expect(await b.next((m) => m.type === "event" && m.event.type === "warning")).toMatchObject({
+      workspace: "work", event: { message: expect.stringContaining("/reload") },
+    });
     b.send({ type: "shutdown", workspace: "work" });
     expect(await b.next((m) => m.type === "error" && m.re === "shutdown")).toMatchObject({ message: "not allowed from the web page" });
     b.send({ type: "status", workspace: "acme" });

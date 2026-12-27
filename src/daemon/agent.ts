@@ -11,6 +11,7 @@ import type { AgentEvent, AgentStatus } from "./protocol";
 /** What a runner needs from the daemon. */
 export interface RunnerHost {
   bus: Bus;
+  shuttingDown(): boolean;
   router: Router;
   backend(spec: ModelSpec, role: Role, access: WorkerAccess): Backend;
   /** The MCP server spec (kmalu's tool relay) for this agent. */
@@ -110,6 +111,13 @@ export class AgentRunner {
     return this.inputs.length + this.held.length;
   }
 
+  // next() dequeues a message before the backend starts. Until rec.user() it exists only in this process.
+  private startingTurn = false;
+
+  get hasUnsavedInput() {
+    return this.startingTurn || this.pending > 0;
+  }
+
   /** A failed agent: try again (a model is usable again). Held inputs run first. */
   retry() {
     if (this.host.bus.state(this.id) !== "failed") return;
@@ -186,7 +194,7 @@ export class AgentRunner {
   private async loop() {
     let edge = false;
     for (;;) {
-      if (this.stopped) return;
+      if (this.stopped || this.host.shuttingDown()) return;
       // Even if inbox consumed the notice mid-turn, retire a stale backend before going idle.
       if (this.backend && this.policyChanged()) await this.retire();
       // A failed agent stays failed until new user input or `retry()`.
@@ -196,9 +204,16 @@ export class AgentRunner {
       }
       if (!edge && this.held.length && this.host.bus.state(this.id) === "idle") this.host.bus.turnStart(this.id);
       if (edge) await this.summarize();
+      // Shutdown can start during retirement or summarization. Leave queued replies for the replacement.
+      if (this.stopped || this.host.shuttingDown()) return;
       const input = this.next(edge);
       if (!input) return;
-      await this.turn(input);
+      this.startingTurn = true;
+      try {
+        await this.turn(input);
+      } finally {
+        this.startingTurn = false;
+      }
       edge = true;
     }
   }
@@ -259,6 +274,7 @@ export class AgentRunner {
     const c = this.candidate!;
     const rec = new TurnRecorder(this.store, c.spec.key);
     if (record) rec.user(shown);
+    this.startingTurn = false;
     if (bus.state(this.id) !== "working" && bus.state(this.id) !== "waiting_ask") bus.turnStart(this.id);
     this.host.emit(this.id, { type: "turn_start", source, input: shown });
     router.recordRequest(this.id);

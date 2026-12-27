@@ -30,6 +30,7 @@ interface SavedFile {
   v: 1;
   projects: ProjectRepos[];
   intake: IntakeState;
+  pinned?: string[];
 }
 
 /** Sort order: assigned to the viewer, then needs the viewer, then updated (newest first). */
@@ -47,8 +48,10 @@ export class Intake {
   state: IntakeState = { items: [] };
   projects: ProjectRepos[];
   private timer?: ReturnType<typeof setInterval>;
+  private retained = new Map<string, ProjectRepos>();
   private running?: Promise<void>;
   private stopped = false;
+  private pinned = new Set<string>();
 
   constructor(private o: IntakeOptions) {
     this.projects = Object.keys(o.config.workspace.projects).map((name) => ({ name, repos: [] }));
@@ -82,14 +85,28 @@ export class Intake {
     return this.running;
   }
 
+  /** Publish the repos discovered during /reload. A poll for the old registry must not overwrite them. */
+  setProjects(projects: ProjectRepos[], retained = this.retained) {
+    const items = this.assignProjects(this.state.items, projects);
+    this.projects = projects;
+    this.retained = retained;
+    this.state = { ...this.state, items };
+    this.save();
+  }
+
+  private assignProjects(items: IntakeItem[], projects = this.projects) {
+    return items.map((item) => this.pinned.has(item.url) ? item : { ...item, project: projectOf(projects, item.repo) });
+  }
+
   private async poll() {
+    const registry = this.o.config.workspace.projects;
     try {
-      const projects = await projectRepos(this.o.config, this.o.exec);
+      const projects = await projectRepos(this.o.config, this.o.exec, { retained: this.retained });
       if (this.stopped) return;
-      const changed = JSON.stringify(projects) !== JSON.stringify(this.projects);
-      this.projects = projects;
+      if (registry === this.o.config.workspace.projects && JSON.stringify(projects) !== JSON.stringify(this.projects)) {
+        this.setProjects(projects);
+      }
       if (!this.blocks.length) {
-        if (changed) this.save();
         return await this.after();
       }
     } catch (e) {
@@ -98,7 +115,11 @@ export class Intake {
     }
     let next: IntakeState;
     try {
-      next = { fetched: (this.o.now?.() ?? new Date()).toISOString(), items: await this.fetchAll() };
+      const { items, pinned } = await this.fetchAll();
+      if (this.stopped) return;
+      // A reload can finish between two searches. Resolve every unpinned item against the same current map.
+      this.pinned = pinned;
+      next = { fetched: (this.o.now?.() ?? new Date()).toISOString(), items: this.assignProjects(items) };
     } catch (e) {
       next = { ...this.state, error: oneLine((e as Error).message ?? String(e)) };
       this.o.log?.(`kmalu intake: ${next.error}`);
@@ -120,7 +141,7 @@ export class Intake {
     }
   }
 
-  private async fetchAll(): Promise<IntakeItem[]> {
+  private async fetchAll() {
     const byUrl = new Map<string, IntakeItem>();
     const pinned = new Set<string>();
     for (const b of this.blocks) {
@@ -130,7 +151,7 @@ export class Intake {
         if (!item) continue;
         const prev = byUrl.get(item.url);
         if (!prev) {
-          byUrl.set(item.url, { ...item, project: b.project ?? projectOf(this.projects, item.repo) });
+          byUrl.set(item.url, { ...item, project: b.project ?? "" });
           if (b.project) pinned.add(item.url);
         } else if (b.project && !pinned.has(item.url)) {
           prev.project = b.project;
@@ -138,7 +159,7 @@ export class Intake {
         }
       }
     }
-    return sortItems([...byUrl.values()]);
+    return { items: sortItems([...byUrl.values()]), pinned };
   }
 
   private load() {
@@ -149,6 +170,12 @@ export class Intake {
       return;
     }
     if (saved?.intake && Array.isArray(saved.intake.items)) this.state = saved.intake;
+    if (Array.isArray(saved?.pinned)) this.pinned = new Set(saved.pinned);
+    else {
+      // Older caches lack pin metadata. Preserve possible explicit pins until the next successful poll.
+      const pinnedProjects = new Set(this.blocks.map((b) => b.project).filter(Boolean));
+      for (const item of this.state.items) if (pinnedProjects.has(item.project)) this.pinned.add(item.url);
+    }
     if (Array.isArray(saved?.projects)) {
       const repos = new Map(saved.projects.map((p) => [p.name, p.repos]));
       this.projects = this.projects.map((p) => ({ name: p.name, repos: Array.isArray(repos.get(p.name)) ? repos.get(p.name)! : [] }));
@@ -156,7 +183,7 @@ export class Intake {
   }
 
   private save() {
-    const data: SavedFile = { v: 1, projects: this.projects, intake: this.state };
+    const data: SavedFile = { v: 1, projects: this.projects, intake: this.state, pinned: [...this.pinned] };
     const tmp = `${this.o.file}.${process.pid}.tmp`;
     try {
       writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });

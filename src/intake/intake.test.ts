@@ -256,6 +256,33 @@ describe("Intake", () => {
     expect(i.list({ project: "app" })).toContain("[your review asked, ci failing, changes requested, conflicts]");
   });
 
+  test("a reload remaps cached items and an in-flight poll without moving explicit pins", async () => {
+    const config = workspace([{ query: "mine" }, { query: "notes", project: "notes" }]);
+    const initial = makeIntake(config, fakeSource({ mine: [page], notes: [respond([byNumber(12)])] }).source);
+    await initial.refresh();
+    const waiting = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const intake = makeIntake(config, {
+      async search(query) {
+        if (query === "mine") return page;
+        waiting.resolve();
+        await finish.promise;
+        return respond([byNumber(12)]);
+      },
+    });
+    const polling = intake.refresh();
+    await waiting.promise;
+    intake.setProjects([{ name: "suite", repos: ["acme/app"] }, { name: "notes", repos: [] }]);
+    const check = () => {
+      expect(intake.state.items.find((i) => i.number === 7)?.project).toBe("suite");
+      expect(intake.state.items.find((i) => i.number === 12)?.project).toBe("notes");
+    };
+    check();
+    finish.resolve();
+    await polling;
+    check();
+  });
+
   test("sortItems: assigned, then needsMe, then newest", () => {
     const a = toItem(byNumber(4), "alex")!;
     const b = { ...a, url: "b", updated: "2026-12-24T00:00:00Z" };

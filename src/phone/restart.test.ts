@@ -104,6 +104,21 @@ test("workspace default off, old status and a second passkey cannot prepare", as
   }
 });
 
+test("reload broadcasts preserve each phone's restart negotiation without authorizing chat restart", async () => {
+  const { d, dir, login, launches } = await setup();
+  const phone = login(true);
+  const legacy = login(false, false);
+  const capability = await phone.capability();
+  expect(capability).toMatchObject({ mode: "allowed" });
+  expect(await legacy.capability()).toBeUndefined();
+  writeFileSync(join(dir, "kmalu.toml"), 'name = "test"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n[projects.app]\nfolder = "."\n');
+  expect(await d.userInput(ORCH, "/reload")).toContain("Active projects: app");
+  expect(await phone.capability()).toEqual(capability);
+  expect(await legacy.capability()).toBeUndefined();
+  expect(await phone.error({ type: "input", id: "in", agent: ORCH, text: "/restart" })).toBe(NO_RESTART);
+  expect(launches).toHaveLength(0);
+});
+
 test("local CLI lists, enables and removes a persisted passkey permission; pairing again starts denied", async () => {
   const { d, dir, login } = await setup({ denied: true });
   const cli = async (...args: string[]) => {

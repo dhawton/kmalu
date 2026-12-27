@@ -20,6 +20,8 @@ import { Pipe } from "../phone/pipe";
 import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
+import { chatCommand } from "./chat-commands";
+import { prepareReload, readChatConfig, retargetsApproval } from "./chat";
 import { AgentRunner, type RunnerHost } from "./agent";
 import { daemonCommand, launchDetached, launchVerified, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
@@ -27,7 +29,7 @@ import type { Herd } from "./herdr";
 import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { QueueError, WorkQueue } from "../queue/queue";
 import { checkPlanPath, writeWorkspaceMarkdown } from "../tools/workspace-files";
-import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type Cooldown, type OpenQuestion, type PlanningStatus, type QueueItem } from "./protocol";
+import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type DaemonMessage, type Cooldown, type OpenQuestion, type PlanningStatus, type QueueItem } from "./protocol";
 import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
@@ -130,6 +132,7 @@ export class PhoneRefusal extends Error {}
 
 /** The user asks for a restart: the message starts with "restart" (after "please", "ok" ...). "don't restart" does not count. */
 const RESTART_REQUEST = /^\s*(?:(?:please|pls|ok|okay|yes|go ahead and)[,\s]+)*restart(?:\s+(?:the\s+)?(?:kmalu\s+)?(?:daemon|kmalu|it|now|please))*\s*[.!]?\s*$/i;
+const PENDING_APPROVAL = "Project changes would redirect an outstanding PR approval. Finish that approval first.";
 
 export function kmaluDir(config: Config) {
   return join(config.dir, ".kmalu");
@@ -175,6 +178,8 @@ export class Daemon {
   private scriptTools: ScriptToolSpec[] = [];
   private stopping = false;
   private restarting = false;
+  private reloading = false;
+  private readonly version = formatVersion(getVersion());
   readonly updateController = new AbortController();
   private updating = false;
   replacement?: Bun.Subprocess;
@@ -215,6 +220,10 @@ export class Daemon {
   /** Resolves when the daemon has stopped (by `stop()` or a `shutdown` message). */
   get stopped() {
     return this.stoppedPromise.promise;
+  }
+
+  get shuttingDown() {
+    return this.stopping || this.restarting;
   }
 
   // ---- start and stop ---------------------------------------------------------------------------------------------
@@ -340,7 +349,7 @@ export class Daemon {
         profile: this.config.workspace.name,
         owner: this.owner,
         machine: hostname(),
-        version: formatVersion(getVersion()),
+        version: this.version,
         pid: process.pid,
         workspaces: group.members(),
       }),
@@ -538,10 +547,19 @@ export class Daemon {
     }
   }
 
-  /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
-  idleForUpdate(): boolean {
-    if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
+  private restartProjectError(projects: Config["workspace"]["projects"]) {
+    if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, projects)) return PENDING_APPROVAL;
+    for (const { project } of this.tasks.values()) {
+      if (!Object.hasOwn(projects, project)) return `Cannot restart. Restore projects.${project} in kmalu.toml or close its tasks first.`;
+    }
+  }
+
+  /** Check the replacement's project registry on the final idle check before handoff. */
+  idleForUpdate(projects?: Config["workspace"]["projects"]): boolean {
+    if (this.shuttingDown || this.reloading || this.host.launchingTask || this.host.closingTask ||
+        this.calls.size || this.permissions.size || this.confirmations.size ||
         this.phone?.busy || this.pairing?.busy || this.host.snapshot().length || this.bus.openQuestions().length) return false;
+    if (projects && this.restartProjectError(projects)) return false;
     for (const ask of this.bus.openAsks()) {
       // The bus retains unanswered asks across task closure, even if a different task later reuses its id.
       if (this.runners.has(ask.from) && ask.at >= (this.tasks.get(ask.from)?.at ?? "")) return false;
@@ -674,6 +692,7 @@ export class Daemon {
   private get runnerHost(): RunnerHost {
     return {
       bus: this.bus,
+      shuttingDown: () => this.shuttingDown,
       router: this.router,
       backend: (spec, role, access) => (this.opts.backend ?? defaultBackend)(spec, role, access),
       mcp: (id) => this.mcpSpec(id),
@@ -758,6 +777,7 @@ export class Daemon {
    * its next turn edge; kmalu queues a turn so the planning model opens the planning.
    */
   planStart(topic: string, file?: string, by?: "user"): string {
+    if (this.shuttingDown) throw new BusError("Daemon restarting or stopping. Planning mode unchanged.");
     topic = topic.trim();
     if (!topic || topic.length > 200 || /[\r\n]/.test(topic)) throw new BusError("The topic must be one line of 1 to 200 characters.");
     if (this.planning) throw new BusError(`Planning mode is on already for: ${this.planning.topic}. ${by ? "End it first" : "Call plan_done first"}.`);
@@ -803,6 +823,7 @@ export class Daemon {
    * user: the orchestrator gets an input to start the work for the plan (or, with `force`, that the plan is dropped).
    */
   planDone(force = false, by?: "user"): string {
+    if (this.shuttingDown) throw new BusError("Daemon restarting or stopping. Planning mode unchanged.");
     const p = this.planning;
     if (!p) throw new BusError("Planning mode is off.");
     const saved = existsSync(join(this.config.dir, p.file));
@@ -844,15 +865,78 @@ export class Daemon {
    * Text from a phone that would approve something (`noteApprovals`) needs a passkey; one that would approve a
    * restart is refused (PhoneRefusal).
    */
-  userInput(agent: string, text: string, id?: string, replace = false, source?: UserSource) {
+  userInput(agent: string, text: string, id?: string, replace = false, source?: UserSource): Promise<string> | void {
+    if (this.shuttingDown) throw new Error("Daemon restarting or stopping. Input was not sent.");
     const r = this.runners.get(agent);
     if (!r) throw new Error(`unknown agent ${agent}`);
     if (r.role === "orchestrator") {
       if (source) this.checkPhoneText(text, false, source);
+      const command = !replace && chatCommand(text);
+      if (command) {
+        if (source && command === "restart") throw new PhoneRefusal(NO_RESTART);
+        this.restartApproved = false;
+        return this.runCommand(command);
+      }
       this.noteApprovals(text, source);
     }
     if (replace && id && r.replace(id, text)) return;
     r.input(text, "user", id);
+  }
+
+  private async runCommand(command: NonNullable<ReturnType<typeof chatCommand>>): Promise<string> {
+    switch (command) {
+      case "help":
+        return "/version shows the running daemon. /reload updates projects. /restart saves and restarts from terminal or web. /help lists commands.";
+      case "version": {
+        const spec = this.router.current(ORCH)?.spec;
+        return this.version + (spec ? ` · orchestrator ${spec.backend} / ${spec.model}` : "");
+      }
+      case "restart":
+        // A replacement cannot boot with invalid TOML. Do not stop a working daemon in that case.
+        try {
+          const disk = await readChatConfig(this.config.dir);
+          const error = this.restartProjectError(disk.workspace.projects);
+          if (error) return error;
+        } catch {
+          return "Cannot restart. Check kmalu.toml with kmalu check.";
+        }
+        if (this.shuttingDown) return "Daemon already stopping or restarting.";
+        if (this.host.launchingTask) return "Cannot restart while a task is starting. Retry after it starts.";
+        if (this.host.closingTask) return "Cannot restart while a task is closing. Retry after it closes.";
+        if ([...this.runners.values()].some((r) => r.hasUnsavedInput)) {
+          return "Cannot restart while an agent has queued input. Retry after the waiting messages run.";
+        }
+        try {
+          this.restart();
+          return "Restarting kmalu. Saving state and reconnecting.";
+        } catch {
+          // A failed executable probe can include arbitrary stderr. Only show the trusted service command.
+          const managed = serviceRestartCommand(this.config.workspace.name, this.opts);
+          return managed ? `Service-managed daemon. Run ${managed}` : "Cannot restart. Check the installed kmalu and daemon status.";
+        }
+      case "reload": {
+        if (this.reloading) return "A reload is already in progress.";
+        this.reloading = true;
+        let plan;
+        try {
+          plan = await prepareReload(this.config, this.opts.exec ?? realExec, (name) => this.router.route(name), this.intake.projects);
+        } catch {
+          return "Reload failed. Active configuration unchanged. Check kmalu.toml and project folders with kmalu check.";
+        } finally {
+          this.reloading = false;
+        }
+        if (this.shuttingDown) return "Daemon stopping. No changes applied.";
+        // An approval may have arrived while repository discovery was in flight.
+        if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return PENDING_APPROVAL;
+        // The host, router, queue and metrics all read this same registry.
+        this.intake.setProjects(plan.repos, plan.retained);
+        this.config.workspace.projects = plan.projects;
+        this.metrics.changed();
+        const status = this.statusMessage();
+        for (const c of this.views()) c.send(status);
+        return plan.result;
+      }
+    }
   }
 
   // Permission prompts from a CLI (a tool that needs approval). They show as questions and never reach the bus: the
@@ -912,6 +996,7 @@ export class Daemon {
 
   /** The user answered an open question. From a phone, an approval or approval text needs a passkey (PhoneRefusal). */
   userReply(re: string, text: string, source?: UserSource) {
+    if (this.shuttingDown) throw new Error("Daemon restarting or stopping. Reply was not sent.");
     if (source) this.checkPhoneText(text, this.isApproval(re), source);
     const answer = text.trim().toLowerCase();
     const perm = this.permissions.get(re);
@@ -1123,6 +1208,8 @@ export class Daemon {
     return [...this.runners.values()].map((r) => {
       const task = this.tasks.get(r.id);
       const model = r.model;
+      const project = task && this.config.workspace.projects[task.project];
+      const moved = task && project && task.repo !== expandPath(task.child ? join(project.folder, task.child) : project.folder, this.config.dir);
       return {
         id: r.id,
         role: r.role,
@@ -1130,6 +1217,7 @@ export class Daemon {
         ...(peers.get(r.id)?.detail ? { detail: peers.get(r.id)!.detail } : {}),
         ...(model ? { model } : {}),
         ...(task ? { task: task.brief.split("\n")[0]!.slice(0, 120), project: task.project, branch: task.branch, worktree: task.worktree, ...(task.child ? { child: task.child } : {}) } : {}),
+        ...(moved ? { projectMoved: true } : {}),
         pending: r.pending + this.bus.pendingCount(r.id),
         ...(this.lastActivity.has(r.id) ? { lastActivity: new Date(this.lastActivity.get(r.id)!).toISOString() } : {}),
       };
@@ -1165,6 +1253,16 @@ export class Daemon {
   // ---- socket -----------------------------------------------------------------------------------------------------
 
   private conns = new Set<Conn>();
+
+  private statusMessage(): DaemonMessage {
+    return {
+      type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()],
+      cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access,
+      ...(this.web?.url ? { web: this.web.url, webCertificate: this.web.certificate } : {}),
+      intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics(),
+      ...(this.planning ? { planning: this.planningStatus() } : {}),
+    };
+  }
 
   private views(): Conn[] {
     return [...this.conns].filter((c) => c.state.kind === "view" || c.state.kind === "cli");
@@ -1249,6 +1347,7 @@ export class Daemon {
     if (!c.state.kind) {
       if (m.type !== "hello") return this.refuse(c, "send hello first");
       if (Math.floor(m.v) !== PROTOCOL_VERSION) return this.refuse(c, `protocol version ${m.v} is not supported (daemon: ${PROTOCOL_VERSION})`);
+      if (m.client !== "tools" && m.client !== "view" && m.client !== "cli") return this.refuse(c, "unknown client");
       let agent: string | undefined;
       if (m.client === "tools") {
         agent = m.token ? this.tokens.get(m.token) : undefined;
@@ -1276,7 +1375,7 @@ export class Daemon {
     if (c.state.group && !WEB_ALLOWED.has(m.type)) return fail("not allowed from a grouped page");
     switch (m.type) {
       case "status":
-        return c.send({ type: "status", agents: this.status(), questions: this.questions(), backends: [...this.health.values()], cooldowns: this.cooldowns(), orchestratorAccess: this.config.workspace.orchestrator.access, ...(this.web?.url ? { web: this.web.url, webCertificate: this.web.certificate } : {}), intake: this.intake.state, projects: this.intake.projects, queue: this.queue.list(), metrics: this.metrics.metrics(), ...(this.planning ? { planning: this.planningStatus() } : {}) });
+        return c.send(this.statusMessage());
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);
@@ -1299,7 +1398,13 @@ export class Daemon {
       }
       case "input":
         try {
-          this.userInput(this.resolveAgent(m.agent), m.text, m.id, m.replace, source);
+          if (typeof m.text !== "string") return fail("input text must be a string");
+          const agent = this.resolveAgent(m.agent);
+          const reply = this.userInput(agent, m.text, m.id, m.replace, source);
+          // A live chat notice only to the sender, outside the transcript and model context.
+          if (reply) void reply.catch(() => "Command failed. Check daemon status.").then((message) => {
+            if (this.conns.has(c)) c.send({ type: "event", agent, event: { type: "warning", message } });
+          });
         } catch (e) {
           if (e instanceof PhoneRefusal) return c.send({ type: "error", re: m.id ?? m.type, message: e.message });
           fail((e as Error).message);

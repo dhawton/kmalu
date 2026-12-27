@@ -618,6 +618,11 @@ describe("web page in the daemon", () => {
     expect((status as { agents: { id: string }[] }).agents.map((a) => a.id)).toContain("orch");
     ws.send(JSON.stringify({ type: "subscribe", agent: "orchestrator" }));
     expect(await next()).toMatchObject({ type: "history", agent: "orch" });
+    ws.send(JSON.stringify({ type: "input", agent: "orchestrator", text: "/version" }));
+    expect(await next()).toMatchObject({
+      type: "event", agent: "orch", event: { type: "warning", message: (info as { version: string }).version },
+    });
+    expect(d.runners.get("orch")!.store.read()).toEqual([]);
     ws.send(JSON.stringify({ type: "shutdown" }));
     expect(await next()).toMatchObject({ type: "error", re: "shutdown" });
     const closed = new Promise<void>((r) => (ws.onclose = () => r()));
@@ -625,6 +630,25 @@ describe("web page in the daemon", () => {
     await closed;
     // The daemon still runs: shutdown was not passed on.
     expect(d.web?.url).toBe(web.url);
+  });
+
+  test("signed-in owner chat can dispatch /restart while the raw restart message remains CLI-only", async () => {
+    const { d, dir } = await daemon("127.0.0.1:0");
+    writeFileSync(join(dir, "kmalu.toml"), 'name="test"\nprompt="AGENTS.md"\nproviders=["openai","anthropic"]\n[web]\nlisten="127.0.0.1:0"\n');
+    let launches = 0;
+    d.opts.launch = () => { launches++; };
+    const web = d.web!;
+    const { ws, next, opened } = openWs(web, { Cookie: await login(web), Origin: base(web) });
+    await opened;
+    expect(await next()).toMatchObject({ type: "welcome" });
+    ws.send(JSON.stringify({ type: "restart" }));
+    expect(await next()).toMatchObject({ type: "error", re: "restart" });
+    expect(launches).toBe(0);
+    ws.send(JSON.stringify({ type: "input", agent: "orch", text: "/restart" }));
+    expect(await next()).toMatchObject({ type: "event", event: { type: "warning", message: expect.stringContaining("Restarting") } });
+    expect(launches).toBe(1);
+    expect(d.restartApproved).toBe(false);
+    await d.stopped;
   });
 
   test("web, status and check show the LAN certificate fingerprint", async () => {

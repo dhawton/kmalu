@@ -3,6 +3,7 @@
 import { join } from "node:path";
 import { watchUpdates, type UpdateCheck } from "../upgrade-check";
 import { encode, LineDecoder, PROTOCOL_VERSION, SOCKET_NAME, type ClientMessage, type DaemonMessage } from "../daemon/protocol";
+import { chatCommand } from "../daemon/chat-commands";
 import type { ProjectRepos } from "../daemon/protocol";
 import { agentEvents, entryEvents, findAgent, headerEvent, isOrchestrator, questionEvent } from "./adapter";
 import { agentRepo } from "./links";
@@ -295,7 +296,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
       apply([{ kind: "queued", text: `${oneLine(text, 300)} (edited)` }]);
       return;
     }
-    if (state.header.state !== "working") return;
+    if (state.header.state !== "working" || (isOrchestrator(agentId) && chatCommand(text))) return;
     const first = queued.size === 0;
     if (id) queued.add(id);
     apply([

@@ -1,8 +1,10 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CHAIN_NAMES, ConfigError, expandPath, loadConfig, type Config } from "./config";
 import { resolvePromptPath } from "./config/prompt-path";
 import { describe, resolveChain, type RouterState } from "./router";
+import { ROLE_TOOLS } from "./tools/builtin";
 import { isLoopback } from "./web/ip";
 import { tlsNotes } from "./web/renew";
 import { listenPlan, lowPortHint, webNames, type PortEnv } from "./web/listen";
@@ -62,7 +64,6 @@ export async function check(dir: string, opts: { defaultsPath?: string; state?: 
   }
   const phone = config.workspace.phone;
   if (phone.enabled) {
-    if (!plan || isLoopback(plan.host)) problems.push("phone: pairing needs a LAN listener in [web] listen (with allow)");
     notes.push(`phone: rp_id ${phone.rp_id}, app origins: ${phone.app_origins.join(", ")}, device keys last ${phone.device_days} days`);
     notes.push(`phone: ${pairedCount(join(config.dir, ".kmalu", "devices.json"))}`);
   }
@@ -95,11 +96,23 @@ function isGitRoot(p: string) {
   return existsSync(join(p, ".git")) || ["HEAD", "objects", "refs"].every((f) => existsSync(join(p, f)));
 }
 
-function checkPaths(config: Config): string[] {
+export function checkPaths(config: Config): string[] {
   const { dir, workspace } = config;
   const out: string[] = [];
+  if (workspace.phone.enabled) {
+    const plan = listenPlan(workspace.web.listen);
+    if (!plan || isLoopback(plan.host)) out.push("phone: pairing needs a LAN listener in [web] listen (with allow)");
+  }
   const prompt = expandPath(workspace.prompt, dir);
   if (!existsSync(prompt)) out.push(`prompt: file not found (${prompt})`);
+  else {
+    try {
+      accessSync(prompt, constants.R_OK);
+      if (!statSync(prompt).isFile()) out.push("prompt: expected a regular file");
+    } catch {
+      out.push("prompt: cannot read the prompt file");
+    }
+  }
   try {
     resolvePromptPath(config);
   } catch (error) {
@@ -114,10 +127,13 @@ function checkPaths(config: Config): string[] {
   return out;
 }
 
-function checkTools({ dir, workspace }: Config): string[] {
+export function checkTools({ dir, workspace }: Config): string[] {
   const out: string[] = [];
+  // Compile with the same validator as scriptTool, isolated from the running agents' schemas.
+  const validator = workspace.tools.length ? new AjvJsonSchemaValidator() : undefined;
   workspace.tools.forEach((t, i) => {
     const at = `tools.${i} (${t.name})`;
+    if (ROLE_TOOLS[t.role].includes(t.name)) out.push(`${at}.name: clashes with a built-in tool`);
     const [cmd, ...args] = t.command as [string, ...string[]];
     const local = expandPath(cmd, dir);
     if (!Bun.which(cmd) && !(cmd.includes("/") && existsSync(local))) out.push(`${at}.command: "${cmd}" not found`);
@@ -131,11 +147,19 @@ function checkTools({ dir, workspace }: Config): string[] {
       out.push(`${at}.input: file not found (${input})`);
       return;
     }
+    let schema;
     try {
-      const schema = JSON.parse(readFileSync(input, "utf8")) as { type?: unknown };
-      if (schema.type !== "object") out.push(`${at}.input: the schema's "type" must be "object"`);
+      if (!statSync(input).isFile()) throw new Error("expected a regular file");
+      schema = JSON.parse(readFileSync(input, "utf8"));
     } catch (e) {
       out.push(`${at}.input: not valid JSON (${(e as Error).message})`);
+      return;
+    }
+    try {
+      if (schema?.type !== "object") out.push(`${at}.input: the schema's "type" must be "object"`);
+      else validator!.getValidator(schema);
+    } catch (e) {
+      out.push(`${at}.input: invalid tool schema (${(e as Error).message})`);
     }
   });
   return out;

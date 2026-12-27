@@ -50,6 +50,8 @@ Each agent has one loop (`src/daemon/agent.ts`):
 Bus messages are delivered at turn edges. An idle agent wakes when a message arrives. An `urgent` order interrupts
 the running turn. A worker switch is also told to the orchestrator.
 
+In the orchestrator chat, [`/help`, `/version`, `/reload` and `/restart`](chat.md) go directly to the daemon.
+
 Text typed in `kmalu view` while the agent works waits for the turn edge. The view shows it as a gray
 `queued you> ...` line. Ctrl-C stops the running turn, and the waiting text then runs at once.
 
