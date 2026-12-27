@@ -562,6 +562,12 @@ export class Daemon {
     this.router.remove(a.id);
     this.router.assign(a.id, a.assignment);
     if (a.refused) this.router.restoreRefusals(a.id, a.refused);
+    const { sandbox, hosts, go } = this.config.workspace.workers;
+    const goCache = go && a.role === "worker" && a.task && !a.task.readOnly ? {
+      root: join(this.config.dir, ".kmalu-go-cache"),
+      instance: a.task.goCacheId ??= crypto.randomUUID(),
+      controls: this.grants.controls,
+    } : undefined;
     const runner = new AgentRunner(
       {
         id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
@@ -569,7 +575,11 @@ export class Daemon {
         grants: a.task && a.role === "worker" ? () => this.grants.current(a.task!) : undefined,
         // A read-only task (also restored on resume) carries readOnly into every backend it starts or switches to.
         access: a.role === "worker"
-          ? { ...workerAccess(a.cwd), sandbox: this.config.workspace.workers.sandbox, hosts: this.config.workspace.workers.hosts, ...(a.task?.readOnly ? { readOnly: true } : {}) }
+          ? {
+              ...workerAccess(a.cwd), sandbox, hosts,
+              ...(a.task?.readOnly ? { readOnly: true } : {}),
+              ...(goCache ? { goCache } : {}),
+            }
           : a.role === "orchestrator" && this.config.workspace.orchestrator.access === "full"
             ? { fullAccess: true, ...(this.config.workspace.orchestrator.connectors ? { connectors: true } : {}) }
             : {},

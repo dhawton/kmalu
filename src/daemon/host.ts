@@ -26,6 +26,8 @@ export const realExec: Exec = async (cmd, cwd) => {
 /** A task: one worker in one worktree. Saved in the daemon state. */
 export interface TaskRec {
   grants?: Grant[];
+  /** Stable across resumes, never derived from a reusable task name. */
+  goCacheId?: string;
   id: string;
   project: string;
   brief: string;

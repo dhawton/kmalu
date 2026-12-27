@@ -226,7 +226,10 @@ describe("daemon", () => {
     expect(w.starts[0]!.mcpServers[0]!.env![SOCKET_ENV]).toBe(d.socketPath);
     expect(w.starts[0]!.cwd).toBe(task.worktree);
     // The worker's sandbox may write the repo's git common dir (outside the worktree), so it can commit.
-    expect(w.access).toEqual({ writable: [realpathSync(join(task.repo, ".git"))], sandbox: "fenced", hosts: [] });
+    expect(w.access).toEqual({
+      writable: [realpathSync(join(task.repo, ".git"))], sandbox: "fenced", hosts: [],
+      goCache: { root: join(config.dir, ".kmalu-go-cache"), instance: task.goCacheId!, controls: [d.dir] },
+    });
     // The orchestrator gets no extra access.
     expect(fakes.last(ORCH)!.access).toEqual({});
     // The answer reached the worker inside its ask call.
@@ -238,6 +241,33 @@ describe("daemon", () => {
     for (const k of ["ask", "answer", "report"]) expect(kinds).toContain(k);
     expect(d.bus.log.verify().ok).toBe(true);
     expect(d.bus.openAsks()).toEqual([]);
+  });
+
+  test("an unsafe Go cache cannot send a fenced Claude task to Codex or put Claude on cooldown", async () => {
+    const config = workspace();
+    symlinkSync(config.dir, join(config.dir, ".kmalu-go-cache"));
+    symlinkSync(join(import.meta.dir, "../backend/fixtures/cli.ts"), join(config.dir, "claude"));
+    const fakes = new FakeAgents({});
+    const attempts: string[] = [];
+    const { d } = await start(config, fakes, new FakeHerd(), {
+      backend: (spec, role, access) => {
+        if (role === "worker") attempts.push(spec.key);
+        if (role !== "worker" || spec.key !== "sonnet") return fakes.factory(spec, role, access);
+        const backend = new ClaudeBackend({ ...spec, model: "model" }, access);
+        const open = backend.start.bind(backend);
+        backend.start = opts => open({ ...opts, env: {
+          ...opts.env, PATH: config.dir + ":" + dirname(process.execPath), TEST_ROLE: "worker",
+          TEST_WRITABLE: JSON.stringify(access?.writable ?? []),
+        } });
+        const send = backend.send.bind(backend);
+        backend.send = () => send("ok");
+        return backend;
+      },
+    });
+    await d.host.taskStart({ project: "app", brief: "build", id: "app-1" });
+    await d.runners.get("app-1")!.whenIdle();
+    expect(attempts).toEqual(["sonnet"]);
+    expect(d.router.activeCooldowns()).toEqual([]);
   });
 
   test("a model switch mid-task hands over to the next model and tells the orchestrator", async () => {
@@ -677,12 +707,13 @@ describe("daemon", () => {
   });
 
   test("[workers] sandbox and hosts reach every worker backend", async () => {
-    const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"] } });
+    const config = workspace({ workers: { sandbox: "off", hosts: ["registry.example.com"], go: false } });
     const fakes = new FakeAgents({ "*worker": async (t) => void (await t.call("report", { kind: "progress", text: "x" })) });
     const { d } = await start(config, fakes);
     await d.host.taskStart({ project: "app", brief: "x", id: "app-11" });
     await until(() => !!fakes.last("app-11"));
     expect(fakes.last("app-11")!.access).toMatchObject({ sandbox: "off", hosts: ["registry.example.com"] });
+    expect(fakes.last("app-11")!.access.goCache).toBeUndefined();
   });
 
   test("git_fetch and ship: the daemon fetches, pushes the task's own branch and opens its PR", async () => {
@@ -1498,6 +1529,8 @@ describe("temporary worker grants", () => {
     const runner = d.runners.get("demo")!;
     await runner.whenIdle();
     const first = fakes.last("demo")!.starts[0]!;
+    const cache = runner.access.goCache!;
+    expect(cache.root).toBe(join(d.config.dir, ".kmalu-go-cache"));
     expect(first.env).toEqual({ KMALU_AGENT: "demo", KMALU_ROLE: "worker" });
     const bin = join(d.config.dir, "bin");
     mkdirSync(bin);
@@ -1514,6 +1547,7 @@ describe("temporary worker grants", () => {
         await backend.start({ ...first, env: {
           ...first.env, PATH: bin + ":" + dirname(process.execPath), TEST_GRANT_CLI: CLI_PATH,
           TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify(runner.access.writable ?? []),
+          ...(spec.backend === "codex" ? {} : { TEST_GO_CACHE: join(cache.root, cache.instance) }),
         } });
         if (spec.backend === "claude") expect((await Array.fromAsync(backend.send("ok"))).at(-1)?.type).toBe("turn_end");
       } finally { await backend.stop(); }
@@ -1528,6 +1562,7 @@ describe("temporary worker grants", () => {
     await d.host.taskStart(task);
     await d.runners.get(task.id)!.whenIdle();
     const alias = join(config.dir, "alias");
+    expect(d.runners.get(task.id)!.access.goCache?.controls).toEqual([d.dir, sockDir]);
     symlinkSync(d.dir, alias);
     const safe = join(config.dir, ".kmalu-cache");
     mkdirSync(safe);
@@ -1642,6 +1677,7 @@ describe("temporary worker grants", () => {
     await d.host.taskStart(task);
     await d.runners.get("demo")!.whenIdle();
     const session = d.runners.get("demo")!.session!.id;
+    const instance = d.runners.get("demo")!.access.goCache!.instance;
     await cli(d, "grant", "demo", "admin", "--for", "1m");
     await cli(d, "grant", "demo", "host:example.org");
     await d.runners.get("demo")!.whenIdle();
@@ -1652,6 +1688,7 @@ describe("temporary worker grants", () => {
     const rec = fakes.last("demo")!;
     expect(rec.access).toMatchObject({ sandbox: "fenced", hosts: ["example.org"] });
     expect(rec.starts[0]?.resumeId).toBe(session);
+    expect(rec.access.goCache!.instance).toBe(instance);
     expect(rec.inputs[0]).toContain("expired or invalid: admin");
     expect(next.bus.log.read().find(e => e.kind === "expire")).toMatchObject({ to: "demo", meta: { grants: [{ name: "admin" }] } });
     expect((await cli(next, "grants")).text).not.toContain("admin");
@@ -1659,6 +1696,7 @@ describe("temporary worker grants", () => {
     await next.host.taskStart(task);
     await next.runners.get("demo")!.whenIdle();
     expect(fakes.last("demo")!.access.hosts).toEqual([]);
+    expect(fakes.last("demo")!.access.goCache!.instance).not.toBe(instance);
     expect((await cli(next, "grants")).text).toBe("no active grants");
   });
 

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { workerPolicy } from "../grants/policy";
@@ -7,7 +7,7 @@ import { ClaudeBackend } from "./claude";
 import { CodexBackend, failure as codexFailure } from "./codex";
 import { OpencodeBackend } from "./opencode";
 import { FakeBackend } from "./fake";
-import type { WorkerAccess } from "./process";
+import { goBuildCache, WORKER_HOSTS, type WorkerAccess } from "./process";
 import type { Backend, BackendEvent, ModelSpec, SessionOptions } from "./types";
 
 const cwd = mkdtempSync(join(tmpdir(), "backend-"));
@@ -194,6 +194,83 @@ test("worker sandbox modes: Codex workers run with full access; Claude fenced or
       expect((await collect(b, "ok"))[0]?.type).toBe("warning");
     } finally { await b.stop(); }
   }
+});
+
+test("fenced Claude workers isolate Go caches and temps and keep scoped Bash and socket rules", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "go-workspace-")));
+  const cacheRoot = join(root, "cache");
+  const grants = ["socket:/granted", "write:/extra", "host:extra.example"].map(name => ({ name, issued: 1, expires: 100 }));
+  const instances = ["first", "second"];
+  const workers = instances.map(instance => new ClaudeBackend(claude,
+    workerPolicy({ goCache: { root: cacheRoot, instance, controls: [] } }, grants)));
+  const temps: string[] = [];
+  try {
+    await Promise.all(workers.map(async (b, i) => {
+      const goCache = join(cacheRoot, instances[i]!);
+      const work = mkdtempSync(join(root, "work-"));
+      const file = join(work, "args");
+      await b.start({ ...opts, cwd: work, role: "worker", env: {
+        ...opts.env, TEST_ROLE: "worker", TEST_ARGV_FILE: file, TEST_GO_CACHE: goCache,
+        TEST_WRITABLE: '["/extra"]', TEST_GO_ENV: "1", GOCACHE: "/unwritable", GOTMPDIR: "/host",
+        GOMODCACHE: "/unchanged", GOFLAGS: "-v",
+      } });
+      expect((await collect(b, "ok")).at(-1)?.type).toBe("turn_end");
+      const args: string[] = await Bun.file(file).json();
+      const { permissions, sandbox } = JSON.parse(args[args.indexOf("--settings") + 1]!);
+      expect(permissions.allow).toEqual(["Bash(go build *)", "Bash(go test *)", "Bash(go vet *)",
+        "Bash(go list *)", "Bash(go fmt *)", "Bash(gofmt *)"]);
+      // Structural check only. The native CLI smoke checks actual prompt behavior.
+      const matches = (cmd: string) => cmd.split(/&&|\|\||[;&|\n]/).every(segment =>
+        permissions.allow.some((rule: string) => (segment.trim() + " ").startsWith(rule.slice(5, -2))));
+      expect(matches("go test -count=1 ./... && go vet ./...")).toBe(true);
+      for (const cmd of ["go run .", "go testing", "docker ps", "go test | docker ps", "go build; kubectl get pods",
+        "go test && sh", "go test\nrm file", "GOCACHE=/other go test"]) expect(matches(cmd)).toBe(false);
+      const temp = sandbox.filesystem.allowWrite[2];
+      temps.push(temp);
+      expect(statSync(temp).mode & 0o777).toBe(0o700);
+      expect(statSync(goCache).mode & 0o777).toBe(0o700);
+      expect(sandbox.network).toEqual({
+        allowedDomains: [...WORKER_HOSTS, "extra.example"], allowLocalBinding: true,
+        allowUnixSockets: [work, ...new Set([temp, realpathSync(temp)]), "/granted"],
+      });
+      for (const socket of ["/var/run/docker.sock", join(root, "docker.sock"), join(goCache, "other.sock")]) {
+        expect(sandbox.network.allowUnixSockets.some((dir: string) => socket.startsWith(dir + "/"))).toBe(false);
+      }
+    }));
+    expect(new Set(temps).size).toBe(2);
+    expect(statSync(cacheRoot).mode & 0o777).toBe(0o700);
+  } finally {
+    await Promise.all(workers.map(b => b.stop()));
+    rmSync(root, { recursive: true, force: true });
+  }
+  for (const temp of temps) expect(existsSync(temp)).toBe(false);
+});
+
+test("a symlink cannot turn the Go cache into a grant", async () => {
+  const goCache = join(cwd, "redirect");
+  symlinkSync(cwd, goCache);
+  const b = new ClaudeBackend(claude, { goCache: { root: goCache, instance: "first", controls: [] } });
+  try {
+    await b.start({ ...opts, role: "worker", env: { ...opts.env, TEST_ROLE: "worker" } });
+    const events = await collect(b, "ok");
+    expect(events[0]).toMatchObject({ type: "warning", message: expect.stringContaining("private Go cache") });
+    expect(events.at(-1)?.type).toBe("turn_end");
+  } finally { await b.stop(); }
+});
+
+test("the automatic Go cache excludes daemon state aliases and nested socket directories", () => {
+  const path = mkdtempSync(join(cwd, "cache-"));
+  const alias = join(cwd, ".kmalu");
+  symlinkSync(path, alias);
+  const socketDir = mkdtempSync(join(path, "socket-"));
+  for (const control of [alias, socketDir, cwd]) {
+    expect(() => goBuildCache({ root: path, instance: "first", controls: [control] })).toThrow("overlaps kmalu daemon controls");
+  }
+  symlinkSync(cwd, join(path, "redirect"));
+  for (const instance of ["redirect", "../escape"])
+    expect(() => goBuildCache({ root: path, instance, controls: [] })).toThrow();
+  chmodSync(path, 0o755);
+  expect(() => goBuildCache({ root: path, instance: "first", controls: [] })).toThrow("private Go cache");
 });
 
 test("stop kills a CLI that ignores stdin EOF", async () => {

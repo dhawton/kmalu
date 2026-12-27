@@ -1,3 +1,7 @@
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { grantName, TASK_ID } from "../grants/policy";
 import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from "./types";
 
 export type Failure = Extract<BackendEvent, { type: "error" }>;
@@ -10,6 +14,8 @@ export type Failure = Extract<BackendEvent, { type: "error" }>;
  */
 export interface WorkerAccess {
   writable?: string[];
+  /** Task-specific build cache, provisioned only when a writable backend starts fenced. */
+  goCache?: { root: string; instance: string; controls: readonly string[] };
   /** Explicit task admin grant. Workspace sandbox=off alone does not lift OpenCode's fence. */
   admin?: boolean;
   sockets?: string[];
@@ -156,6 +162,8 @@ export abstract class CliBackend implements Backend {
   protected sessionId = "";
   protected opts!: SessionOptions;
   private stream?: ReadableStreamDefaultController<BackendEvent>;
+  private temp?: string;
+  private goWarning?: string;
   protected get active() { return !!this.stream; }
 
   constructor(readonly spec: ModelSpec) {}
@@ -163,6 +171,29 @@ export abstract class CliBackend implements Backend {
   protected abstract prompt(input: string): Promise<void>;
   abstract interrupt(): Promise<void>;
   abstract health(): Promise<Health>;
+
+  protected workerGo(env: NodeJS.ProcessEnv, config: WorkerAccess["goCache"]) {
+    if (!config) return;
+    try {
+      const cache = goBuildCache(config);
+      const temp = this.privateTemp(env, true);
+      env.GOCACHE = cache;
+      return { cache, temp };
+    } catch (error) {
+      // Optional workspace setup must never put a healthy model on cooldown or trigger a backend switch.
+      this.goWarning = `kmalu: Go support disabled for this worker: ${(error as Error).message}`;
+    }
+  }
+
+  protected privateTemp(env: NodeJS.ProcessEnv, go = false) {
+    if (this.temp) throw Error("Worker already has a temporary directory");
+    // macOS's per-user tmpdir leaves little room for Go's t.TempDir() and an AF_UNIX name.
+    this.temp = mkdtempSync(join(go ? "/tmp" : tmpdir(), "kmalu-"));
+    env.TMPDIR = env.TMP = env.TEMP = this.temp;
+    // Go honors a host GOTMPDIR (including one in GOENV) ahead of TMPDIR.
+    if (go) env.GOTMPDIR = this.temp;
+    return this.temp;
+  }
 
   async start(opts: SessionOptions) {
     this.opts = opts;
@@ -201,6 +232,10 @@ export abstract class CliBackend implements Backend {
           return;
         }
         this.stream = controller;
+        if (this.goWarning) {
+          this.emit({ type: "warning", message: this.goWarning });
+          this.goWarning = undefined;
+        }
         void this.prompt(input).catch(() => {
           if (controller === this.stream) this.emit(crash());
         });
@@ -211,7 +246,29 @@ export abstract class CliBackend implements Backend {
 
   async stop() {
     this.sessionId = "";
-    await this.wire?.stop();
-    this.emit(crash());
+    this.goWarning = undefined;
+    try {
+      await this.wire?.stop();
+      this.emit(crash());
+    } finally {
+      if (this.temp) rmSync(this.temp, { recursive: true, force: true });
+      this.temp = undefined;
+    }
   }
+}
+
+/** Apply the same control-directory and literal path checks as an explicit write grant. */
+export function goBuildCache({ root, instance, controls }: NonNullable<WorkerAccess["goCache"]>): string {
+  if (!TASK_ID.test(instance)) throw Error("Invalid Go cache instance");
+  const parent = join(realpathSync(dirname(root)), basename(root));
+  const cache = join(parent, instance);
+  for (const dir of [parent, cache]) {
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    const stat = lstatSync(dir);
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
+      throw Error(`Expected a private Go cache directory at ${dir} (daemon owner, mode 0700)`);
+    const name = "write:" + dir;
+    if (grantName(name, false, controls) !== name) throw Error("Go cache destination changed");
+  }
+  return cache;
 }

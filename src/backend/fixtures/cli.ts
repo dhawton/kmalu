@@ -1,8 +1,21 @@
 #!/usr/bin/env bun
 // Replay the JSON lines in docs/spike. Only synthetic credentials reach this fixture.
 import { strict as assert } from "node:assert";
-import { rmSync, writeFileSync } from "node:fs";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 const args = Bun.argv.slice(2);
+const goCache = process.env.TEST_GO_CACHE;
+if (goCache) {
+  assert.equal(process.env.GOCACHE, goCache);
+  assert.equal(process.env.TMPDIR, process.env.TMP);
+  assert.equal(process.env.TMPDIR, process.env.TEMP);
+  assert.equal(process.env.GOTMPDIR, process.env.TMPDIR);
+  if (process.env.TEST_GO_ENV) {
+    assert.equal(process.env.GOMODCACHE, "/unchanged");
+    assert.equal(process.env.GOFLAGS, "-v");
+  }
+  writeFileSync(goCache + "/probe", "ok");
+  writeFileSync(process.env.TMPDIR + "/probe", "ok");
+}
 if (process.env.TEST_ARGV_FILE) await Bun.write(process.env.TEST_ARGV_FILE, JSON.stringify(args));
 const flag = (name: string) => args[args.indexOf(name) + 1]!;
 const send = (frame: object) => console.log(JSON.stringify(frame));
@@ -47,7 +60,8 @@ for await (const line of console) {
         // A read-only worker: no edit tools, always sandboxed (even with TEST_SANDBOX=off), no folder granted.
         assert.equal(flag("--permission-mode"), "acceptEdits");
         assert.equal(flag("--disallowedTools"), "Edit,Write,NotebookEdit");
-        const sandbox = JSON.parse(flag("--settings")).sandbox;
+        const { sandbox, permissions } = JSON.parse(flag("--settings"));
+        assert.equal(permissions, undefined);
         assert.deepEqual({ ...sandbox, network: undefined }, {
           enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
           filesystem: { allowWrite: [], denyWrite: JSON.parse(process.env.TEST_DENY_WRITE!) }, network: undefined,
@@ -60,16 +74,23 @@ for await (const line of console) {
         assert(!args.includes("--settings"));
       } else {
         assert.equal(flag("--permission-mode"), "acceptEdits");
-        const sandbox = JSON.parse(flag("--settings")).sandbox;
+        const { sandbox, permissions } = JSON.parse(flag("--settings"));
+        const writable = JSON.parse(process.env.TEST_WRITABLE ?? "[]");
+        if (goCache) {
+          const temp = process.env.TMPDIR!;
+          assert.equal(temp, process.env.CLAUDE_CODE_TMPDIR);
+          writable.push(goCache, ...new Set([temp, realpathSync(temp)]));
+        } else assert.equal(permissions, undefined);
         assert.deepEqual({ ...sandbox, network: undefined }, {
           enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
-          filesystem: { allowWrite: JSON.parse(process.env.TEST_WRITABLE ?? "[]") }, network: undefined,
+          filesystem: { allowWrite: writable }, network: undefined,
         });
         for (const host of ["github.com", "registry.npmjs.org", "pypi.org", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
           assert(sandbox.network.allowedDomains.includes(host), host);
         const sockets: string[] = sandbox.network.allowUnixSockets;
         if (process.env.TEST_SOCKET) assert(sockets.includes(process.env.TEST_SOCKET));
-        assert(sockets.includes(`/tmp/claude-${process.getuid!()}`) && sockets.every((s) => s.length > 5 && !s.includes(".ssh")), "unix sockets: worktree and Claude temp only");
+        assert(sockets.includes(goCache ? process.env.TMPDIR! : `/tmp/claude-${process.getuid!()}`));
+        assert(sockets.every(s => s.length > 5 && !s.includes(".ssh")));
       }
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert(args.includes("--restricted"));
