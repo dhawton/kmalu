@@ -629,6 +629,7 @@ export class Daemon {
   private get runnerHost(): RunnerHost {
     return {
       bus: this.bus,
+      shuttingDown: () => this.shuttingDown,
       router: this.router,
       backend: (spec, role, access) => (this.opts.backend ?? defaultBackend)(spec, role, access),
       mcp: (id) => this.mcpSpec(id),
@@ -713,6 +714,7 @@ export class Daemon {
    * its next turn edge; kmalu queues a turn so the planning model opens the planning.
    */
   planStart(topic: string, file?: string, by?: "user"): string {
+    if (this.shuttingDown) throw new BusError("Daemon restarting or stopping. Planning mode unchanged.");
     topic = topic.trim();
     if (!topic || topic.length > 200 || /[\r\n]/.test(topic)) throw new BusError("The topic must be one line of 1 to 200 characters.");
     if (this.planning) throw new BusError(`Planning mode is on already for: ${this.planning.topic}. ${by ? "End it first" : "Call plan_done first"}.`);
@@ -758,6 +760,7 @@ export class Daemon {
    * user: the orchestrator gets an input to start the work for the plan (or, with `force`, that the plan is dropped).
    */
   planDone(force = false, by?: "user"): string {
+    if (this.shuttingDown) throw new BusError("Daemon restarting or stopping. Planning mode unchanged.");
     const p = this.planning;
     if (!p) throw new BusError("Planning mode is off.");
     const saved = existsSync(join(this.config.dir, p.file));

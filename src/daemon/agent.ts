@@ -11,6 +11,7 @@ import type { AgentEvent, AgentStatus } from "./protocol";
 /** What a runner needs from the daemon. */
 export interface RunnerHost {
   bus: Bus;
+  shuttingDown(): boolean;
   router: Router;
   backend(spec: ModelSpec, role: Role, access: WorkerAccess): Backend;
   /** The MCP server spec (kmalu's tool relay) for this agent. */
@@ -193,7 +194,7 @@ export class AgentRunner {
   private async loop() {
     let edge = false;
     for (;;) {
-      if (this.stopped) return;
+      if (this.stopped || this.host.shuttingDown()) return;
       // Even if inbox consumed the notice mid-turn, retire a stale backend before going idle.
       if (this.backend && this.policyChanged()) await this.retire();
       // A failed agent stays failed until new user input or `retry()`.
@@ -203,6 +204,8 @@ export class AgentRunner {
       }
       if (!edge && this.held.length && this.host.bus.state(this.id) === "idle") this.host.bus.turnStart(this.id);
       if (edge) await this.summarize();
+      // Shutdown can start during retirement or summarization. Leave queued replies for the replacement.
+      if (this.stopped || this.host.shuttingDown()) return;
       const input = this.next(edge);
       if (!input) return;
       this.startingTurn = true;

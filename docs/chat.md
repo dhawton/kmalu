@@ -1,6 +1,7 @@
 # Owner chat commands
 
 Send a command by itself in the orchestrator chat in `kmalu view`, the signed-in web page or a paired phone.
+Terminal and signed-in web chat accept all four commands. Paired phone chat accepts `/help`, `/version` and `/reload`.
 On a [grouped web page](web.md#grouped-pages), commands including `/restart` apply to the selected workspace.
 Each workspace must list the other in `web.group`. The raw protocol `restart` message remains CLI-only.
 The daemon replies only in the sending chat, even while the agent works. These replies stay out of the model's
@@ -44,5 +45,9 @@ This includes input held by a failed agent. Retry the agent when a model is avai
 An active turn whose input is already recorded can be interrupted. The replacement restores saved tasks and
 sessions, but an interrupted operation may need follow-up. Wait for sensitive operations to finish first.
 
-During shutdown the daemon rejects new messages and replies. After reconnecting, resend the message or
-answer the question if it is still open.
+During shutdown the daemon rejects new messages, replies and requests to start or end planning. After
+reconnecting, retry the request or answer the question if it is still open.
+
+Answering a question with `/restart` sends the literal reply. The existing plain `restart` answer from
+terminal or signed-in web still authorizes the orchestrator to call `restart_daemon`. Neither reply launches
+a replacement on its own.

@@ -1,10 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, renameSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ORCH } from "../bus";
 import { loadConfig } from "../config";
 import { FileState, statePath } from "../router";
+import { ModelSummarizer } from "../session";
 import { agentRepo } from "../view/links";
 import { formatVersion, getVersion } from "../version";
 import { Daemon, type DaemonOptions } from "./daemon";
@@ -304,6 +305,76 @@ test("replies after restart dispatch cannot approve actions or consume an open a
   expect(agents.inputs(ORCH)).toEqual(["ask"]);
 });
 
+for (const phase of ["dispatch", "stop"]) {
+  test(`an accepted reply survives restart when summarization finishes after ${phase}`, async () => {
+    const { d, agents } = await start();
+    const summarizing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const summary = spyOn(ModelSummarizer.prototype, "ensure").mockImplementationOnce(async () => {
+      summarizing.resolve();
+      await finish.promise;
+      return undefined;
+    });
+    agents.brains[ORCH] = async (t) => {
+      if (t.input === "ask") await t.call("ask_user", { question: "Which project?" });
+    };
+    try {
+      d.userInput(ORCH, "ask");
+      await summarizing.promise;
+      d.userReply(d.questions()[0]!.id, "project-blue");
+      expect(d.bus.pendingCount(ORCH)).toBe(1);
+      expect(await d.userInput(ORCH, "/restart")).toContain("Restarting");
+      if (phase === "stop") void d.stop();
+    } finally {
+      finish.resolve();
+      summary.mockRestore();
+    }
+    await d.stopped;
+    expect(agents.inputs(ORCH)).toEqual(["ask"]);
+    const restored = new Daemon(d.opts);
+    await restored.start();
+    try {
+      await restored.runners.get(ORCH)!.whenIdle();
+      expect(restored.questions()).toEqual([]);
+      expect(agents.inputs(ORCH)).toHaveLength(2);
+      expect(agents.inputs(ORCH)[1]?.match(/project-blue/g)).toHaveLength(1);
+    } finally {
+      await restored.stop();
+    }
+  });
+}
+
+test("planning actions during restart cannot change the saved plan or queue a new instruction", async () => {
+  const { d, agents } = await start();
+  const active = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  agents.brains[ORCH] = async (t) => {
+    t.signal.addEventListener("abort", () => finish.resolve());
+    active.resolve();
+    await finish.promise;
+  };
+  d.planStart("Test plan", undefined, "user");
+  await active.promise;
+  const plan = structuredClone(d.planning);
+  try {
+    expect(await d.userInput(ORCH, "/restart")).toContain("Restarting");
+    expect(() => d.planDone(true, "user")).toThrow("stopping");
+    expect(() => d.planStart("Another plan")).toThrow("stopping");
+    expect(d.planning).toEqual(plan);
+    expect(d.runners.get(ORCH)!.pending).toBe(0);
+  } finally {
+    finish.resolve();
+  }
+  await d.stopped;
+  const restored = new Daemon(d.opts);
+  await restored.start();
+  try {
+    expect(restored.planning).toEqual(plan);
+  } finally {
+    await restored.stop();
+  }
+});
+
 test("input is protected between dequeue and a slow backend start", async () => {
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
@@ -437,6 +508,13 @@ test("only owner chat dispatches restart. An ask reply is text and commands neve
   c.send({ type: "user_reply", re: d.questions()[0]!.id, text: "/restart" });
   await until(() => !d.questions().length);
   await d.runners.get(ORCH)!.whenIdle();
+  expect(launches).toEqual([]);
+  expect(d.restartApproved).toBe(false);
+  d.userInput(ORCH, "ask");
+  await d.runners.get(ORCH)!.whenIdle();
+  d.userReply(d.questions()[0]!.id, "restart");
+  await d.runners.get(ORCH)!.whenIdle();
+  expect(d.restartApproved).toBe(true);
   expect(launches).toEqual([]);
   const turns = agents.inputs(ORCH);
   expect(await chat("/restart")).toContain("Restarting");
