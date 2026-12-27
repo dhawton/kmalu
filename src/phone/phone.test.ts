@@ -47,7 +47,7 @@ async function startDaemon(extra: Record<string, unknown> = {}, env: Record<stri
     },
   });
   const logs: string[] = [];
-  const d = new Daemon({ config, backend: fakes.factory, herd: null, healthAtStart: false, healthIntervalMs: 0, retryFailedMs: 0, env, platform: "linux", cgroup: "", webLog: (l) => logs.push(l) });
+  const d = new Daemon({ config, backend: fakes.factory, herd: null, healthAtStart: false, healthIntervalMs: 0, retryFailedMs: 0, launch: () => { throw new Error("unexpected restart"); }, env, platform: "linux", cgroup: "", webLog: (l) => logs.push(l) });
   await d.start();
   daemons.push(d);
   return { d, answers, logs };
@@ -113,6 +113,11 @@ describe("phone sessions in the daemon (LAN)", () => {
     c.send({ type: "input", agent: ORCH, text: "/version", id: "v" });
     expect(await c.next((m) => m.type === "event")).toMatchObject({
       agent: ORCH, event: { type: "warning", message: expect.stringContaining("(build ") },
+    });
+    writeFileSync(join(d.config.dir, "kmalu.toml"), 'name = "test"\nprompt = "AGENTS.md"\nproviders = ["openai", "anthropic"]\n[projects.app]\nfolder = "."\n');
+    c.send({ type: "input", agent: ORCH, text: "/reload", id: "load" });
+    expect(await c.next((m) => m.type === "event")).toMatchObject({
+      agent: ORCH, event: { type: "warning", message: expect.stringContaining("Active projects: app") },
     });
     const signer = new TestPhone({ workspace: "test", passkey });
     signer.th3 = phone.th3;

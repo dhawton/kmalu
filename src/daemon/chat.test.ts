@@ -123,7 +123,28 @@ test("reload publishes the task, router, queue and status registry together and 
   expect(pending).toContain("projects.other");
   expect(d.config.workspace.projects.app).toMatchObject({ deny_models: [], folder: "two" });
   expect(d.config.workspace.projects.other).toBeDefined();
+  expect(await chat("/restart")).toContain("Restore projects.other");
   expect(agents.inputs(ORCH)).toEqual([]);
+});
+
+test("a second reload cannot publish over a registry that is still being prepared", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const { d, write, chat } = await start({
+    exec: async () => {
+      started.resolve();
+      await finish.promise;
+      return { code: 0, out: "https://github.com/example/new.git", err: "" };
+    },
+  });
+  write(base + app + '[projects.new]\nfolder = "two"\n');
+  const first = chat("/reload");
+  await started.promise;
+  expect(d.config.workspace.projects.new).toBeUndefined();
+  expect(await d.userInput(ORCH, "/reload")).toContain("already in progress");
+  finish.resolve();
+  expect(await first).toContain("Active projects: app, new");
+  expect(d.intake.projects.at(-1)).toEqual({ name: "new", repos: ["example/new"] });
 });
 
 test("failed validation changes nothing and never sends TOML values to chat", async () => {

@@ -823,15 +823,20 @@ export class Daemon {
       case "restart":
         // A replacement cannot boot with invalid TOML. Do not stop a working daemon in that case.
         try {
-          await loadConfig(this.config.dir);
+          const disk = await loadConfig(this.config.dir);
+          for (const { project } of this.tasks.values()) {
+            if (!Object.hasOwn(disk.workspace.projects, project)) return `Cannot restart. Restore projects.${project} in kmalu.toml or close its tasks first.`;
+          }
         } catch {
           return "Cannot restart. Check kmalu.toml with kmalu check.";
         }
         try {
           this.restart();
           return "Restarting kmalu. Saving state and reconnecting.";
-        } catch (e) {
-          return `Cannot restart: ${(e as Error).message}`;
+        } catch {
+          // A failed executable probe can include arbitrary stderr. Only show the trusted service command.
+          const managed = serviceRestartCommand(this.config.workspace.name, this.opts);
+          return managed ? `Service-managed daemon. Run ${managed}` : "Cannot restart. Check the installed kmalu and daemon status.";
         }
       case "reload": {
         if (this.reloading) return "A reload is already in progress.";
