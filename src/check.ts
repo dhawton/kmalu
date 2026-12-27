@@ -105,6 +105,11 @@ function checkPaths(config: Config): string[] {
   } catch (error) {
     out.push(`prompts_dir: ${(error as Error).message}`);
   }
+  return [...out, ...checkProjectPaths(config)];
+}
+
+export function checkProjectPaths({ dir, workspace }: Config): string[] {
+  const out: string[] = [];
   for (const [name, p] of Object.entries(workspace.projects)) {
     const folder = expandPath(p.folder, dir);
     if (!existsSync(folder)) out.push(`projects.${name}.folder: folder not found (${folder})`);

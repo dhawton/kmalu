@@ -82,10 +82,17 @@ export class Intake {
     return this.running;
   }
 
+  /** Publish the repos discovered during /reload. A poll for the old registry must not overwrite them. */
+  setProjects(projects: ProjectRepos[]) {
+    this.projects = projects;
+    this.save();
+  }
+
   private async poll() {
+    const registry = this.o.config.workspace.projects;
     try {
       const projects = await projectRepos(this.o.config, this.o.exec);
-      if (this.stopped) return;
+      if (this.stopped || registry !== this.o.config.workspace.projects) return;
       const changed = JSON.stringify(projects) !== JSON.stringify(this.projects);
       this.projects = projects;
       if (!this.blocks.length) {

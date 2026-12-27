@@ -1,0 +1,176 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ORCH } from "../bus";
+import { loadConfig } from "../config";
+import { formatVersion, getVersion } from "../version";
+import { Daemon, type DaemonOptions } from "./daemon";
+import { FakeAgents, until } from "./fake-agents";
+import { daemonCommand } from "./launch";
+import { PROTOCOL_VERSION } from "./protocol";
+import { connect } from "./server";
+
+const base = `name = "demo"
+prompt = "AGENTS.md"
+providers = ["openai", "anthropic"]
+[web]
+listen = "off"
+`;
+const app = `[projects.app]
+folder = "one"
+umbrella = true
+read_only = true
+`;
+const other = app.replace("app", "other").replace("one", "two");
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0)) await close();
+});
+
+async function start(opts: Partial<DaemonOptions> = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "chat-")));
+  for (const f of ["one", "two"]) mkdirSync(join(dir, f));
+  const write = (toml: string) => writeFileSync(join(dir, "kmalu.toml"), toml);
+  write(base + app);
+  const launches: string[][] = [];
+  const agents = new FakeAgents({});
+  const d = new Daemon({
+    config: await loadConfig(dir), backend: agents.factory, healthAtStart: false, healthIntervalMs: 0, retryFailedMs: 0,
+    env: {}, platform: "linux", cgroup: "", launch: (cmd) => { launches.push(cmd); }, ...opts,
+  });
+  await d.start();
+  cleanup.push(async () => {
+    await d.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const c = await connect(d.socketPath);
+  c.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+  await c.wait((m) => m.type === "welcome");
+  c.send({ type: "subscribe", agent: "orchestrator" });
+  await c.wait((m) => m.type === "history");
+  const chat = async (text: string) => {
+    c.send({ type: "input", agent: "orchestrator", text });
+    const m = await c.wait((m) => m.type === "event" && m.event.type === "warning");
+    if (m.type !== "event" || m.event.type !== "warning") throw new Error("expected a chat notice");
+    expect(m.agent).toBe(ORCH);
+    return m.event.message;
+  };
+  return { d, dir, c, write, launches, agents, chat };
+}
+
+test("view commands bypass the model. Embedded, unknown and edited input still goes to the agent", async () => {
+  const { d, chat, agents, c, launches } = await start();
+  expect(await chat(" /version ")).toBe(formatVersion(getVersion()));
+  expect(await chat("/help")).toContain("/restart");
+  expect(agents.records).toHaveLength(0);
+  expect(d.runners.get(ORCH)!.store.read()).toEqual([]);
+  const inputs = ["explain /restart", "/restart now", "/restart\n/other", "/restart; echo", "/RESTART", "/foo", " hello "];
+  const denied: boolean[] = [];
+  agents.brains[ORCH] = async (t) => {
+    t.say("/restart");
+    denied.push((await t.call("restart_daemon")).isError);
+  };
+  for (const text of inputs) {
+    c.send({ type: "input", agent: ORCH, text });
+    await until(() => agents.inputs(ORCH).includes(text));
+    await d.runners.get(ORCH)!.whenIdle();
+  }
+  c.send({ type: "input", agent: ORCH, id: "edit", replace: true, text: "/restart" });
+  await until(() => agents.inputs(ORCH).includes("/restart"));
+  await d.runners.get(ORCH)!.whenIdle();
+  expect(agents.inputs(ORCH)).toEqual([...inputs, "/restart"]);
+  expect(denied).toEqual(agents.inputs(ORCH).map(() => true));
+  const spec = agents.last(ORCH)!.spec;
+  expect(await chat("/version")).toContain(`${spec.backend} / ${spec.model}`);
+  expect(launches).toEqual([]);
+});
+
+test("reload publishes the task, router, queue and status registry together and leaves a running task alone", async () => {
+  const { d, dir, c, write, agents, chat } = await start();
+  const hold = Promise.withResolvers<void>();
+  agents.brains.first = async (t) => {
+    t.signal.addEventListener("abort", () => hold.resolve());
+    await hold.promise;
+  };
+  const task = (project: string, id: string) => d.host.taskStart({ project, id, brief: "Inspect." });
+  expect(await task("app", "first")).toContain("started first");
+  await until(() => !!agents.last("first"));
+  const running = d.runners.get("first")!;
+  const before = structuredClone(d.tasks.get("first"));
+  write(base + app.replace("one", "two") + other + "[daemon]\nhealth_minutes = 5\n");
+  expect((await loadConfig(dir)).workspace.projects.other).toBeDefined();
+  expect(await task("other", "second")).toContain("unknown project");
+  const status = c.wait((m) => m.type === "status");
+  const message = await chat("/reload");
+  expect(message).toContain("Active projects: app, other");
+  expect(message).toContain("restart required: daemon.health_minutes");
+  expect(d.config.workspace.daemon.health_minutes).toBe(60);
+  expect(await status).toMatchObject({ projects: [{ name: "app" }, { name: "other" }] });
+  expect(d.queue.add({ project: "other", title: "Test" }, "user")).toMatchObject({ project: "other" });
+  expect(await task("other", "second")).toContain("started second");
+  expect(await task("app", "third")).toContain("started third");
+  for (const id of ["second", "third"]) expect(d.tasks.get(id)?.repo).toBe(join(dir, "two"));
+  expect(d.tasks.get("first")).toEqual(before);
+  expect(d.runners.get("first")).toBe(running);
+  expect(running.busy).toBe(true);
+  hold.resolve();
+  await running.whenIdle();
+
+  write(base + app + 'deny_models = ["sonnet"]\n');
+  const pending = await chat("/reload-config");
+  expect(pending).toContain("projects.app.deny_models");
+  expect(pending).toContain("projects.other");
+  expect(d.config.workspace.projects.app).toMatchObject({ deny_models: [], folder: "two" });
+  expect(d.config.workspace.projects.other).toBeDefined();
+  expect(agents.inputs(ORCH)).toEqual([]);
+});
+
+test("failed validation changes nothing and never sends TOML values to chat", async () => {
+  const { d, chat, write, launches } = await start();
+  const active = d.config.workspace.projects;
+  const repos = d.intake.projects;
+  for (const invalid of ["private-marker = [", base + other + 'deny_models = ["private-marker"]', base + other.replace("two", "private-marker")]) {
+    write(invalid);
+    const response = await chat("/reload");
+    expect(response).toContain("Active configuration unchanged");
+    expect(response).not.toContain("private-marker");
+    expect(d.config.workspace.projects).toBe(active);
+    expect(d.intake.projects).toBe(repos);
+  }
+  write("bad = [");
+  expect(await chat("/restart")).toContain("Cannot restart");
+  expect(launches).toEqual([]);
+  write(base + app + other);
+  expect(await chat("/reload")).toContain("Configuration matches disk");
+});
+
+test("only owner chat dispatches restart. An ask reply is text and commands never authorize the tool", async () => {
+  const { d, c, chat, dir, launches, agents } = await start();
+  const bad = await connect(d.socketPath);
+  bad.send({ type: "input", agent: ORCH, text: "/restart" });
+  expect(await bad.wait((m) => m.type === "error")).toMatchObject({ re: "hello" });
+  agents.brains[ORCH] = async (t) => {
+    if (t.input === "ask") await t.call("ask_user", { question: "Which command?" });
+  };
+  d.userInput(ORCH, "ask");
+  await until(() => !!d.questions().length);
+  c.send({ type: "user_reply", re: d.questions()[0]!.id, text: "/restart" });
+  await until(() => !d.questions().length);
+  await d.runners.get(ORCH)!.whenIdle();
+  expect(launches).toEqual([]);
+  const turns = agents.inputs(ORCH);
+  expect(await chat("/restart")).toContain("Restarting");
+  expect(launches).toEqual([daemonCommand(dir, true)]);
+  await expect(d.host.restartDaemon()).rejects.toThrow("has not said");
+  await d.stopped;
+  expect(agents.inputs(ORCH)).toEqual(turns);
+});
+
+test("managed service returns its restart instructions without launching a replacement", async () => {
+  const { d, chat, launches } = await start({ cgroup: "0::/system.slice/kmalu.demo.service" });
+  d.restartApproved = true;
+  expect(await chat("/restart")).toContain("systemctl restart kmalu.demo.service");
+  expect(d.restartApproved).toBe(false);
+  expect(launches).toEqual([]);
+});

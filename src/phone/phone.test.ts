@@ -102,6 +102,26 @@ describe("phone sessions in the daemon (LAN)", () => {
     expect(c.error?.message).toBe("closed");
   });
 
+  test("phone chat commands use view events and even a signed /restart is refused", async () => {
+    const { d } = await startDaemon();
+    const { device, passkey } = pairTestPhone(d.devices);
+    const phone = new TestPhone({ workspace: "test", device });
+    const c = await connectPhone(`wss://127.0.0.1:${d.web!.port}/phone`, phone);
+    await c.next((m) => m.type === "welcome");
+    c.send({ type: "subscribe", agent: ORCH });
+    await c.next((m) => m.type === "history");
+    c.send({ type: "input", agent: ORCH, text: "/version", id: "v" });
+    expect(await c.next((m) => m.type === "event")).toMatchObject({
+      agent: ORCH, event: { type: "warning", message: expect.stringContaining("(build ") },
+    });
+    const signer = new TestPhone({ workspace: "test", passkey });
+    signer.th3 = phone.th3;
+    c.send({ type: "input", agent: ORCH, text: "/restart", id: "r", webauthn: signer.approveInput("/restart") });
+    expect(await c.next((m) => m.type === "error")).toEqual({ type: "error", re: "r", message: NO_RESTART });
+    expect(d.restartApproved).toBe(false);
+    expect(d.runners.get(ORCH)!.store.read()).toEqual([]);
+  });
+
   test("the passkey path over wss makes a new device key; /phone needs [phone] enabled", async () => {
     const { d } = await startDaemon();
     const { passkey } = pairTestPhone(d.devices!);

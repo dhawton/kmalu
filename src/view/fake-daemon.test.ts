@@ -268,6 +268,25 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text().split("rate-limited, now Sol").length).toBe(2);
   });
 
+  test("orchestrator commands go to the daemon as input even while working, except answers", async () => {
+    const d = fakeDaemon();
+    const { v, s } = await open(d, "orchestrator");
+    await until(() => s.text().includes("ready"));
+    d.push({ type: "agents", agents: [{ ...orch, state: "working" }] });
+    await until(() => s.text().includes("working"));
+    v.key("/version\r");
+    await until(() => d.got.at(-1)?.type === "input");
+    expect(d.got.at(-1)).toMatchObject({ type: "input", agent: "orch", text: "/version" });
+    d.push({ type: "event", agent: "orch", event: { type: "warning", message: "kmalu test build" } });
+    await until(() => s.text().includes("kmalu test build"));
+    expect(s.text()).not.toContain("queued you>");
+    d.push({ type: "questions", questions: [{ id: "q", from: "orch", at: "t", text: "Which command?", options: [] }] });
+    await until(() => s.text().includes("Which command?"));
+    v.key("/restart\r");
+    await until(() => d.got.at(-1)?.type === "user_reply");
+    expect(d.got.at(-1)).toEqual({ type: "user_reply", re: "q", text: "/restart" });
+  });
+
   test("orchestrator: ask_user options 1/2/3 and free text go back as user_reply", async () => {
     const q: OpenQuestion = { id: "m1", from: "orch", at: "t", text: "Which way?", options: ["left", "right"] };
     const d = fakeDaemon({ questions: [q] });

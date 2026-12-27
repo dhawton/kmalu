@@ -618,6 +618,11 @@ describe("web page in the daemon", () => {
     expect((status as { agents: { id: string }[] }).agents.map((a) => a.id)).toContain("orch");
     ws.send(JSON.stringify({ type: "subscribe", agent: "orchestrator" }));
     expect(await next()).toMatchObject({ type: "history", agent: "orch" });
+    ws.send(JSON.stringify({ type: "input", agent: "orchestrator", text: "/version" }));
+    expect(await next()).toMatchObject({
+      type: "event", agent: "orch", event: { type: "warning", message: (info as { version: string }).version },
+    });
+    expect(d.runners.get("orch")!.store.read()).toEqual([]);
     ws.send(JSON.stringify({ type: "shutdown" }));
     expect(await next()).toMatchObject({ type: "error", re: "shutdown" });
     const closed = new Promise<void>((r) => (ws.onclose = () => r()));
