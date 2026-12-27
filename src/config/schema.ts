@@ -114,6 +114,7 @@ export type AcmeConfig = z.infer<typeof acme>;
 export const PhoneConfigSchema = z
   .strictObject({
     enabled: z.boolean().default(false),
+    restart: z.boolean().default(false),
     /** WebAuthn relying party id: the host that serves the app's assetlinks.json. */
     rp_id: dnsName.refine((n) => !n.startsWith("*."), "no wildcard").optional(),
     /** Allowed clientDataJSON origins: only `android:apk-key-hash:<b64u>` (the app's signing key). No web origins. */
@@ -157,7 +158,7 @@ export const WorkspaceSchema = z.strictObject({
   /** The phone path (relay client). Off unless `enabled = true`. */
   relay: RelayConfigSchema.optional(),
   /** Phone pairing and device keys (docs/phone.md). */
-  phone: PhoneConfigSchema.default({ enabled: false, app_origins: [], device_days: 30 }),
+  phone: PhoneConfigSchema.default({ enabled: false, restart: false, app_origins: [], device_days: 30 }),
   /**
    * "fenced": Claude and OpenCode workers get their worktree, git common dir, temp and optional Go cache.
    * "off": Claude workers run without the OS sandbox. OpenCode keeps its macOS sandbox in both modes. Codex

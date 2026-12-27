@@ -3,12 +3,13 @@ import { generateKeyPairSync, randomBytes, X509Certificate } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ClientMessage, DaemonMessage } from "../daemon/protocol";
+import type { ClientMessage, DaemonMessage, RestartOffer } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
 import { selfSigned } from "../web/tls";
 import { Devices } from "./devices";
+import { PhoneAudit, type AuditEntry } from "./audit";
 import { MAX_HANDSHAKES, MAX_SESSIONS, PhoneHub } from "./hub";
-import { b64u, FrameKey, HANDSHAKE_TIMEOUT_MS, lp, PASSKEY_H3_TIMEOUT_MS, pemChain, PhoneSession, sessionKeys, type TlsIdentity } from "./session";
+import { restartChallenge, b64u, FrameKey, HANDSHAKE_TIMEOUT_MS, lp, PASSKEY_H3_TIMEOUT_MS, pemChain, PhoneSession, sessionKeys, type TlsIdentity } from "./session";
 import { certPin, deviceKey, pairTestPhone, TEST_ORIGIN, TEST_RP_ID, TestPhone } from "./testing";
 
 const dirs: string[] = [];
@@ -29,17 +30,26 @@ async function until(fn: () => boolean, what = "condition") {
   throw new Error(`timed out: ${what}`);
 }
 
-function setup(opts: { approvals?: string[]; tls?: TlsIdentity } = {}) {
+function setup(opts: { launch?: () => void; approvals?: string[]; tls?: TlsIdentity } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "kphone-"));
   dirs.push(dir);
   let now = Date.now();
   const devices = new Devices(join(dir, "devices.json"), { now: () => now });
   const got: ClientMessage[] = [];
+  const entries: AuditEntry[] = [];
+  const audit = new PhoneAudit(join(dir, "audit.jsonl"));
+  audit.write = (entry) => entries.push(entry);
   const notices: string[] = [];
   const conns: Conn[] = [];
   const tls = opts.tls ?? identity();
   const hub = new PhoneHub({
     workspace: "demo",
+    audit,
+    restart: opts.launch && {
+      status: () => "ready",
+      impact: () => ({ agents: 1, busy: 0, tasks: 0, reviews: 0, questions: 0 }),
+      launch: opts.launch,
+    },
     devices,
     settings: () => ({ rp_id: TEST_RP_ID, app_origins: [TEST_ORIGIN], device_days: 30 }),
     tls: () => tls,
@@ -48,7 +58,10 @@ function setup(opts: { approvals?: string[]; tls?: TlsIdentity } = {}) {
         conns.push(c);
         c.send({ type: "welcome", v: 1, workspace: "/w", profile: "demo", pid: 1, owner: "Alex" });
       },
-      message: (_c, m) => got.push(m),
+      message: (c, m) => {
+        got.push(m);
+        if (opts.launch && m.type === "status") c.send({ type: "status", agents: [], questions: [] });
+      },
       closed: (c) => conns.splice(conns.indexOf(c), 1),
     },
     needsPasskey: (m) => (m.type === "user_reply" && (opts.approvals ?? []).includes(m.re as string) ? { id: m.re as string, text: m.text as string, re: m.re as string } : null),
@@ -56,7 +69,7 @@ function setup(opts: { approvals?: string[]; tls?: TlsIdentity } = {}) {
     log: () => {},
     now: () => now,
   });
-  return { hub, devices, got, notices, conns, tls, advance: (ms: number) => (now += ms) };
+  return { hub, devices, got, notices, conns, tls, entries, advance: (ms: number) => (now += ms) };
 }
 
 /** An in-memory transport to the hub. */
@@ -125,6 +138,7 @@ describe("phone handshake", () => {
   test("passkey login replaces the device key; the old key then gets unknown_device", async () => {
     const { hub, devices } = setup();
     const { passkey, device } = pairTestPhone(devices);
+    devices.setRestart("phone1", true);
     const phone = new TestPhone({ workspace: "demo", passkey, name: "phone1" });
     const l = await login(hub, phone);
     const welcome = phone.open(l.out.shift()!);
@@ -133,6 +147,7 @@ describe("phone handshake", () => {
     const saved = devices.device(welcome.deviceId as string)!;
     expect(saved.publicKey).toBe(phone.newDevice!.publicKey);
     expect(devices.passkey(passkey.id)!.signCount).toBe(1);
+    expect(devices.passkey(passkey.id)!.restart).toBe(true);
     expect(devices.device(device.id)).toBeUndefined();
 
     const old = new TestPhone({ workspace: "demo", device });
@@ -384,6 +399,57 @@ describe("phone session messages", () => {
     expect(replies()).toEqual([{ type: "error", re: "g1", message: "approval_needs_passkey" }]);
     send({ type: "grant_confirm", id: "g1", webauthn: approve("g1", "") });
     await until(() => got.length === 3, "grant_confirm passes");
+  });
+
+  test("repeated restart denials are audited once per action per 30 seconds", async () => {
+    const { hub, devices, entries, advance } = setup();
+    const { device } = pairTestPhone(devices);
+    const phone = new TestPhone({ workspace: "demo", device });
+    const l = await login(hub, phone);
+    const deny = async () => {
+      const n = l.out.length;
+      for (const type of ["restart_prepare", "restart_confirm"]) l.s.onBytes(phone.seal({ type, workspace: "demo" }));
+      await until(() => l.out.length === n + 2);
+      return entries.filter(e => e.outcome === "restart_denied").length;
+    };
+    expect(await deny()).toBe(2);
+    advance(29_999);
+    expect(await deny()).toBe(2);
+    advance(1);
+    expect(await deny()).toBe(4);
+    hub.stop();
+  });
+
+  test("a restart offer expires before or during a passkey check", async () => {
+    let calls = 0;
+    const { hub, devices, entries, advance } = setup({ launch: () => calls++ });
+    const { device, passkey } = pairTestPhone(devices);
+    devices.setRestart("phone1", true);
+    const workspace = "demo";
+    const phone = new TestPhone({ workspace, device });
+    const l = await login(hub, phone);
+    const next = async () => {
+      await until(() => l.out.length > 0);
+      return phone.open(l.out.shift()!);
+    };
+    await next();
+    await next();
+    l.s.onBytes(phone.seal({ type: "status", restart: true }));
+    await next();
+    for (const during of [false, true]) {
+      l.s.onBytes(phone.seal({ type: "restart_prepare", workspace }));
+      const offer = await next() as unknown as RestartOffer;
+      const webauthn = passkey.assert(restartChallenge(phone.th3!, offer));
+      if (!during) advance(60_000);
+      l.s.onBytes(phone.seal({ type: "restart_confirm", workspace, id: offer.id, webauthn }));
+      await Promise.resolve();
+      if (during) advance(60_000);
+      expect(await next()).toMatchObject({ type: "error", message: "restart_expired" });
+    }
+    expect(calls).toBe(0);
+    expect(devices.passkey(passkey.id)?.signCount).toBe(0);
+    expect(entries.filter(e => e.outcome === "restart_expired").map(e => e.passkey)).toEqual([false, true]);
+    hub.stop();
   });
 
   test("revoking the device closes its session at once", async () => {

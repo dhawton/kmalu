@@ -24,6 +24,8 @@ const USAGE = `usage:
   kmalu web [dir] [--no-open]                open the web page (a one-time login link; needs the daemon)
   kmalu pair [dir] [--name <name>]           pair a phone: a one-time code and QR (needs the daemon and [phone])
   kmalu devices [dir]                        list paired phones (passkeys and device keys)
+  kmalu devices allow-restart <name> [dir]   allow this passkey to restart when [phone] restart is on
+  kmalu devices deny-restart <name> [dir]    remove this passkey's restart permission
   kmalu devices revoke <name> [dir]          remove a phone's passkey and device keys, close its sessions
   kmalu plan start "<topic>" [--file x.md] [dir]  start planning mode with the orchestrator (needs the daemon)
   kmalu plan done [--force] [dir]            end planning mode: start the work, or drop the plan with --force
