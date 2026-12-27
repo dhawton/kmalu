@@ -37,7 +37,8 @@ test("renders a systemd user unit and escapes specifiers in paths", () => {
   expect(unit).toContain("WantedBy=default.target");
 });
 
-test.each([true, false])("managed startup bounds failures to one attempt and one recovery (pinned candidate: %s)", pinned => {
+test.each(["pinned", "missing pin", "peer install"])("managed startup bounds failures to one attempt and one recovery (%s)", mode => {
+  const pinned = mode === "pinned";
   const ws = mkdtempSync(join(tmpdir(), "service fixture-"));
   const path = join(ws, "example");
   const command = managedCommand(path, ws);
@@ -45,7 +46,7 @@ test.each([true, false])("managed startup bounds failures to one attempt and one
     expect(launchAgentPlist({ ...service, command })).toContain("<string>--restart-on-failure</string>");
     expect(systemdUserUnit({ ...service, command })).toContain("'--restart-on-failure'");
     mkdirSync(join(ws, ".kmalu"));
-    writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+    if (mode !== "peer install") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
     const pins = servicePins(path, ws);
     // A peer can replace the shared installation while the manager waits to start this workspace.
     writeFileSync(path, "#!/bin/sh\nexit 0\n", { mode: 0o700 });

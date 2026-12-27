@@ -66,7 +66,8 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
   const marker = join(d.dir, "auto-update-pending");
   const enabled = d.config.workspace.daemon.auto_update;
   const hadMarker = existsSync(marker);
-  if (!enabled && !hadMarker) return;
+  const guarded = advertised && existsSync(join(d.dir, "auto-update-starting"));
+  if (!enabled && !hadMarker && !guarded) return;
   const mode = restartMode(d.config.workspace.name, advertised, d.opts);
   const { signal } = d.updateController;
   const path = installedExec();
@@ -122,9 +123,9 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
         return IDLE_MS;
       }
       waiting = false;
+      if (!(await loadConfig(d.config.dir)).workspace.daemon.auto_update) return CHECK_MS;
+      if (!d.idleForUpdate()) return IDLE_MS;
       if (pins) {
-        if (!(await loadConfig(d.config.dir)).workspace.daemon.auto_update) return CHECK_MS;
-        if (!d.idleForUpdate()) return IDLE_MS;
         clearGuard();
         rmSync(pins.next, { force: true });
         linkSync(path, pins.next);
@@ -167,12 +168,13 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     }
     if (signal.aborted) return;
     try {
-      if (hadMarker) clearGuard();
+      if (hadMarker || guarded) clearGuard();
       if (pins) {
         // Capture the boot path now and verify it under the lock before installation.
-        if (enabled) {
+        // An unconfirmed candidate must never replace the known working fallback.
+        if (!existsSync(marker)) {
           rmSync(pins.active, { force: true });
-          linkSync(process.execPath, pins.active);
+          if (enabled) linkSync(process.execPath, pins.active);
         }
         rmSync(pins.next, { force: true });
       }

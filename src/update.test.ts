@@ -241,7 +241,9 @@ auto_update = true
         if (mode === "suppressed") {
           writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
           copyFileSync(compiled, pins.next);
+          copyFileSync(compiled, pins.active);
         }
+        const activeBefore = mode === "suppressed" ? statSync(pins.active).ino : undefined;
         const env = {
           PATH: dir, HOME: ws, CANDIDATE: candidate, CASE: mode,
           TEST_CGROUP: "0::/user.slice/user@1000.service/app.slice/kmalu.test.service",
@@ -278,6 +280,7 @@ auto_update = true
             expect(statSync(bin).ino).not.toBe(pinned);
             expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
           } else if (mode === "suppressed") {
+            expect(statSync(pins.active).ino).toBe(activeBefore!);
             expect(existsSync(join(ws, ".kmalu/auto-update-pending"))).toBe(true);
             expect(existsSync(pins.next)).toBe(false);
             expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);

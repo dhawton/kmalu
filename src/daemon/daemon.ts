@@ -526,7 +526,11 @@ export class Daemon {
   /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
   idleForUpdate(): boolean {
     if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
-        this.host.snapshot().length || this.bus.openAsks().some(a => this.runners.has(a.from)) || this.bus.openQuestions().length) return false;
+        this.phone?.busy || this.pairing?.busy || this.host.snapshot().length || this.bus.openQuestions().length) return false;
+    for (const ask of this.bus.openAsks()) {
+      // The bus retains unanswered asks across task closure, even if a different task later reuses its id.
+      if (this.runners.has(ask.from) && ask.at >= (this.tasks.get(ask.from)?.at ?? "")) return false;
+    }
     for (const r of this.runners.values()) {
       if (r.busy || r.pending || this.bus.pendingCount(r.id) || this.bus.state(r.id) !== "idle") return false;
     }
@@ -544,6 +548,7 @@ export class Daemon {
       else this.replacement = launchVerified(cmd, this.config.dir);
     }
     this.updating = true;
+    this.phone?.beginRestart();
     this.restarting = true;
     this.restartApproved = false;
     void this.stop().catch(() => console.error("kmalu update: shutdown failed, check daemon state"));

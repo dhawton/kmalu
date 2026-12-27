@@ -332,8 +332,8 @@ and manual upgrades keep the previous executable beside it (`.kmalu.previous` fo
 One installation serves all workspaces using that path. An opted-out daemon keeps running its current
 version, but new processes use the installed file. Each enabled daemon checks that file under a shared
 lock and waits independently for an idle workspace. It checks every 30 seconds while waiting for turns,
-reviews, tool calls, questions and queued agent inputs to finish. Failed agents also need to recover or
-close. Saved backlog items can stay on the work queue. The daemon checks for opt-out again before applying
+reviews, tool calls, questions, queued agent inputs, phone approvals and pairing to finish. Failed agents
+also need to recover or close. Saved backlog items can stay on the work queue. The daemon checks for opt-out again before applying
 an update. The replacement must pass `kmalu check` for the workspace. Automatic updates grant no permission
 to call `restart_daemon`.
 
@@ -344,14 +344,15 @@ beside the binary pin the running and selected versions across that delay, even 
 installs a later release. During a managed update, `kmalu start` waits for the service to answer.
 If the running version cannot be retained safely, the daemon keeps serving and logs the need for a
 manual restart. This also applies to older recognized services, system units and unverified supervisors,
-including terminals that pass on a launchd job name. Regenerate the systemd user unit when idle. On macOS,
+including terminals that pass on a launchd job name. These modes can still update the shared file. Regenerate the systemd user unit when idle. On macOS,
 use `kmalu service uninstall <dir>` followed by `kmalu service install <dir>` when idle.
 
 Check the daemon log (service stderr for managed daemons) for the installed version and confirmation from
 the new daemon's socket. Failures retry at the next six-hour check after a short backoff for lock contention.
 `.kmalu/auto-update-pending` records an unconfirmed restart. If the wrong version starts, it will skip
 another restart for that release. Check `kmalu status`, the installed `kmalu --version` and the log,
-then start the expected version manually if needed. Confirmation clears the file.
+then restart through the service manager if applicable. Confirmation clears the file. A managed pending
+file prevents a separate `kmalu start` from launching a second daemon until the file is cleared.
 
 If a detached replacement exits before confirmation, the old process can resume the workspace.
 It watches for up to 75 seconds. If the socket still does not answer, recovery can proceed only if the

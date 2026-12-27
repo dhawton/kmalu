@@ -470,6 +470,10 @@ describe("daemon", () => {
       const next = await start(config, fakes);
       expect(next.d.bus.openAsks()).toHaveLength(1);
       expect(next.d.idleForUpdate()).toBe(true);
+      await next.d.host.taskStart({ project: "app", brief: "Another task", id: "app-1" });
+      await next.d.runners.get("app-1")!.whenIdle();
+      await next.d.runners.get(ORCH)!.whenIdle();
+      expect(next.d.idleForUpdate()).toBe(true);
     });
 
     test("automatic restart defaults off and a failed launch keeps serving", async () => {
