@@ -226,7 +226,14 @@ export class PhoneHub implements SessionHost {
     const conn: Conn = {
       id: ++connSeq,
       state: {},
-      send: (msg) => s.sendMessage(msg),
+      send: (msg) => {
+        // Include negotiated restart status on reload broadcasts as well as direct replies.
+        if (msg.type !== "status" || !this.open.get(s)?.wantsRestart) return s.sendMessage(msg);
+        const status = this.restartPasskey(s) && this.opts.restart?.status();
+        // The relay can see frame lengths. Keep the extension the same size for every mode.
+        const mode = status === "ready" ? "allowed" : status === "managed" ? "managed" : "blocked";
+        s.sendMessage({ ...msg, restart: { instance: this.instance, mode } });
+      },
       close: () => s.close(),
     };
     this.open.set(s, { conn, chain: Promise.resolve() });
@@ -297,13 +304,7 @@ export class PhoneHub implements SessionHost {
     const send = conn.send;
     conn.send = (m: DaemonMessage) => {
       if (m.type === "error" && outcome === "ok") outcome = m.message === "approval_needs_passkey" ? m.message : m.message === NO_RESTART ? "refused" : "error";
-      if (m.type === "status" && type === "status" && msg.restart === true) {
-        // The relay can see frame lengths. Keep the extension the same size for every mode.
-        this.open.get(s)!.wantsRestart = true;
-        const status = this.restartPasskey(s) && this.opts.restart?.status();
-        const mode = status === "ready" ? "allowed" : status === "managed" ? "managed" : "blocked";
-        return send({ ...m, restart: { instance: this.instance, mode } });
-      }
+      if (m.type === "status" && type === "status" && msg.restart === true) this.open.get(s)!.wantsRestart = true;
       send(m);
     };
     try {

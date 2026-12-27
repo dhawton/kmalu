@@ -131,6 +131,7 @@ test("reload publishes the task, router, queue and status registry together and 
   expect(d.config.workspace.projects.app).toMatchObject({ deny_models: [], folder: "two" });
   expect(d.config.workspace.projects.other).toBeDefined();
   expect(await chat("/restart")).toContain("Restore projects.other");
+  expect(d.idleForUpdate((await loadConfig(dir)).workspace.projects)).toBe(false);
   expect(agents.inputs(ORCH).join("\n")).not.toMatch(/\/(reload|restart)/);
 });
 
@@ -150,6 +151,19 @@ test("reload and restart cannot redirect an existing numeric PR approval", async
   expect(writes).toEqual([join(dir, "one")]);
   expect(await chat("/reload")).toContain("Configuration matches disk");
   expect(await d.host.prApproved(7)).toBe(false);
+});
+
+test("automatic handoff cannot redirect a numeric approval after a live reload", async () => {
+  const { dir, d, write, chat } = await start();
+  write(base + app.replace("one", "two"));
+  expect(await chat("/reload")).toContain("Configuration matches disk");
+  d.userInput(ORCH, "lgtm 7");
+  await d.runners.get(ORCH)!.whenIdle();
+  write(base + app);
+  const disk = await loadConfig(dir);
+  expect(d.idleForUpdate()).toBe(true);
+  expect(d.idleForUpdate(disk.workspace.projects)).toBe(false);
+  expect(d.idleForUpdate(d.config.workspace.projects)).toBe(true);
 });
 
 test("a project needs candidates on disk and in the active router", async () => {
@@ -239,6 +253,7 @@ test("chat restart waits for task registration and blocks new launches during sh
   try {
     expect(d.tasks.has("worker")).toBe(true);
     expect(d.runners.has("worker")).toBe(false);
+    expect(d.idleForUpdate()).toBe(false);
     expect(await chat("/restart")).toContain("while a task is starting");
     expect(launches).toEqual([]);
   } finally {
@@ -273,6 +288,7 @@ test("restart waits for task_close to update the queue and refuses new closes du
   try {
     expect(d.runners.has("worker")).toBe(false);
     expect(d.queue.get(item.id)?.state).toBe("working");
+    expect(d.idleForUpdate()).toBe(false);
     expect(await chat("/restart")).toContain("while a task is closing");
     expect(launches).toEqual([]);
   } finally {
@@ -470,9 +486,11 @@ test("a second reload cannot publish over a registry that is still being prepare
   const first = chat("/reload");
   await started.promise;
   expect(d.config.workspace.projects.new).toBeUndefined();
+  expect(d.idleForUpdate()).toBe(false);
   expect(await d.userInput(ORCH, "/reload")).toContain("already in progress");
   finish.resolve();
   expect(await first).toContain("Active projects: app, new");
+  expect(d.idleForUpdate()).toBe(true);
   expect(d.intake.projects.at(-1)).toEqual({ name: "new", repos: ["example/new"] });
 });
 

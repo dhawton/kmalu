@@ -147,8 +147,9 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
         return IDLE_MS;
       }
       waiting = false;
-      if (!(await loadConfig(d.config.dir)).workspace.daemon.auto_update) return CHECK_MS;
-      if (!d.idleForUpdate()) return IDLE_MS;
+      const { workspace } = await loadConfig(d.config.dir);
+      if (!workspace.daemon.auto_update) return CHECK_MS;
+      if (!d.idleForUpdate(workspace.projects)) return IDLE_MS;
       if (pins) {
         clearGuard();
         replacePin(path, pins.next);

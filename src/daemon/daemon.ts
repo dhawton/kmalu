@@ -132,6 +132,7 @@ export class PhoneRefusal extends Error {}
 
 /** The user asks for a restart: the message starts with "restart" (after "please", "ok" ...). "don't restart" does not count. */
 const RESTART_REQUEST = /^\s*(?:(?:please|pls|ok|okay|yes|go ahead and)[,\s]+)*restart(?:\s+(?:the\s+)?(?:kmalu\s+)?(?:daemon|kmalu|it|now|please))*\s*[.!]?\s*$/i;
+const PENDING_APPROVAL = "Project changes would redirect an outstanding PR approval. Finish that approval first.";
 
 export function kmaluDir(config: Config) {
   return join(config.dir, ".kmalu");
@@ -546,10 +547,19 @@ export class Daemon {
     }
   }
 
-  /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
-  idleForUpdate(): boolean {
-    if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
+  private restartProjectError(projects: Config["workspace"]["projects"]) {
+    if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, projects)) return PENDING_APPROVAL;
+    for (const { project } of this.tasks.values()) {
+      if (!Object.hasOwn(projects, project)) return `Cannot restart. Restore projects.${project} in kmalu.toml or close its tasks first.`;
+    }
+  }
+
+  /** Check the replacement's project registry on the final idle check before handoff. */
+  idleForUpdate(projects?: Config["workspace"]["projects"]): boolean {
+    if (this.shuttingDown || this.reloading || this.host.launchingTask || this.host.closingTask ||
+        this.calls.size || this.permissions.size || this.confirmations.size ||
         this.phone?.busy || this.pairing?.busy || this.host.snapshot().length || this.bus.openQuestions().length) return false;
+    if (projects && this.restartProjectError(projects)) return false;
     for (const ask of this.bus.openAsks()) {
       // The bus retains unanswered asks across task closure, even if a different task later reuses its id.
       if (this.runners.has(ask.from) && ask.at >= (this.tasks.get(ask.from)?.at ?? "")) return false;
@@ -874,7 +884,6 @@ export class Daemon {
   }
 
   private async runCommand(command: NonNullable<ReturnType<typeof chatCommand>>): Promise<string> {
-    const pendingApproval = "Project changes would redirect an outstanding PR approval. Finish that approval first.";
     switch (command) {
       case "help":
         return "/version shows the running daemon. /reload updates projects. /restart saves and restarts from terminal or web. /help lists commands.";
@@ -886,10 +895,8 @@ export class Daemon {
         // A replacement cannot boot with invalid TOML. Do not stop a working daemon in that case.
         try {
           const disk = await readChatConfig(this.config.dir);
-          if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, disk.workspace.projects)) return pendingApproval;
-          for (const { project } of this.tasks.values()) {
-            if (!Object.hasOwn(disk.workspace.projects, project)) return `Cannot restart. Restore projects.${project} in kmalu.toml or close its tasks first.`;
-          }
+          const error = this.restartProjectError(disk.workspace.projects);
+          if (error) return error;
         } catch {
           return "Cannot restart. Check kmalu.toml with kmalu check.";
         }
@@ -920,7 +927,7 @@ export class Daemon {
         }
         if (this.shuttingDown) return "Daemon stopping. No changes applied.";
         // An approval may have arrived while repository discovery was in flight.
-        if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return pendingApproval;
+        if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return PENDING_APPROVAL;
         // The host, router, queue and metrics all read this same registry.
         this.intake.setProjects(plan.repos, plan.retained);
         this.config.workspace.projects = plan.projects;
