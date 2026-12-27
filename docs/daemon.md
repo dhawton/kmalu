@@ -312,6 +312,9 @@ Open views show `reconnecting` while the daemon is away and retry for up to 30 s
 the same agent again and show only transcript they have not shown. Text typed while the daemon was away is not sent.
 After 30 seconds the view restores the terminal and exits.
 
+A self-managed daemon can also accept a [separate phone restart](phone.md#restart-from-android)
+when enabled for both the workspace and the paired passkey.
+
 ## Intake
 
 The daemon runs GitHub searches for the web page and the orchestrator. Each workspace lists them in kmalu.toml:

@@ -154,13 +154,15 @@ The daemon checks all this itself when the message arrives. The phone hub only c
 
 The owner must set `[phone] restart = true` in the workspace, start the daemon with that setting and run
 `kmalu devices allow-restart <name> [dir]` locally. Both LAN and paired relay sessions use the same flow.
-The relay sees no new fields after the handshake. No chat, slash command, tool, model output, notification
+The relay sees no new fields. No chat, slash command, tool, model output, notification
 or deep link may start or confirm it.
 
-1. New apps include `"restart": true` in H1. This only negotiates support. For an authorized passkey the
-   sealed `phone_welcome` can include `"restart": { "instance": "<uuid>" }`. Older peers keep the old
-   format. Hide the action when absent. If the object also has `"managed": true`, disable it and direct
-   the owner to restart with the service manager on the computer. Never try another command.
+1. After the handshake, new apps send sealed `{"type":"status","restart":true}`. This only negotiates
+   support. The sealed reply adds `"restart": { "instance": "<uuid>", "mode": "allowed" }`. Only
+   `allowed` enables the button. Hide it for `blocked`, unknown or missing modes (older peers). For
+   `managed` or a `restart_managed` error, Android must disable the action and direct the owner to
+   the service manager on the computer. Never try another command. The three modes have equal byte
+   lengths to keep the relay from distinguishing permissions by the size of the status response.
 2. On a deliberate tap in the workspace controls, send `{"type":"restart_prepare","workspace":"demo"}`.
    Match the paired workspace and host, certificate pin, signed H2 `ws`, welcome, instance and current
    route before showing a confirmation. An example sealed reply follows.
@@ -185,7 +187,7 @@ or deep link may start or confirm it.
    identifies the offer and **old** daemon. It means the replacement launched. Show and announce
    “Restarting” and reconnect with backoff for up to 90 seconds (the lock wait can take a minute).
    Never resend a confirmation, even after losing the receipt. Report success only after authenticating
-   the same paired workspace, seeing a different instance and receiving fresh status. Restore subscriptions.
+   the same paired workspace and seeing a different instance on a fresh status probe. Restore subscriptions.
    A disconnect alone proves nothing. If the instance cannot be verified or the timeout expires, report
    “Restart unconfirmed” and suggest checking `kmalu status`, `.kmalu/daemon.log` and, if stopped,
    `kmalu start` on the computer. See [Restart](daemon.md#restart).
@@ -193,7 +195,8 @@ or deep link may start or confirm it.
 Errors use `type: "error"` and `re` equal to the request type. `restart_disabled`, `restart_denied`,
 `restart_managed` and `restart_busy` mean the action is unavailable. For `bad_message`, `restart_expired`,
 `restart_mismatch`, `restart_changed` or `bad_passkey`, discard the prompt. Any retry needs a new prepare
-and explicit confirmation. `restart_failed` means the daemon could not launch a replacement and keeps
+and explicit confirmation. Expect `restart_changed` if any count changed during confirmation.
+Offer to refresh the impact. `restart_failed` means the daemon could not launch a replacement and keeps
 running. Check the installation on the computer. No launcher output is sent to the phone.
 
 ### Audit log
@@ -208,7 +211,7 @@ action:
 - `device`: the device (and passkey) name. `session`: a random id per session (`null` for pairing). `route`: `lan`
   or `relay`.
 - `action`: `pair`, `login`, `close`, `revoked`, or the message type (`input`, `user_reply`, `interrupt`, ...).
-  Unknown types are logged as `unknown`. Restart entries contain the action and outcome (including
+  Repeated prepares replacing a live offer share one audit entry. Unknown types are logged as `unknown`. Restart entries contain the action and outcome (including
   `accepted`), never the offer, assertion or receipt. Views get a notice on launch.
   Reads (`status`, `subscribe`, `unsubscribe`, `history_before`) are only written when they fail.
 - `outcome`: `ok`, or why not: `approval_needs_passkey`, `bad_passkey`, `refused` (a restart), `not_allowed`,

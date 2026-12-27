@@ -187,7 +187,6 @@ export interface SessionHost {
   deviceLogin(deviceId: string, th3: Buffer, sig: Buffer, session?: PhoneSession): Check;
   /** H3 with the passkey: checks the assertion (challenge TH3) and saves `newDevice` in place of the old devices. */
   passkeyLogin(credId: string, th3: Buffer, webauthn: unknown, newDevice: { name: string; publicKey: string }, session?: PhoneSession): Promise<Check>;
-  restartCapability?(session: PhoneSession): { instance: string; managed?: true } | undefined;
   /** The session is open: the first sealed frame (`phone_welcome`) is sent. */
   opened(session: PhoneSession): void;
   /** Any close after `opened`, once. */
@@ -228,8 +227,6 @@ export class PhoneSession {
   private tx?: FrameKey;
   private timer?: ReturnType<typeof setTimeout>;
   identity?: PhoneIdentity;
-  /** Opt in to the welcome extension in H1, which is covered by the signed transcript. */
-  wantsRestart = false;
   expiresAt = 0;
 
   constructor(private host: SessionHost, private transport: Transport, readonly opts: { viaPipe: boolean; ttlMs?: number; handshakeMs?: number; passkeyMs?: number; now?: () => number }) {
@@ -327,7 +324,6 @@ export class PhoneSession {
     if ((dev === null) === (cred === null) || (dev !== null && typeof dev !== "string") || (cred !== null && typeof cred !== "string")) {
       throw new Error("H1 needs one of dev and cred");
     }
-    this.wantsRestart = m.restart === true;
     this.h1 = dev !== null ? { dev, cred: null } : { dev: null, cred: cred as string };
     const why = this.host.precheck(this.h1);
     if (why) return this.fail(why);
@@ -399,8 +395,7 @@ export class PhoneSession {
     const now = (this.opts.now ?? Date.now)();
     this.expiresAt = Math.min(now + (this.opts.ttlMs ?? SESSION_TTL_MS), Date.parse(identity.expires));
     this.timer = setTimeout(() => this.close(), Math.max(0, this.expiresAt - now));
-    this.sendMessage({ type: "phone_welcome", deviceId: identity.deviceId, expires: identity.expires,
-      workspace: this.host.workspace, restart: this.wantsRestart ? this.host.restartCapability?.(this) : undefined });
+    this.sendMessage({ type: "phone_welcome", deviceId: identity.deviceId, expires: identity.expires, workspace: this.host.workspace });
     this.host.opened(this);
   }
 

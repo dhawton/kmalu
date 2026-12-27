@@ -53,7 +53,10 @@ function setup(opts: { launch?: () => void; approvals?: string[]; tls?: TlsIdent
         conns.push(c);
         c.send({ type: "welcome", v: 1, workspace: "/w", profile: "demo", pid: 1, owner: "Alex" });
       },
-      message: (_c, m) => got.push(m),
+      message: (c, m) => {
+        got.push(m);
+        if (opts.launch && m.type === "status") c.send({ type: "status", agents: [], questions: [] });
+      },
       closed: (c) => conns.splice(conns.indexOf(c), 1),
     },
     needsPasskey: (m) => (m.type === "user_reply" && (opts.approvals ?? []).includes(m.re as string) ? { id: m.re as string, text: m.text as string, re: m.re as string } : null),
@@ -397,13 +400,15 @@ describe("phone session messages", () => {
     const { device, passkey } = pairTestPhone(devices);
     devices.setRestart("phone1", true);
     const workspace = "demo";
-    const phone = new TestPhone({ workspace, device, restart: true });
+    const phone = new TestPhone({ workspace, device });
     const l = await login(hub, phone);
     const next = async () => {
       await until(() => l.out.length > 0);
       return phone.open(l.out.shift()!);
     };
     await next();
+    await next();
+    l.s.onBytes(phone.seal({ type: "status", restart: true }));
     await next();
     for (const during of [false, true]) {
       l.s.onBytes(phone.seal({ type: "restart_prepare", workspace }));

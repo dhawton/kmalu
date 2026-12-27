@@ -23,6 +23,9 @@ export const NO_RESTART = "the phone cannot approve a daemon restart. Run kmalu 
 /** Read-only message types: not written to the audit log. */
 const READS = new Set(["status", "subscribe", "unsubscribe", "history_before"]);
 
+/** Keep useful denials without copying arbitrary client strings to disk. */
+const AUDIT_DENIED = new Set(["restart", "shutdown", "tool_call", "tools_list", "web_login", "devices_restart", "devices_list", "devices_revoke"]);
+
 /** A phone message that needs a passkey assertion over (`id`, `text`). An error goes back with `re`. */
 export interface PasskeyNeed {
   id: string;
@@ -73,6 +76,7 @@ interface Open {
   conn: Conn;
   /** Messages run one after the other: a passkey check is async. */
   chain: Promise<void>;
+  wantsRestart?: boolean;
   pending?: { offer: RestartOffer; revision: number };
 }
 
@@ -243,7 +247,7 @@ export class PhoneHub implements SessionHost {
     // These are sealed phone actions only. Never pass them to the view/CLI message dispatcher.
     if (type === "restart_prepare" || type === "restart_confirm") return this.restart(s, type, msg);
     if (!PHONE_ALLOWED.has(type)) {
-      this.audit(s, s.identity!.name, "unknown", "not_allowed", false);
+      this.audit(s, s.identity!.name, AUDIT_DENIED.has(type) ? type : "unknown", "not_allowed", false);
       return conn.send({ type: "error", message: "not allowed from a phone", re: type });
     }
     const bad = type === "grant_confirm" ? (typeof msg.id === "string" ? null : "id must be a string") : badFields(msg);
@@ -271,6 +275,13 @@ export class PhoneHub implements SessionHost {
     const send = conn.send;
     conn.send = (m: DaemonMessage) => {
       if (m.type === "error" && outcome === "ok") outcome = m.message === "approval_needs_passkey" ? m.message : m.message === NO_RESTART ? "refused" : "error";
+      if (m.type === "status" && type === "status" && msg.restart === true) {
+        // The relay can see frame lengths. Keep the extension the same size for every mode.
+        this.open.get(s)!.wantsRestart = true;
+        const status = this.restartPasskey(s) && this.opts.restart?.status();
+        const mode = status === "ready" ? "allowed" : status === "managed" ? "managed" : "blocked";
+        return send({ ...m, restart: { instance: this.instance, mode } });
+      }
       send(m);
     };
     try {
@@ -285,7 +296,7 @@ export class PhoneHub implements SessionHost {
   }
 
   private restartPasskey(s: PhoneSession) {
-    if (!s.wantsRestart || !s.isOpen || !s.identity || this.now >= s.expiresAt) return;
+    if (!this.open.get(s)?.wantsRestart || !s.isOpen || !s.identity || this.now >= s.expiresAt) return;
     const { devices } = this.opts;
     const d = devices.device(s.identity.deviceId);
     if (!d || d.passkeyId !== s.identity.passkeyId || isExpired(d, this.now)) return;
@@ -293,16 +304,10 @@ export class PhoneHub implements SessionHost {
     return p?.restart === true ? p : undefined;
   }
 
-  restartCapability(s: PhoneSession) {
-    if (!this.restartPasskey(s)) return;
-    const status = this.opts.restart?.status();
-    if (status === "managed") return { instance: this.instance, managed: true as const };
-    if (status === "ready") return { instance: this.instance };
-  }
-
   private async restart(s: PhoneSession, type: "restart_prepare" | "restart_confirm", msg: Record<string, unknown>) {
     const { devices, restart } = this.opts;
-    const o = this.open.get(s)!;
+    const o = this.open.get(s);
+    if (!o) return;
     const name = s.identity!.name;
     const fail = (reason: string, verified = false) => {
       delete o.pending;
@@ -321,8 +326,8 @@ export class PhoneHub implements SessionHost {
         route: s.opts.viaPipe ? "relay" : "lan", expires: new Date(this.now + 60_000).toISOString(),
         impact: restart.impact(),
       };
-      o.pending = { offer, revision: devices.restartRevision };
-      this.audit(s, name, type, "ok", false);
+      if (!o.pending || Date.parse(o.pending.offer.expires) <= this.now) this.audit(s, name, type, "ok", false);
+      o.pending = { offer, revision: devices.restartRevision(passkey.id) };
       return o.conn.send({ type: "restart_offer", ...offer });
     }
 
@@ -334,7 +339,7 @@ export class PhoneHub implements SessionHost {
     // Nothing may yield between checking live authority, consuming the offer and entering Daemon.restart().
     if (count === null) return fail("bad_passkey");
     if (this.open.get(s) !== o || o.pending !== pending || offer.workspace !== this.workspace ||
-        revision !== devices.restartRevision || this.restartPasskey(s)?.id !== passkey.id ||
+        revision !== devices.restartRevision(passkey.id) || this.restartPasskey(s)?.id !== passkey.id ||
         restart.status() !== "ready") return fail("restart_denied");
     if (!isDeepStrictEqual(offer.impact, restart.impact())) return fail("restart_changed");
     if (!devices.usePasskey(passkey.id, count)) return fail("bad_passkey");

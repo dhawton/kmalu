@@ -124,9 +124,9 @@ export class Devices {
   }
 
   /** Invalidate outstanding offers even if the owner disables and immediately re-enables access. */
-  private revision = 0;
-  get restartRevision() {
-    return this.revision;
+  private revisions = new Map<string, number>();
+  restartRevision(id: string) {
+    return this.revisions.get(id) ?? 0;
   }
 
   setRestart(name: string, allow: boolean) {
@@ -134,15 +134,16 @@ export class Devices {
     const matches = next.passkeys.filter((p) => p.name === name);
     if (matches.length !== 1) throw new Error("expected exactly one paired passkey with that name");
     const p = matches[0]!;
+    if (!allow && p.restart) this.revisions.set(p.id, this.restartRevision(p.id) + 1);
     if (allow) p.restart = true;
     else delete p.restart;
-    this.revision++;
     try {
       this.commit(next);
     } catch (e) {
       // As with revoke, a failed removal still takes effect until the next save or process exit.
-      if (!allow) delete this.load().passkeys.find((k) => k.id === p.id)!.restart;
-      throw e;
+      if (allow) throw e;
+      delete this.load().passkeys.find((k) => k.id === p.id)!.restart;
+      throw new Error("could not save the permission removal. Retry before stopping the daemon");
     }
   }
 
@@ -217,7 +218,10 @@ export class Devices {
     const heldIds = new Set(heldP.map((p) => p.id));
     const heldD = [...this.held.devices.values()].filter((x) => x.name === name || heldIds.has(x.passkeyId));
     if (!passkeys.length && !devices.length && !heldP.length && !heldD.length) return null;
-    for (const p of passkeys) this.held.passkeys.set(p.id, p);
+    for (const p of passkeys) {
+      this.revisions.delete(p.id);
+      this.held.passkeys.set(p.id, p);
+    }
     for (const x of devices) this.held.devices.set(x.id, x);
     let failed: Error | undefined;
     try {

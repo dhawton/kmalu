@@ -406,7 +406,7 @@ export type DaemonMessage =
   /** `re`: the request type or id it answers, when there is one. A fatal error closes the socket after it. */
   | { type: "error"; message: string; re?: string }
   | { type: "ok"; re: string }
-  | { type: "status"; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; webCertificate?: WebCertificate; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics; planning?: PlanningStatus }
+  | { type: "status"; restart?: { instance: string; mode: "allowed" | "managed" | "blocked" }; agents: AgentStatus[]; questions: OpenQuestion[]; backends?: BackendHealth[]; cooldowns?: Cooldown[]; orchestratorAccess?: "tools" | "full"; web?: string; webCertificate?: WebCertificate; intake?: IntakeState; projects?: ProjectRepos[]; queue?: QueueItem[]; metrics?: Metrics; planning?: PlanningStatus }
   /** Pushed to every view when an agent appears, goes away or changes state or model. */
   | { type: "agents"; agents: AgentStatus[] }
   /** Pushed to every view when the set of open questions changes. */
@@ -414,7 +414,7 @@ export type DaemonMessage =
   /** `before`: set when it answers `history_before`. */
   | { type: "history"; agent: string; entries: TranscriptEntry[]; before?: string }
   /** Phone sessions only: the first sealed message (docs/phone.md). */
-  | { type: "phone_welcome"; deviceId: string; expires: string; workspace: string; restart?: { instance: string; managed?: true } }
+  | { type: "phone_welcome"; deviceId: string; expires: string; workspace: string }
   | ({ type: "restart_offer" } & RestartOffer)
   | { type: "restart_accepted"; id: string; workspace: string; instance: string }
   | { type: "event"; agent: string; event: AgentEvent }

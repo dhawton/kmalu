@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ORCH } from "../bus";
@@ -47,17 +47,22 @@ async function setup(opts: { off?: boolean; managed?: boolean; fail?: boolean; d
 
   // The same sealed session a LAN WebSocket or relay DATA stream feeds into the daemon.
   function login(relay = false, restart = true, { device, passkey } = paired) {
-    const phone = new TestPhone({ workspace, device, restart: restart || undefined });
+    const phone = new TestPhone({ workspace, device });
     const frames: Buffer[] = [];
     const s = d.phone!.accept({ send: b => frames.push(Buffer.from(b)), close: () => {} }, relay);
-    s.onBytes(phone.h1());
+    const h1 = phone.h1();
+    expect(Object.keys(JSON.parse(h1.toString())).sort()).toEqual(["cred", "dev", "e", "n", "t", "v"]);
+    s.onBytes(h1);
     s.onBytes(phone.h3(frames.shift()!));
     const welcome = phone.open(frames.shift()!);
     const send = (msg: unknown) => s.onBytes(phone.seal(msg));
+    let wireSize = 0;
     const next = async (type: string) => {
       for (let i = 0; i < 200; i++) {
         while (frames.length) {
-          const m = phone.open(frames.shift()!);
+          const bytes = frames.shift()!;
+          wireSize = bytes.length;
+          const m = phone.open(bytes);
           if (m.type === type) return m;
           if (m.type === "error") throw new Error(String(m.message));
         }
@@ -65,6 +70,8 @@ async function setup(opts: { off?: boolean; managed?: boolean; fail?: boolean; d
       }
       throw new Error(`expected ${type}`);
     };
+    send({ type: "status", ...(restart && { restart: true }) });
+    const capability = async () => (await next("status")).restart;
     const offer = async () => {
       send(prepare);
       return await next("restart_offer") as unknown as RestartOffer;
@@ -75,18 +82,22 @@ async function setup(opts: { off?: boolean; managed?: boolean; fail?: boolean; d
       send(msg);
       return (await next("error")).message;
     };
-    return { welcome, phone, s, send, next, offer, confirm, error };
+    return { welcome, capability, phone, s, send, next, offer, confirm, error, size: () => wireSize };
   }
   return { d, dir, launches, paired, login };
 }
 
-test("workspace default off, old H1 and a second passkey cannot prepare", async () => {
+test("workspace default off, old status and a second passkey cannot prepare", async () => {
   const off = await setup({ off: true });
   const a = off.login();
-  expect(a.welcome.restart).toBeUndefined();
+  expect(await a.capability()).toMatchObject({ mode: "blocked" });
   expect(await a.error(prepare)).toBe("restart_disabled");
   const { d, login } = await setup();
-  for (const c of [login(false, false), login(false, true, pairTestPhone(d.devices, "other"))]) {
+  const legacy = login(false, false);
+  const other = login(false, true, pairTestPhone(d.devices, "other"));
+  expect(await legacy.capability()).toBeUndefined();
+  expect(await other.capability()).toMatchObject({ mode: "blocked" });
+  for (const c of [legacy, other]) {
     expect(Object.keys(c.welcome).sort()).toEqual(["deviceId", "expires", "type", "workspace"]);
     expect(await c.error(prepare)).toBe("restart_denied");
   }
@@ -111,18 +122,23 @@ test("local CLI lists, enables and removes a persisted passkey permission; pairi
   expect(await c.error(c.confirm(offer))).toBe("restart_mismatch");
   await cli("revoke", "phone1");
   expect(c.s.isOpen).toBe(false);
-  expect(login(false, true, pairTestPhone(d.devices)).welcome.restart).toBeUndefined();
+  expect(await login(false, true, pairTestPhone(d.devices)).capability()).toMatchObject({ mode: "blocked" });
 });
 
 for (const relay of [false, true]) {
   test(`one launch over ${relay ? "relay" : "LAN"} with active work, receipt before close, metadata only`, async () => {
     const { d, dir, login, launches, paired } = await setup();
     const c = login(relay);
+    const capability = await c.capability();
     d.userInput(ORCH, "private-task");
     await c.next("questions");
     const o = await c.offer();
     expect(o).toMatchObject({ workspace, route: relay ? "relay" : "lan", impact: { agents: 1, busy: 1, tasks: 0, reviews: 0, questions: 1 } });
-    expect(c.welcome.restart).toEqual({ instance: o.instance });
+    expect(capability).toEqual({ instance: o.instance, mode: "allowed" });
+    // A different passkey's permission change must leave this offer valid.
+    pairTestPhone(d.devices, "other");
+    d.devices.setRestart("other", true);
+    d.devices.setRestart("other", false);
     const msg = c.confirm(o);
     c.send(msg);
     c.send(msg);
@@ -141,7 +157,7 @@ for (const relay of [false, true]) {
 test("managed daemon refuses, failed launch keeps serving and consumes the offer", async () => {
   const managed = await setup({ managed: true });
   const m = managed.login();
-  expect(m.welcome.restart).toMatchObject({ managed: true });
+  expect(await m.capability()).toMatchObject({ mode: "managed" });
   expect(await m.error(prepare)).toBe("restart_managed");
   expect(managed.launches).toHaveLength(0);
   const { login, launches } = await setup({ fail: true });
@@ -160,6 +176,10 @@ test("no text, tool, CLI or generic command can use the restart action or its as
   for (const type of ["restart", "shutdown", "tool_call", "devices_restart"]) {
     expect(await c.error({ type, name: "restart_daemon", allow: true })).toBe("not allowed from a phone");
   }
+  await c.error({ type: "private-payload" });
+  const audit = readFileSync(join(d.dir, "phone-audit.jsonl"), "utf8");
+  expect(audit).toContain('"action":"restart","outcome":"not_allowed"');
+  expect(audit).not.toContain("private-payload");
   const webauthn = paired.passkey.assert(approvalChallenge(c.phone.th3!, "input", "restart"));
   expect(await c.error({ type: "input", id: "in", agent: ORCH, text: "restart", webauthn })).toBe(NO_RESTART);
   expect(await c.error({ type: "user_reply", re: "q", text: "restart", webauthn })).toBe(NO_RESTART);
@@ -209,4 +229,44 @@ test("authorization and session are checked again while WebAuthn is pending", as
     else await Bun.sleep(20);
     expect(launches).toHaveLength(0);
   }
+});
+
+test("encrypted status has the same wire length for all three restart modes over the relay", async () => {
+  const lengths = new Set<number>();
+  for (const mode of ["allowed", "blocked", "managed"]) {
+    const { login } = await setup({ denied: mode === "blocked", managed: mode === "managed" });
+    const c = login(true);
+    expect(await c.capability()).toMatchObject({ mode });
+    lengths.add(c.size());
+  }
+  expect(lengths.size).toBe(1);
+});
+
+test("a change in live impact requires a new offer", async () => {
+  const { d, login, launches } = await setup();
+  const c = login();
+  const valid = c.confirm(await c.offer());
+  d.userInput(ORCH, "working");
+  await c.next("questions");
+  expect(await c.error(valid)).toBe("restart_changed");
+  expect(await c.error(valid)).toBe("restart_mismatch");
+  expect(launches).toHaveLength(0);
+});
+
+test("failed local saves cannot grant or retain restart permission", async () => {
+  const { d, dir, login, paired } = await setup();
+  const c = login();
+  const valid = c.confirm(await c.offer());
+  chmodSync(d.dir, 0o500);
+  try {
+    for (const op of ["deny-restart", "allow-restart"]) {
+      expect(await devicesMain([op, "phone1", dir], () => {}, () => {})).toBe(1);
+      expect(await c.error(valid)).toBe("restart_denied");
+      expect(await c.error(prepare)).toBe("restart_denied");
+    }
+  } finally {
+    chmodSync(d.dir, 0o700);
+  }
+  d.devices.touch(paired.device.id);
+  expect(new Devices(d.devices.file).passkey(paired.passkey.id)?.restart).toBeUndefined();
 });

@@ -56,7 +56,6 @@ export function pairTestPhone(devices: Devices, name = "phone1", days = 30, now 
 }
 
 export interface TestPhoneOptions {
-  restart?: boolean;
   /** The workspace name the phone paired with. */
   workspace: string;
   /** b64u SHA-256 of the TLS leaf SPKI, from pairing. Unset: not checked. */
@@ -84,7 +83,7 @@ export class TestPhone {
   h1(): Buffer {
     const { device, passkey } = this.opts;
     this.h1raw = Buffer.from(JSON.stringify({
-      t: "h1", v: 1, restart: this.opts.restart, e: b64u(this.ecdh.generateKeys()), n: b64u(randomBytes(32)),
+      t: "h1", v: 1, e: b64u(this.ecdh.generateKeys()), n: b64u(randomBytes(32)),
       dev: passkey ? null : device!.id, cred: passkey ? passkey.id : null,
     }));
     return this.h1raw;
