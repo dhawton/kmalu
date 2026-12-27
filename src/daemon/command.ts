@@ -1,7 +1,7 @@
 // `kmalu daemon`, `kmalu start`, `kmalu stop`, `kmalu restart`.
 import { join, resolve } from "node:path";
 import { ConfigError, loadConfig } from "../config";
-import { needsRecovery, watchDaemonUpdates } from "./auto-update";
+import { managedHandoff, needsRecovery, watchDaemonUpdates } from "./auto-update";
 import { Daemon, DaemonLockedError } from "./daemon";
 import { daemonCommand, launchDetached, REPLACEMENT_WAIT_MS, type Launcher } from "./launch";
 import { RealHerd } from "./herdr";
@@ -63,16 +63,23 @@ export async function startWhenFree(daemon: { start(): Promise<void> }, dir: str
  */
 export async function daemonMain(args: string[], out: Print, err: Print, o: { waitMs?: number; retryMs?: number } = {}): Promise<number> {
   const wait = args.includes("--wait-for-lock");
+  const managed = args.includes("--restart-on-failure");
+  const recovery = args.includes("--recovery");
   const dir = resolve(args.find((a) => !a.startsWith("--")) ?? ".");
   let daemon: Daemon;
   try {
     const config = await loadConfig(dir);
     daemon = new Daemon({ config, herd: await RealHerd.fromEnv({ dir, name: config.workspace.name }) });
+    if (!managed && !recovery && managedHandoff(dir)) {
+      err("kmalu daemon: a managed update is pending, check the service log");
+      return 1;
+    }
     await startWhenFree(daemon, dir, wait ? (o.waitMs ?? REPLACEMENT_WAIT_MS) : 0, o.retryMs ?? 100);
   } catch (e) {
     if (e instanceof ConfigError || e instanceof DaemonLockedError) {
       err(`kmalu daemon: ${e.message}`);
-      return 1;
+      // A manager must not repeatedly try to start a second copy over a healthy daemon.
+      return managed && e instanceof DaemonLockedError ? 0 : 1;
     }
     throw e;
   }
@@ -82,8 +89,8 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
   process.on("SIGHUP", () => {}); // a closed terminal does not stop the agents
   out(`kmalu daemon: running for ${dir} (pid ${process.pid}, socket ${daemon.socketPath})`);
   const log = (line: string) => err(`kmalu update: ${line}`);
-  if (args.includes("--recovery")) log("recovery mode, automatic updates paused until manual restart");
-  else watchDaemonUpdates(daemon, args.includes("--restart-on-failure"), async () => {
+  if (recovery) log("recovery mode, automatic updates paused. For managed services clear the pending marker and startup guard before restarting, see docs/daemon.md");
+  else watchDaemonUpdates(daemon, managed, async () => {
     const session = await cliSession(dir);
     session?.client.close();
     return session?.pid === process.pid;
@@ -104,7 +111,7 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
 
 /** Start the daemon in the background (its own process group, output in .kmalu/daemon.log). True when it answers. */
 export async function spawnDaemon(dir: string, timeoutMs = 15_000, launch: Launcher = launchDetached): Promise<boolean> {
-  launch(daemonCommand(dir), dir);
+  if (!managedHandoff(dir)) launch(daemonCommand(dir), dir);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const c = await cliClient(dir);
@@ -135,7 +142,8 @@ export async function startMain(args: string[], out: Print, err: Print): Promise
   const running = await cliClient(dir);
   if (running) running.close();
   else if (!(await spawnDaemon(dir))) {
-    err(`kmalu start: the daemon did not come up. See ${join(dir, ".kmalu", "daemon.log")}`);
+    if (managedHandoff(dir)) err("kmalu start: still waiting for a managed update. Check the service log");
+    else err(`kmalu start: the daemon did not come up. See ${join(dir, ".kmalu", "daemon.log")}`);
     return 1;
   } else out(`kmalu: daemon started for ${dir}`);
   const { viewMain } = await import("../view/command");

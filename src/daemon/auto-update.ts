@@ -1,7 +1,7 @@
 import { existsSync, linkSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config";
-import { COMPILED, installedExec, servicePins } from "../self";
+import { COMPILED, installedExec, previousExec, servicePins } from "../self";
 import { install, InstallationBusy, probe, withInstallation } from "../update";
 import { calver, CHECK_HOURS, compareRelease, fetchRelease, newerThan, releaseAsset, UpdateError, type Release } from "../upgrade-check";
 import { formatVersion, getVersion } from "../version";
@@ -28,6 +28,33 @@ export function restartMode(name: string, advertised: boolean, options: Paramete
   if (advertised && (command === `systemctl --user restart kmalu.${name}.service` ||
       command?.endsWith(`/kmalu.${name}`))) return "service";
   return "unsupported";
+}
+
+const MANAGED = "service ";
+
+/** During the manager's restart delay, the workspace lock is free but the manager owns the next boot. */
+export function managedHandoff(dir: string): boolean {
+  try {
+    return readFileSync(join(dir, ".kmalu/auto-update-pending"), "utf8").startsWith(MANAGED);
+  } catch {
+    return false;
+  }
+}
+
+/** Under the installation lock, repair a boot-time snapshot if a peer published between exec and boot. */
+export async function ensureFallback(path: string, active: string, running: string, signal: AbortSignal) {
+  for (const file of [active, path, previousExec(path)]) {
+    if (!existsSync(file)) continue;
+    const version = await probe(file, "service fallback", signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (version?.line !== running) continue;
+    if (file !== active) {
+      rmSync(active, { force: true });
+      linkSync(file, active);
+    }
+    return;
+  }
+  throw new UpdateError("cannot pin the running version, restart the service manually when idle");
 }
 
 /** One loop per enabled daemon. Keep the selected release while busy, without holding the shared lock. */
@@ -81,11 +108,12 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     return withInstallation(path, async () => {
       if (!(await loadConfig(d.config.dir)).workspace.daemon.auto_update) return CHECK_MS;
       signal.throwIfAborted();
+      if (pins) await ensureFallback(path, pins.active, formatVersion(getVersion()), signal);
       const result = await install(path, release, { signal, preflight });
       if (result.changed) log(`installed ${latest} (running ${running})`);
       if (mode === "unsupported") {
         attempted = latest;
-        log(`${latest} installed, cannot verify service restart policy. Restart through the service manager when idle`);
+        log(`${latest} installed, cannot verify service restart policy. Restart manually when idle`);
         return CHECK_MS;
       }
       if (!d.idleForUpdate()) {
@@ -95,8 +123,6 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       }
       waiting = false;
       if (pins) {
-        if ((await probe(pins.active, "service fallback", signal)).line !== formatVersion(getVersion()))
-          throw new UpdateError("cannot pin the running service version, keeping this daemon running");
         if (!(await loadConfig(d.config.dir)).workspace.daemon.auto_update) return CHECK_MS;
         if (!d.idleForUpdate()) return IDLE_MS;
         clearGuard();
@@ -104,7 +130,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
         linkSync(path, pins.next);
       }
       rmSync(marker, { force: true });
-      writeFileSync(marker, latest, { mode: 0o600, flag: "wx" });
+      writeFileSync(marker, pins ? MANAGED + latest : latest, { mode: 0o600, flag: "wx" });
       try {
         if (d.restartForUpdate(mode === "service")) {
           log(`restarting for ${latest}, awaiting confirmation on startup`);
@@ -121,7 +147,9 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
 
   async function start() {
     try {
-      const expected = readFileSync(marker, "utf8");
+      const pending = readFileSync(marker, "utf8");
+      if (pending.startsWith(MANAGED) && !advertised) return;
+      const expected = pending.startsWith(MANAGED) ? pending.slice(MANAGED.length) : pending;
       if (!calver.test(expected)) {
         log("malformed auto-update-pending marker, discarding it");
         rmSync(marker);
@@ -141,7 +169,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     try {
       if (hadMarker) clearGuard();
       if (pins) {
-        // Snapshot the process that actually booted, before a peer can replace the shared path.
+        // Capture the boot path now and verify it under the lock before installation.
         if (enabled) {
           rmSync(pins.active, { force: true });
           linkSync(process.execPath, pins.active);
@@ -149,8 +177,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
         rmSync(pins.next, { force: true });
       }
     } catch {
-      log("cannot prepare safe service recovery, check directory permissions");
-      return;
+      log("could not prepare service recovery, will recheck before installing");
     }
     if (enabled) scheduleChecks(signal, check, log);
   }

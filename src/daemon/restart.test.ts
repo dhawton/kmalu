@@ -1,11 +1,11 @@
 // Restart pieces that need no socket: the installed executable path, the replacement command, the lock wait, the CLI.
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installedExec, stripDeleted } from "../self";
+import { installedExec, previousExec, stripDeleted } from "../self";
 import { InstallationBusy } from "../update";
-import { automaticVersion, needsRecovery, restartMode, scheduleChecks } from "./auto-update";
+import { automaticVersion, ensureFallback, needsRecovery, restartMode, scheduleChecks } from "./auto-update";
 import { daemonCommand, serviceRestartCommand } from "./launch";
 import { restartMain, startWhenFree } from "./command";
 import { DaemonLockedError } from "./daemon";
@@ -188,4 +188,20 @@ test("an unconfirmed detached replacement only needs recovery if its socket is d
   for (const answering of [true, false]) {
     expect(await needsRecovery(child, dir, async () => answering, () => {}, 0)).toBe(!answering);
   }
+});
+
+test("managed boot recovers its own version if another workspace published before the active link was made", async () => {
+  const dir = tmp();
+  const path = join(dir, "kmalu");
+  const active = join(dir, "active");
+  const previous = previousExec(path);
+  const old = "kmalu 2026.01.9 (build 7, abc1234)";
+  for (const file of [path, active, previous]) {
+    const version = file === previous ? old : old.replace(".9", ".10");
+    writeFileSync(file, `#!/bin/sh\necho '${version}'\n`, { mode: 0o700 });
+  }
+  const signal = new AbortController().signal;
+  await ensureFallback(path, active, old, signal);
+  expect(statSync(active).ino).toBe(statSync(previous).ino);
+  await expect(ensureFallback(path, active, old.replace(".9", ".8"), signal)).rejects.toThrow("restart the service manually");
 });

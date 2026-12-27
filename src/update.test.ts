@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { servicePins } from "./self";
 import { managedCommand } from "./service";
-import { cliSession } from "./daemon/command";
+import { cliSession, spawnDaemon } from "./daemon/command";
 import { main } from "./cli";
 
 test("update and upgrade refuse to run from source or accept unexpected arguments", async () => {
@@ -263,6 +263,9 @@ auto_update = true
           await wait(expected);
           if (mode === "managed") {
             expect(await proc.exited).toBe(75);
+            let detached = false;
+            expect(await spawnDaemon(ws, 1, () => { detached = true; })).toBe(false);
+            expect(detached).toBe(false);
             const pinned = statSync(pins.next).ino;
             expect(statSync(pins.active).ino).toBe(inode);
             // Simulate a peer replacing the shared file before the manager gets to run.

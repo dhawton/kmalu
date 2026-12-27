@@ -341,9 +341,11 @@ Ordinary daemons use the same detached replacement and state recovery as `kmalu 
 `kmalu service` definitions identify their restart-on-failure policy. A matching systemd user unit or
 launchd job restarts the daemon after it saves state and exits with code 75. Workspace-specific hard links
 beside the binary pin the running and selected versions across that delay, even if another workspace
-installs a later release. Older recognized services, system units and mismatched service definitions
-keep serving and log that a manual service restart is needed. Regenerate the user unit when idle. On macOS, the definition changed, so use
-`kmalu service uninstall <dir>` followed by `kmalu service install <dir>` when idle.
+installs a later release. During a managed update, `kmalu start` waits for the service to answer.
+If the running version cannot be retained safely, the daemon keeps serving and logs the need for a
+manual restart. This also applies to older recognized services, system units and unverified supervisors,
+including terminals that pass on a launchd job name. Regenerate the systemd user unit when idle. On macOS,
+use `kmalu service uninstall <dir>` followed by `kmalu service install <dir>` when idle.
 
 Check the daemon log (service stderr for managed daemons) for the installed version and confirmation from
 the new daemon's socket. Failures retry at the next six-hour check after a short backoff for lock contention.
@@ -354,8 +356,8 @@ then start the expected version manually if needed. Confirmation clears the file
 If a detached replacement exits before confirmation, the old process can resume the workspace.
 It watches for up to 75 seconds. If the socket still does not answer, recovery can proceed only if the
 workspace lock is free. A generated service allows one startup attempt and one fallback to the previous
-executable. If both fail it stops.
-Recovery pauses updates and leaves the shared installation alone. After fixing the installation,
+executable. If both fail it stops. Recovery pauses updates and leaves the shared installation alone.
+Child processes of a recovered detached daemon still use that installation. After fixing the installation,
 stop any recovery daemon, remove the pending file and the empty `.kmalu/auto-update-starting/recovery`
 and `.kmalu/auto-update-starting` directories if present, then start the daemon normally.
 

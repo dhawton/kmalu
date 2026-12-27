@@ -93,7 +93,7 @@ export function managedCommand(path: string, dir: string): string[] {
   const pins = servicePins(path, dir);
   const script = `next=$1
 shift
-if [ -f .kmalu/auto-update-pending ] && [ -x "$next" ]; then
+if [ -f .kmalu/auto-update-pending ]; then
   if ! /bin/mkdir -m 700 .kmalu/auto-update-starting 2>/dev/null; then
     if /bin/mkdir -m 700 .kmalu/auto-update-starting/recovery 2>/dev/null && [ -x "$0" ]; then
       echo "kmalu update: startup failed, running previous binary in recovery mode" >&2
@@ -102,7 +102,7 @@ if [ -f .kmalu/auto-update-pending ] && [ -x "$next" ]; then
     echo "kmalu update: startup and recovery failed, stopping automatic restarts" >&2
     exit 0
   fi
-  exec "$next" daemon "$3" --restart-on-failure "$1"
+  if [ -x "$next" ]; then exec "$next" daemon "$3" --restart-on-failure "$1"; fi
 fi
 exec "$@"`;
   return ["/bin/sh", "-c", script, pins.active, pins.next, path, "daemon", dir, "--restart-on-failure"];

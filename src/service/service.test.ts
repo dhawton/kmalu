@@ -37,7 +37,7 @@ test("renders a systemd user unit and escapes specifiers in paths", () => {
   expect(unit).toContain("WantedBy=default.target");
 });
 
-test("managed standalone startup bounds failures to one attempt and one recovery", () => {
+test.each([true, false])("managed startup bounds failures to one attempt and one recovery (pinned candidate: %s)", pinned => {
   const ws = mkdtempSync(join(tmpdir(), "service fixture-"));
   const path = join(ws, "example");
   const command = managedCommand(path, ws);
@@ -49,11 +49,11 @@ test("managed standalone startup bounds failures to one attempt and one recovery
     const pins = servicePins(path, ws);
     // A peer can replace the shared installation while the manager waits to start this workspace.
     writeFileSync(path, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    for (const file of [pins.active, pins.next]) {
+    for (const file of [pins.active, pinned ? pins.next : path]) {
       writeFileSync(file, '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 1\n', { mode: 0o700 });
     }
     const boot = () => Bun.spawnSync(command, { cwd: ws, stderr: "pipe" });
-    expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--restart-on-failure", path]);
+    expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--restart-on-failure", ...(pinned ? [path] : [])]);
     expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);
     const halted = boot();
     expect(halted.exitCode).toBe(0);
