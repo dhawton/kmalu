@@ -56,3 +56,8 @@ export function selfCommand(...args: string[]): string[] {
 export function previousExec(path: string) {
   return join(dirname(path), `.${basename(path)}.previous`);
 }
+
+/** The last inode published by an automatic install. Manual installs must not arm peer recovery. */
+export function automaticExec(path: string) {
+  return join(dirname(path), `.${basename(path)}.automatic`);
+}

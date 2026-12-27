@@ -1,7 +1,7 @@
 import { chmodSync, createReadStream, linkSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { holdLock } from "./bus/lock";
-import { COMPILED, installedExec, previousExec } from "./self";
+import { automaticExec, COMPILED, installedExec, previousExec } from "./self";
 import { calver, compareRelease, fetchRelease, newerThan, RELEASE_REPO, releaseAsset, target, UpdateError, type Release } from "./upgrade-check";
 import { getVersion } from "./version";
 
@@ -93,6 +93,13 @@ export async function install(path: string, release: Release, auto?: { signal: A
     const backup = join(staging, "previous");
     linkSync(path, backup);
     renameSync(backup, previousExec(path));
+    // Publish the identity before the executable. Managers require the two paths to
+    // name the same inode, so neither a failed rename nor a manual install arms recovery.
+    if (auto) {
+      const pin = join(staging, "automatic");
+      linkSync(candidate, pin);
+      renameSync(pin, automaticExec(path));
+    }
     // Same filesystem, atomic publication. Failed rename leaves the running file in place.
     renameSync(candidate, path);
     return { changed: true, line: result.line };

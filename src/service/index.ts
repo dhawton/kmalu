@@ -1,4 +1,4 @@
-import { COMPILED, installedExec, servicePins, selfCommand } from "../self";
+import { automaticExec, COMPILED, installedExec, servicePins, selfCommand } from "../self";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -89,18 +89,21 @@ WantedBy=default.target
  * The manager executes this guard even if the new binary fails before entering daemonMain.
  * For a pending update or a peer replacing the active inode, allow one boot and one fallback, then exit successfully
  * so neither KeepAlive nor Restart=on-failure can loop. Both managers start in the workspace.
- * $0 and $1 name this workspace's active and next pins. Ask the working pin to check the current
+ * After shifting, $0 is the workspace active pin and $1 the installation. Ask the working pin to check the current
  * opt-in before using either. The -ef inode comparison is supported by macOS sh and Linux dash/bash.
  */
 export function managedCommand(path: string, dir: string): string[] {
   const pins = servicePins(path, dir);
   const script = `next=$1
+published=$2
+shift 2
 state=
-shift
-if [ -x "$0" ] && { [ -f .kmalu/auto-update-pending ] || ! [ "$0" -ef "$1" ]; }; then
+peer=
+if [ "$published" -ef "$1" ] && ! [ "$0" -ef "$1" ]; then peer=yes; fi
+if [ -x "$0" ] && { [ -f .kmalu/auto-update-pending ] || [ "$peer" = yes ]; }; then
   state=$("$0" service --update-state "$3" 2>/dev/null) || state=
 fi
-if [ "$state" = pending ] || { [ "$state" = enabled ] && ! [ "$0" -ef "$1" ]; }; then
+if [ "$state" = pending ] || { [ "$state" = enabled ] && [ "$peer" = yes ]; }; then
   if ! /bin/mkdir -m 700 .kmalu/auto-update-starting 2>/dev/null; then
     if /bin/mkdir -m 700 .kmalu/auto-update-starting/recovery 2>/dev/null; then
       echo "kmalu update: startup failed, running previous binary in recovery mode" >&2
@@ -112,7 +115,7 @@ if [ "$state" = pending ] || { [ "$state" = enabled ] && ! [ "$0" -ef "$1" ]; };
   if [ "$state" = pending ] && [ -x "$next" ]; then exec "$next" daemon "$3" --restart-on-failure "$1"; fi
 fi
 exec "$@"`;
-  return ["/bin/sh", "-c", script, pins.active, pins.next, path, "daemon", dir, "--restart-on-failure"];
+  return ["/bin/sh", "-c", script, pins.active, pins.next, automaticExec(path), path, "daemon", dir, "--restart-on-failure"];
 }
 
 function daemonCommand(dir: string, enabled: boolean): string[] {

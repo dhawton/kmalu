@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { previousExec, servicePins } from "./self";
+import { automaticExec, previousExec, servicePins } from "./self";
 import { managedCommand } from "./service";
 import { cliSession, spawnDaemon } from "./daemon/command";
 import { main } from "./cli";
@@ -44,7 +44,7 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
         renameSync(path, previousExec(path));
         renameSync(path + ".peer", path);
       }`));
-    writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.9", build: "7", commit: "abc1234" };');
+    writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.9", build: process.env.CASE === "dev" ? "local" : "7", commit: "abc1234" };');
     const result = Bun.spawnSync([process.execPath, "build", "--compile", join(root, "src/cli.ts"), "--outfile", compiled], {
       stdout: "pipe",
       stderr: "pipe",
@@ -117,6 +117,7 @@ exit "$DOWNLOAD_EXIT"
     expect(statSync(installed).ino).not.toBe(inode);
     expect(statSync(installed).mode & 0o7777).toBe(0o755);
     expect(statSync(join(installed, "..", ".kmalu.previous")).ino).toBe(inode);
+    expect(existsSync(automaticExec(installed))).toBe(false);
     expect(Bun.SHA256.hash(readFileSync(installed), "hex")).toBe(Bun.SHA256.hash(readFileSync(candidate), "hex"));
     expect(Bun.spawnSync([installed, "--version"]).stdout.toString()).toBe("kmalu 2026.01.10 (build 8, abc1234)\n");
   }, 20_000);
@@ -213,8 +214,16 @@ printf '%s' "$RESPONSE"
     }
   }, 30_000);
 
-  test("an opted-out service ignores both a manual backup and stale update pins on failed starts", async () => {
-    const ws = mkdtempSync(join(root, "disabled-"));
+  test("only opted-in automatic service handoffs consume a retry and recover on the previous version", async () => {
+    const ws = realpathSync(mkdtempSync("/tmp/km-retry-"));
+    try {
+      await serviceRetries(ws);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  }, 35_000);
+
+  async function serviceRetries(ws: string) {
     const bin = join(ws, "kmalu");
     const pins = servicePins(bin, ws);
     mkdirSync(join(ws, ".kmalu"));
@@ -222,6 +231,8 @@ printf '%s' "$RESPONSE"
     const config = (enabled: boolean) => writeFileSync(join(ws, "kmalu.toml"), `name = "test"
 prompt = "AGENTS.md"
 providers = ["openai", "anthropic"]
+[web]
+listen = "off"
 [daemon]
 auto_update = ${enabled}
 `);
@@ -244,9 +255,37 @@ auto_update = ${enabled}
     await spawnDaemon(ws, 0, () => { launched = true; });
     expect(launched).toBe(true);
     config(true);
+    const marker = join(ws, ".kmalu/auto-update-pending");
+    rmSync(marker);
+    // Even when enabled, a manual replacement differs from the active pin but
+    // has no handoff. A stale publication link must not consume any attempts.
+    linkSync(pins.active, automaticExec(bin));
+    for (let i = 0; i < 2; i++) {
+      expect(boot().exitCode).toBe(1);
+      expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+    }
+    writeFileSync(marker, "service 2026.01.10");
     expect(boot().exitCode).toBe(1);
     expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(true);
-  }, 20_000);
+    const recovery = Bun.spawn(managedCommand(bin, ws), {
+      cwd: ws, env: { HOME: ws, PATH: ws, FAIL_BOOT: "1" }, stdout: "ignore", stderr: Bun.file(join(ws, "stderr")),
+    });
+    try {
+      for (let i = 0; i < 200; i++) {
+        const session = await cliSession(ws);
+        if (session) {
+          expect(session.pid).toBe(recovery.pid);
+          session.client.send({ type: "shutdown" });
+          break;
+        }
+        await Bun.sleep(50);
+      }
+      expect(await Promise.race([recovery.exited, Bun.sleep(5000)])).toBe(0);
+      expect(readFileSync(join(ws, "stderr"), "utf8")).toContain("recovery mode, automatic updates paused");
+    } finally {
+      if (recovery.exitCode === null) recovery.kill();
+    }
+  }
 
   test("managed restart, unknown supervisor, bad digest and opt-out during download", async () => {
     const dir = realpathSync(mkdtempSync("/tmp/km-svc-"));
@@ -261,7 +300,7 @@ while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
 /bin/cp "$CANDIDATE" "$2"
 `, { mode: 0o700 });
       for (const [mode, expected] of [
-        ["managed", "awaiting confirmation"], ["suppressed", "Automatic restart for this version is suppressed"],
+        ["dev", "running for"], ["managed", "awaiting confirmation"], ["suppressed", "Automatic restart for this version is suppressed"],
         ["unknown", "cannot verify service restart policy"], ["offline", "gh could not read"],
         ["digest", "SHA-256 mismatch"], ["disable", "automatic updates disabled"],
       ] as const) {
@@ -280,6 +319,7 @@ listen = "off"
 auto_update = true
 `);
         const pins = servicePins(bin, ws);
+        if (mode === "dev") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
         if (mode === "offline") copyFileSync(candidate, bin + ".peer");
         if (mode === "managed") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "invalid");
         if (mode === "suppressed") {
@@ -295,8 +335,8 @@ auto_update = true
             ? { ...data, assets: [{ ...data.assets[0], digest: "sha256:" + "0".repeat(64) }] } : data),
         };
         const cmd = mode === "unknown" ? [bin, "daemon", ws] : managedCommand(bin, ws);
-        const log = join(ws, "stderr");
-        const boot = () => Bun.spawn(cmd, { cwd: ws, env, stdout: "ignore", stderr: Bun.file(log) });
+        const log = join(ws, mode === "dev" ? "stdout" : "stderr");
+        const boot = () => Bun.spawn(cmd, { cwd: ws, env, stdout: Bun.file(join(ws, "stdout")), stderr: Bun.file(join(ws, "stderr")) });
         let proc = boot();
         const wait = async (message: string) => {
           for (let i = 0; i < 300; i++) {
@@ -342,6 +382,7 @@ auto_update = true
           expect(session?.pid).toBe(proc.pid);
           session!.client.send({ type: "shutdown" });
           expect(await proc.exited).toBe(0);
+          if (mode === "dev") expect(readFileSync(join(ws, ".kmalu/auto-update-pending"), "utf8")).toBe("2026.01.10");
         } finally {
           if (proc.exitCode === null) proc.kill();
         }
@@ -405,6 +446,7 @@ auto_update = ${!ws.endsWith("off")}
       if (!updated()) throw new Error(workspaces.map(ws => read(join(ws, "stderr")) + read(join(ws, ".kmalu/daemon.log"))).join("\n"));
       expect(requests().filter(r => r === "release")).toHaveLength(1);
       expect(Bun.SHA256.hash(readFileSync(bin), "hex")).toBe(digest.slice(7));
+      expect(statSync(automaticExec(bin)).ino).toBe(statSync(bin).ino);
       for (const [i, ws] of workspaces.entries()) {
         const session = await cliSession(ws);
         session?.client.close();

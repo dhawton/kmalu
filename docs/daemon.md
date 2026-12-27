@@ -347,8 +347,10 @@ installs a later release. During a managed update, `kmalu start` waits for the s
 If the running version cannot be retained safely, the daemon keeps serving and logs the need for a
 manual restart. This also applies to older recognized services, system units and unverified supervisors,
 including terminals that pass on a launchd job name. These modes can still update the shared file.
-The generated startup guard checks the current workspace opt-in before recovery. Opted-out services
-keep their ordinary restart policy even if a previous executable or old workspace pins remain.
+The startup guard checks both the current opt-in and evidence of an automatic update. A pending
+handoff identifies this workspace's update. A hard link beside the installation (`.kmalu.automatic`
+for `kmalu`) identifies an automatic installation by another workspace. A manual installation alone
+leaves ordinary service retries in place, even if a backup or old workspace pins remain.
 
 Check the daemon log (service stderr for managed daemons) for the installed version and confirmation from
 the new daemon's socket. Failures retry at the next six-hour check after a short backoff for lock contention.

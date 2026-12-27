@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { previousExec, servicePins } from "../self";
+import { automaticExec, previousExec, servicePins } from "../self";
 import { launchAgentPlist, managedCommand, systemdUserUnit } from "./index";
 
 const dir = "/tmp/Sample & Example";
@@ -72,6 +72,7 @@ test.each(["pinned", "missing pin", "peer install"])("managed startup bounds fai
 if [ "$2" = "--update-state" ]; then echo ${state}; exit 0; fi
 ${fail}`, { mode: 0o700 });
     writeFileSync(pinned ? pins.next : path, "#!/bin/sh\n" + fail, { mode: 0o700 });
+    if (mode === "peer install") linkSync(path, automaticExec(path));
     const boot = () => Bun.spawnSync(command, { cwd: ws, stderr: "pipe" });
     expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--restart-on-failure", ...(pinned ? [path] : [])]);
     expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);

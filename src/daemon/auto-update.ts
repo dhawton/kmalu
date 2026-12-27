@@ -71,11 +71,12 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
   if (!COMPILED) return;
   const running = automaticVersion();
   const asset = releaseAsset;
+  if (!running || !asset) return;
   const marker = join(d.dir, "auto-update-pending");
   const enabled = d.config.workspace.daemon.auto_update;
   const hadMarker = existsSync(marker);
   const guarded = advertised && existsSync(join(d.dir, "auto-update-starting"));
-  if ((!enabled || !running || !asset) && !advertised && !hadMarker) return;
+  if (!enabled && !advertised && !hadMarker) return;
   const mode = restartMode(d.config.workspace.name, advertised, d.opts);
   const { signal } = d.updateController;
   const path = installedExec();
@@ -93,7 +94,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     }
   }
 
-  if (!enabled || !running || !asset) {
+  if (!enabled) {
     // A previously opted-in service may still have the generated wrapper and pins.
     try {
       if (pins) {
@@ -186,13 +187,15 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     }
     signal.throwIfAborted();
     if (!attempted) {
+      // A healthy start has finished its attempt even if the installation lock
+      // is busy. Keep the candidate pin until its replacement has been verified.
+      if (guarded) clearGuard();
+      if (confirmed) rmSync(marker);
       // A peer may have published between exec and boot. Verify the fallback before
       // retiring the old one, even when GitHub is unreachable or no release is newer.
       if (pins) await withInstallation(path, () =>
         ensureFallback(path, pins.active, formatVersion(getVersion()), signal, process.execPath));
       signal.throwIfAborted();
-      if (guarded) clearGuard();
-      if (confirmed) rmSync(marker);
     }
     if (pins) rmSync(pins.next, { force: true });
     if (confirmed) log(`confirmed ${running} on the daemon socket`);
