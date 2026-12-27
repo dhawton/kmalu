@@ -20,7 +20,7 @@ export class Grants {
 
   constructor(private daemon: Daemon, private now = Date.now) {}
 
-  private get controls() {
+  get controls() {
     return [...new Set([this.daemon.dir, dirname(this.daemon.socketPath)])];
   }
 

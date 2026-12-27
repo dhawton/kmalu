@@ -13,7 +13,7 @@ test.skipIf(process.platform !== "darwin" || !Bun.which("go"))("Go builds and te
   try {
     mkdirSync(cwd);
     mkdirSync(temp);
-    const cache = goBuildCache(join(root, "cache"), env);
+    const cache = goBuildCache({ path: join(root, "cache"), controls: [] }, env);
     writeFileSync(join(cwd, "go.mod"), "module example.org/fixture\n\ngo 1.20\n");
     writeFileSync(join(cwd, "fixture.go"), "package fixture\n");
     writeFileSync(join(cwd, "fixture_test.go"), `package fixture

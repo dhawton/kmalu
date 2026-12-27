@@ -130,8 +130,8 @@ is read-only too, unless `[orchestrator] access = "full"` (see below).
 | Backend | fenced | off |
 |---|---|---|
 | Codex | `danger-full-access` (both modes) | same |
-| Claude | OS sandbox: Bash writes only the worktree and the git common dir; hosts from a built-in list (git hosts, package registries) plus `[workers] hosts`; `--permission-mode acceptEdits` | no OS sandbox, `--permission-mode bypassPermissions` |
-| OpenCode | macOS `sandbox-exec`: writes only the worktree, the git common dir and its own data; open network | same |
+| Claude | OS sandbox for the worktree, git common dir, temp and Go cache (below). Built-in hosts plus `[workers] hosts`. Uses `--permission-mode acceptEdits` | no OS sandbox, `--permission-mode bypassPermissions` |
+| OpenCode | macOS `sandbox-exec` for the worktree, git common dir, temp, Go cache and its own data. Open network | same |
 
 - Codex: its `workspace-write` sandbox keeps every `.git` folder read-only, also inside extra writable roots, so a
   worker could not commit. Codex workers run with full access (owner's decision, 21 Dec 2026).
@@ -152,10 +152,14 @@ sandbox = "fenced"
 go = true
 ```
 
-Run `go build ./...` and `go test -count=1 ./...` directly. kmalu sets `GOCACHE` to
-`<workspace>/.kmalu-go-cache` (private, shared across that workspace's workers) and gives each backend process
-its own short temporary directory, removed when it stops. The module cache, Go flags, host rules and grants
-stay unchanged. Dependencies must already be available if the module cache is read-only.
+Run `go build ./...` and `go test -count=1 ./...` directly. Shell environment prefixes can still prompt.
+kmalu sets `GOCACHE` to `<workspace>/.kmalu-go-cache`. Workers in a workspace trust each other's cached build
+outputs. Use separate workspaces or disable this feature if tasks must not share them. If this path already
+exists, it must be a real directory owned by the daemon user with mode 0700, separate from daemon controls.
+
+Each backend process gets a short private temp directory for `TMPDIR` and `GOTMPDIR`, removed when it stops.
+The module cache, Go flags, host rules and grants stay unchanged. Dependencies must already be available
+if the module cache is read-only.
 
 Claude gets Bash rules for `go build`, `go test`, `go vet`, `go list`, `go fmt` and `gofmt`. Claude checks shell
 segments separately. On macOS its sandbox permits Unix sockets under the private temp directory, worktree and

@@ -572,7 +572,9 @@ export class Daemon {
         access: a.role === "worker"
           ? {
               ...workerAccess(a.cwd), sandbox, hosts,
-              ...(a.task?.readOnly ? { readOnly: true } : go ? { goCache: join(this.config.dir, ".kmalu-go-cache") } : {}),
+              ...(a.task?.readOnly ? { readOnly: true } : go ? {
+                goCache: { path: join(this.config.dir, ".kmalu-go-cache"), controls: this.grants.controls },
+              } : {}),
             }
           : a.role === "orchestrator" && this.config.workspace.orchestrator.access === "full"
             ? { fullAccess: true, ...(this.config.workspace.orchestrator.connectors ? { connectors: true } : {}) }

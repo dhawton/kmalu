@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { grantName } from "../grants/policy";
 import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from "./types";
 
 export type Failure = Extract<BackendEvent, { type: "error" }>;
@@ -14,7 +15,7 @@ export type Failure = Extract<BackendEvent, { type: "error" }>;
 export interface WorkerAccess {
   writable?: string[];
   /** Workspace build cache, provisioned only when a writable backend starts fenced. */
-  goCache?: string;
+  goCache?: { path: string; controls: readonly string[] };
   /** Explicit task admin grant. Workspace sandbox=off alone does not lift OpenCode's fence. */
   admin?: boolean;
   sockets?: string[];
@@ -170,10 +171,13 @@ export abstract class CliBackend implements Backend {
   abstract interrupt(): Promise<void>;
   abstract health(): Promise<Health>;
 
-  protected privateTemp(env: NodeJS.ProcessEnv, short = false) {
+  protected privateTemp(env: NodeJS.ProcessEnv, go = false) {
+    if (this.temp) throw Error("Worker already has a temporary directory");
     // macOS's per-user tmpdir leaves little room for Go's t.TempDir() and an AF_UNIX name.
-    this.temp = mkdtempSync(join(short ? "/tmp" : tmpdir(), "kmalu-"));
+    this.temp = mkdtempSync(join(go ? "/tmp" : tmpdir(), "kmalu-"));
     env.TMPDIR = env.TMP = env.TEMP = this.temp;
+    // Go honors a host GOTMPDIR (including one in GOENV) ahead of TMPDIR.
+    if (go) env.GOTMPDIR = this.temp;
     return this.temp;
   }
 
@@ -234,15 +238,15 @@ export abstract class CliBackend implements Backend {
   }
 }
 
-/** Never turn a redirected cache or a Claude filesystem glob into a write grant. */
-export function goBuildCache(path: string, env: NodeJS.ProcessEnv): string {
+/** Apply the same control-directory and literal path checks as an explicit write grant. */
+export function goBuildCache({ path, controls }: NonNullable<WorkerAccess["goCache"]>, env: NodeJS.ProcessEnv): string {
   const cache = join(realpathSync(dirname(path)), basename(path));
-  if (/[*?\[\]{}\\\p{C}]/u.test(cache))
-    throw Error("Expected a literal Go cache directory");
   mkdirSync(cache, { mode: 0o700, recursive: true });
   const stat = lstatSync(cache);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
-    throw Error("Expected a private Go cache directory owned by the daemon user");
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
+    throw Error(`Expected a private Go cache directory at ${cache} (daemon owner, mode 0700)`);
+  const name = "write:" + cache;
+  if (grantName(name, false, controls) !== name) throw Error("Go cache destination changed");
   env.GOCACHE = cache;
   return cache;
 }

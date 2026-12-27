@@ -228,7 +228,7 @@ describe("daemon", () => {
     // The worker's sandbox may write the repo's git common dir (outside the worktree), so it can commit.
     expect(w.access).toEqual({
       writable: [realpathSync(join(task.repo, ".git"))], sandbox: "fenced", hosts: [],
-      goCache: join(config.dir, ".kmalu-go-cache"),
+      goCache: { path: join(config.dir, ".kmalu-go-cache"), controls: [d.dir] },
     });
     // The orchestrator gets no extra access.
     expect(fakes.last(ORCH)!.access).toEqual({});
@@ -1502,7 +1502,7 @@ describe("temporary worker grants", () => {
     const runner = d.runners.get("demo")!;
     await runner.whenIdle();
     const first = fakes.last("demo")!.starts[0]!;
-    expect(runner.access.goCache).toBe(join(d.config.dir, ".kmalu-go-cache"));
+    expect(runner.access.goCache?.path).toBe(join(d.config.dir, ".kmalu-go-cache"));
     expect(first.env).toEqual({ KMALU_AGENT: "demo", KMALU_ROLE: "worker" });
     const bin = join(d.config.dir, "bin");
     mkdirSync(bin);
@@ -1519,7 +1519,7 @@ describe("temporary worker grants", () => {
         await backend.start({ ...first, env: {
           ...first.env, PATH: bin + ":" + dirname(process.execPath), TEST_GRANT_CLI: CLI_PATH,
           TEST_ROLE: "worker", TEST_WRITABLE: JSON.stringify(runner.access.writable ?? []),
-          ...(spec.backend === "codex" ? {} : { TEST_GO_CACHE: runner.access.goCache! }),
+          ...(spec.backend === "codex" ? {} : { TEST_GO_CACHE: runner.access.goCache!.path }),
         } });
         if (spec.backend === "claude") expect((await Array.fromAsync(backend.send("ok"))).at(-1)?.type).toBe("turn_end");
       } finally { await backend.stop(); }
@@ -1534,6 +1534,7 @@ describe("temporary worker grants", () => {
     await d.host.taskStart(task);
     await d.runners.get(task.id)!.whenIdle();
     const alias = join(config.dir, "alias");
+    expect(d.runners.get(task.id)!.access.goCache?.controls).toEqual([d.dir, sockDir]);
     symlinkSync(d.dir, alias);
     const safe = join(config.dir, ".kmalu-cache");
     mkdirSync(safe);

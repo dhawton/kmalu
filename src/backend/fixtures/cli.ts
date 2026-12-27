@@ -8,6 +8,7 @@ if (goCache) {
   assert.equal(process.env.GOCACHE, goCache);
   assert.equal(process.env.TMPDIR, process.env.TMP);
   assert.equal(process.env.TMPDIR, process.env.TEMP);
+  assert.equal(process.env.GOTMPDIR, process.env.TMPDIR);
   if (process.env.TEST_GO_ENV) {
     assert.equal(process.env.GOMODCACHE, "/unchanged");
     assert.equal(process.env.GOFLAGS, "-v");

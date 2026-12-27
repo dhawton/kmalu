@@ -47,9 +47,8 @@ export class ClaudeBackend extends CliBackend {
     const tools = reviewer ? ["Read", "Glob", "Grep", "Bash"] : [];
     const mcp = opts.mcpServers.map(s => "mcp__" + s.name);
     const allowed = [...tools, ...mcp];
-    // Workers. "fenced": the OS sandbox lets Bash write only the worktree (cwd) and `access.writable` (git common
-    // dir) and reach the listed hosts; autoAllowBashIfSandboxed runs sandboxed Bash with no prompt; acceptEdits lets the edit tools work in the worktree (in `-p` nobody can answer
-    // a prompt, so default mode would deny every edit). "off": no OS sandbox, no prompts (bypassPermissions).
+    // Fenced Bash gets the worktree, the writable paths below and the listed hosts. acceptEdits lets the edit
+    // tools work in the worktree (in `-p` nobody can answer a prompt). "off" uses bypassPermissions.
     // A read-only task is always fenced, even with `[workers] sandbox = "off"`: no edit tools, and the sandbox grants no
     // folder (the working folder is denied, which beats the default write access to it).
     const readOnly = !!this.access.readOnly;

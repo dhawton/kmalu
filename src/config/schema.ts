@@ -159,8 +159,8 @@ export const WorkspaceSchema = z.strictObject({
   /** Phone pairing and device keys (docs/phone.md). */
   phone: PhoneConfigSchema.default({ enabled: false, app_origins: [], device_days: 30 }),
   /**
-   * Worker sandboxes. "fenced": Claude and OpenCode workers may write only their worktree and the repo's git common
-   * dir. "off": Claude workers run without the OS sandbox. OpenCode keeps its macOS sandbox in both modes. Codex
+   * "fenced": Claude and OpenCode workers get their worktree, git common dir, temp and optional Go cache.
+   * "off": Claude workers run without the OS sandbox. OpenCode keeps its macOS sandbox in both modes. Codex
    * workers always run with full access (its sandbox keeps .git read-only); reviewers stay sandboxed.
    */
   workers: z
