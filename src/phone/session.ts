@@ -261,15 +261,17 @@ export class PhoneSession {
     this.close(false);
   }
 
-  /** Optional trailing JSON whitespace hides length differences among short ASCII control replies. */
-  sendMessage(msg: unknown, padTo = 0) {
+  /** Optional trailing JSON whitespace hides length differences among control replies. */
+  sendMessage(msg: unknown, padTo?: number) {
     if (this.state !== "open") return;
-    const plain = Buffer.from(JSON.stringify(msg).padEnd(padTo), "utf8");
-    if (plain.length > MAX_PLAINTEXT) {
-      this.host.log?.("kmalu phone: dropped a message over 1 MiB");
+    const plain = Buffer.from(JSON.stringify(msg), "utf8");
+    const size = padTo ?? plain.length;
+    if (size > MAX_PLAINTEXT || plain.length > size) {
+      this.host.log?.("kmalu phone: dropped an oversized message");
       return;
     }
-    this.transport.send(this.tx!.seal(plain));
+    const payload = size === plain.length ? plain : Buffer.concat([plain, Buffer.alloc(size - plain.length, 0x20)]);
+    this.transport.send(this.tx!.seal(payload));
   }
 
   close(closeTransport = true) {

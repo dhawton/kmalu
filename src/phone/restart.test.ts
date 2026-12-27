@@ -23,6 +23,7 @@ afterEach(async () => {
 
 const workspace = "test";
 const prepare = { type: "restart_prepare", workspace };
+const replyBytes = 512 + Buffer.byteLength(workspace) + 16; // JSON, padding and authentication tag
 async function setup(opts: { off?: boolean; managed?: boolean; fail?: boolean; denied?: boolean } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "krestart-")));
   writeFileSync(join(dir, "AGENTS.md"), "test");
@@ -146,7 +147,9 @@ for (const relay of [false, true]) {
     c.send(msg);
     c.send(msg);
     expect(await c.next("restart_accepted")).toEqual({ type: "restart_accepted", workspace, instance: o.instance, id: o.id });
+    expect(c.size()).toBe(replyBytes);
     expect((await c.next("error")).message).toBe("restart_busy");
+    expect(c.size()).toBe(replyBytes);
     expect(d.restartApproved).toBe(false);
     await d.stopped;
     expect(launches.map(cmd => cmd.slice(-3))).toEqual([["daemon", dir, "--wait-for-lock"]]);
@@ -251,12 +254,16 @@ test("encrypted status has the same wire length for all three restart modes over
   expect(lengths.size).toBe(1);
 });
 
-test("the relay cannot distinguish restart refusal reasons by frame length", async () => {
+test("offers and refusals have equal wire lengths over the relay", async () => {
+  const allowed = await setup();
+  const client = allowed.login(true);
+  await client.offer();
+  expect(client.size()).toBe(replyBytes);
   for (const opts of [{ denied: true }, { managed: true }, { off: true }]) {
     const { login } = await setup(opts);
     const c = login(true);
     expect(await c.error(prepare)).toBe(opts.denied ? "restart_denied" : opts.managed ? "restart_managed" : "restart_disabled");
-    expect(c.size()).toBe(128 + 16); // padded JSON and the existing authentication tag
+    expect(c.size()).toBe(client.size());
   }
 });
 
@@ -281,6 +288,7 @@ test("failed local saves cannot grant or retain restart permission", async () =>
   mkdirSync(d.devices.file);
   try {
     expect(await c.error(valid)).toBe("restart_counter_failed");
+    expect(c.size()).toBe(replyBytes);
     valid = c.confirm(await c.offer());
     for (const op of ["deny-restart", "allow-restart"]) {
       expect(await devicesMain([op, "phone1", dir], () => {}, () => {})).toBe(1);

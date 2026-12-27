@@ -193,9 +193,11 @@ or deep link may start or confirm it.
    “Restart unconfirmed” and suggest checking `kmalu status`, `.kmalu/daemon.log` and, if stopped,
    `kmalu start` on the computer. See [Restart](daemon.md#restart).
 
-Errors use `type: "error"` and `re` equal to the request type. These two actions' error replies have
-trailing JSON whitespace up to 128 bytes so their length does not reveal the reason to the relay.
-As with other sealed traffic, the relay can see timing and frame sizes. `restart_disabled`, `restart_denied`,
+All restart handler replies (offer, receipt and error) use trailing JSON spaces to reach exactly
+512 bytes plus the UTF-8 length of the workspace name already in H2, before sealing. Android must
+accept this whitespace. The relay can still observe traffic timing, frame sizes and disconnects.
+
+Errors use `type: "error"` and `re` equal to the request type. `restart_disabled`, `restart_denied`,
 `restart_managed` and `restart_busy` mean the action is unavailable. Without a negotiated session and
 authorized passkey, `restart_denied` takes precedence over workspace settings. For `bad_message`, `restart_expired`,
 `restart_mismatch`, `restart_changed` or `bad_passkey`, discard the prompt. Any retry needs a new prepare

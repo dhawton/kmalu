@@ -310,6 +310,8 @@ export class PhoneHub implements SessionHost {
     const o = this.open.get(s);
     if (!o) return;
     const name = s.identity!.name;
+    // A fixed envelope plus the public workspace name from H2 covers even the largest impact counts.
+    const reply = (m: DaemonMessage) => s.sendMessage(m, 512 + Buffer.byteLength(this.workspace));
     // Bound repeated prepares and rejections by session and fixed outcome. Always record an accepted launch.
     const record = (outcome: string, verified: boolean) => {
       const times = o.restartAudit ??= new Map<string, number>();
@@ -322,8 +324,7 @@ export class PhoneHub implements SessionHost {
     const fail = (reason: string, verified = false) => {
       delete o.pending;
       record(reason, verified);
-      // Fixed ASCII fields only. Hide which authorization check failed from the relay.
-      s.sendMessage({ type: "error", re: type, message: reason }, 128);
+      reply({ type: "error", re: type, message: reason });
     };
     const passkey = this.restartPasskey(s);
     if (!passkey || !restart) return fail("restart_denied");
@@ -339,7 +340,7 @@ export class PhoneHub implements SessionHost {
       };
       record("ok", false);
       o.pending = { offer, revision: devices.restartRevision(passkey.id) };
-      return o.conn.send({ type: "restart_offer", ...offer });
+      return reply({ type: "restart_offer", ...offer });
     }
 
     const pending = o.pending;
@@ -364,7 +365,7 @@ export class PhoneHub implements SessionHost {
       return fail("restart_failed", true);
     }
     this.audit(s, name, type, "accepted", true);
-    o.conn.send({ type: "restart_accepted", id: offer.id, instance: this.instance, workspace: this.workspace });
+    reply({ type: "restart_accepted", id: offer.id, instance: this.instance, workspace: this.workspace });
     this.opts.notice(`Phone '${name}' requested a daemon restart (${s.via}). Reconnecting soon.`);
   }
 
