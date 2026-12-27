@@ -308,12 +308,12 @@ launchd would not keep a replacement started by the old daemon). It finds the se
 or the launchd job `kmalu.<name>`; save the unit under that name. The orchestrator has the same step as the `restart_daemon` tool. It works only when the user's latest message
 to the orchestrator said "restart", and only once.
 
+A self-managed daemon can also accept a [separate phone restart](phone.md#restart-from-android)
+when enabled for both the workspace and the paired passkey.
+
 Open views show `reconnecting` while the daemon is away and retry for up to 30 seconds. When it is back they follow
 the same agent again and show only transcript they have not shown. Text typed while the daemon was away is not sent.
 After 30 seconds the view restores the terminal and exits.
-
-A self-managed daemon can also accept a [separate phone restart](phone.md#restart-from-android)
-when enabled for both the workspace and the paired passkey.
 
 ## Intake
 
