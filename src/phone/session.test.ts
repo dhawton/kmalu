@@ -7,6 +7,7 @@ import type { ClientMessage, DaemonMessage, RestartOffer } from "../daemon/proto
 import type { Conn } from "../daemon/server";
 import { selfSigned } from "../web/tls";
 import { Devices } from "./devices";
+import { PhoneAudit, type AuditEntry } from "./audit";
 import { MAX_HANDSHAKES, MAX_SESSIONS, PhoneHub } from "./hub";
 import { restartChallenge, b64u, FrameKey, HANDSHAKE_TIMEOUT_MS, lp, PASSKEY_H3_TIMEOUT_MS, pemChain, PhoneSession, sessionKeys, type TlsIdentity } from "./session";
 import { certPin, deviceKey, pairTestPhone, TEST_ORIGIN, TEST_RP_ID, TestPhone } from "./testing";
@@ -35,11 +36,15 @@ function setup(opts: { launch?: () => void; approvals?: string[]; tls?: TlsIdent
   let now = Date.now();
   const devices = new Devices(join(dir, "devices.json"), { now: () => now });
   const got: ClientMessage[] = [];
+  const entries: AuditEntry[] = [];
+  const audit = new PhoneAudit(join(dir, "audit.jsonl"));
+  audit.write = (entry) => entries.push(entry);
   const notices: string[] = [];
   const conns: Conn[] = [];
   const tls = opts.tls ?? identity();
   const hub = new PhoneHub({
     workspace: "demo",
+    audit,
     restart: opts.launch && {
       status: () => "ready",
       impact: () => ({ agents: 1, busy: 0, tasks: 0, reviews: 0, questions: 0 }),
@@ -64,7 +69,7 @@ function setup(opts: { launch?: () => void; approvals?: string[]; tls?: TlsIdent
     log: () => {},
     now: () => now,
   });
-  return { hub, devices, got, notices, conns, tls, advance: (ms: number) => (now += ms) };
+  return { hub, devices, got, notices, conns, tls, entries, advance: (ms: number) => (now += ms) };
 }
 
 /** An in-memory transport to the hub. */
@@ -133,6 +138,7 @@ describe("phone handshake", () => {
   test("passkey login replaces the device key; the old key then gets unknown_device", async () => {
     const { hub, devices } = setup();
     const { passkey, device } = pairTestPhone(devices);
+    devices.setRestart("phone1", true);
     const phone = new TestPhone({ workspace: "demo", passkey, name: "phone1" });
     const l = await login(hub, phone);
     const welcome = phone.open(l.out.shift()!);
@@ -141,6 +147,7 @@ describe("phone handshake", () => {
     const saved = devices.device(welcome.deviceId as string)!;
     expect(saved.publicKey).toBe(phone.newDevice!.publicKey);
     expect(devices.passkey(passkey.id)!.signCount).toBe(1);
+    expect(devices.passkey(passkey.id)!.restart).toBe(true);
     expect(devices.device(device.id)).toBeUndefined();
 
     const old = new TestPhone({ workspace: "demo", device });
@@ -392,6 +399,25 @@ describe("phone session messages", () => {
     expect(replies()).toEqual([{ type: "error", re: "g1", message: "approval_needs_passkey" }]);
     send({ type: "grant_confirm", id: "g1", webauthn: approve("g1", "") });
     await until(() => got.length === 3, "grant_confirm passes");
+  });
+
+  test("repeated restart denials are audited once per action per 30 seconds", async () => {
+    const { hub, devices, entries, advance } = setup();
+    const { device } = pairTestPhone(devices);
+    const phone = new TestPhone({ workspace: "demo", device });
+    const l = await login(hub, phone);
+    const deny = async () => {
+      const n = l.out.length;
+      for (const type of ["restart_prepare", "restart_confirm"]) l.s.onBytes(phone.seal({ type, workspace: "demo" }));
+      await until(() => l.out.length === n + 2);
+      return entries.filter(e => e.outcome === "restart_denied").length;
+    };
+    expect(await deny()).toBe(2);
+    advance(29_999);
+    expect(await deny()).toBe(2);
+    advance(1);
+    expect(await deny()).toBe(4);
+    hub.stop();
   });
 
   test("a restart offer expires before or during a passkey check", async () => {

@@ -59,6 +59,7 @@ kmalu devices revoke <name> [dir]    remove the passkeys and device keys with th
 - Both restart permission commands require the local CLI and a running daemon. Only the named passkey
   gets permission. A device key renewal keeps it. Revoking the passkey removes it, even if a phone pairs
   again with the same name. A failed removal applies in memory until a save works. Retry before stopping.
+  While stopped, set `[phone] restart = false` before starting or use `devices revoke` to unpair offline.
 - A device key expires after `device_days`. The app then signs in with the passkey again and gets a new device key.
   That new key replaces the old device keys of that passkey. It always takes the passkey's name, whatever name the
   app sends. So the name in the list and in the notices is always the name to revoke.
@@ -193,7 +194,8 @@ or deep link may start or confirm it.
    `kmalu start` on the computer. See [Restart](daemon.md#restart).
 
 Errors use `type: "error"` and `re` equal to the request type. `restart_disabled`, `restart_denied`,
-`restart_managed` and `restart_busy` mean the action is unavailable. For `bad_message`, `restart_expired`,
+`restart_managed` and `restart_busy` mean the action is unavailable. Without a negotiated session and
+authorized passkey, `restart_denied` takes precedence over workspace settings. For `bad_message`, `restart_expired`,
 `restart_mismatch`, `restart_changed` or `bad_passkey`, discard the prompt. Any retry needs a new prepare
 and explicit confirmation. Expect `restart_changed` if any count changed during confirmation.
 Offer to refresh the impact. `restart_failed` means the daemon could not launch a replacement and keeps
@@ -211,8 +213,10 @@ action:
 - `device`: the device (and passkey) name. `session`: a random id per session (`null` for pairing). `route`: `lan`
   or `relay`.
 - `action`: `pair`, `login`, `close`, `revoked`, or the message type (`input`, `user_reply`, `interrupt`, ...).
-  Repeated prepares replacing a live offer share one audit entry. Unknown types are logged as `unknown`. Restart entries contain the action and outcome (including
-  `accepted`), never the offer, assertion or receipt. Views get a notice on launch.
+  Unknown types are logged as `unknown`. Restart entries contain the action and outcome (including
+  `accepted` and the error codes above), never the offer, assertion or receipt. Repeated prepares
+  and failures with the same action and outcome are logged once per session per 30 seconds.
+  Views get a notice on launch.
   Reads (`status`, `subscribe`, `unsubscribe`, `history_before`) are only written when they fail.
 - `outcome`: `ok`, or why not: `approval_needs_passkey`, `bad_passkey`, `refused` (a restart), `not_allowed`,
   `bad_message`, `error`, or for `login` the `err` reason (`bad_signature`, `revoked`, ...).

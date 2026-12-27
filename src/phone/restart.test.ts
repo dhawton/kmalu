@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ORCH } from "../bus";
@@ -110,8 +110,11 @@ test("local CLI lists, enables and removes a persisted passkey permission; pairi
     expect(await devicesMain([...args, dir], l => lines.push(l), () => {})).toBe(0);
     return lines.join("\n");
   };
+  const observer = login(true, false, pairTestPhone(d.devices, "other"));
+  await observer.capability();
   expect(await cli()).toMatch(/phone1 .* no\n/);
   await cli("allow-restart", "phone1");
+  expect((await observer.next("notice")).text).toBe("Phone restart permissions changed");
   expect(await cli()).toMatch(/phone1 .* yes\n/);
   expect(new Devices(d.devices.file).list().passkeys[0]!.restart).toBe(true);
   const c = login();
@@ -257,7 +260,9 @@ test("failed local saves cannot grant or retain restart permission", async () =>
   const { d, dir, login, paired } = await setup();
   const c = login();
   const valid = c.confirm(await c.offer());
-  chmodSync(d.dir, 0o500);
+  // A directory in place of the destination makes atomic rename fail even when running as root.
+  renameSync(d.devices.file, join(d.dir, "previous"));
+  mkdirSync(d.devices.file);
   try {
     for (const op of ["deny-restart", "allow-restart"]) {
       expect(await devicesMain([op, "phone1", dir], () => {}, () => {})).toBe(1);
@@ -265,7 +270,7 @@ test("failed local saves cannot grant or retain restart permission", async () =>
       expect(await c.error(prepare)).toBe("restart_denied");
     }
   } finally {
-    chmodSync(d.dir, 0o700);
+    renameSync(d.devices.file, join(d.dir, "obstacle"));
   }
   d.devices.touch(paired.device.id);
   expect(new Devices(d.devices.file).passkey(paired.passkey.id)?.restart).toBeUndefined();

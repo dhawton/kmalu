@@ -1364,7 +1364,7 @@ export class Daemon {
         } catch (e) {
           return fail((e as Error).message);
         }
-        this.notice(`Phone '${m.name}' restart permission ${m.allow ? "enabled" : "disabled"}`);
+        this.notice("Phone restart permissions changed");
         return c.send({ type: "devices_restart", name: m.name, allow: m.allow });
       }
       case "devices_revoke": {

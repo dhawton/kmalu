@@ -77,6 +77,7 @@ interface Open {
   /** Messages run one after the other: a passkey check is async. */
   chain: Promise<void>;
   wantsRestart?: boolean;
+  restartAudit?: Map<string, number>;
   pending?: { offer: RestartOffer; revision: number };
 }
 
@@ -309,9 +310,18 @@ export class PhoneHub implements SessionHost {
     const o = this.open.get(s);
     if (!o) return;
     const name = s.identity!.name;
+    // Bound repeated prepares and rejections by session and fixed outcome. Always record a launch.
+    const record = (outcome: string, verified: boolean) => {
+      const times = o.restartAudit ??= new Map<string, number>();
+      const key = `${type}/${outcome}`;
+      const now = this.now;
+      if (now - (times.get(key) ?? -Infinity) < 30_000) return;
+      times.set(key, now);
+      this.audit(s, name, type, outcome, verified);
+    };
     const fail = (reason: string, verified = false) => {
       delete o.pending;
-      this.audit(s, name, type, reason, verified);
+      record(reason, verified);
       o.conn.send({ type: "error", re: type, message: reason });
     };
     const passkey = this.restartPasskey(s);
@@ -326,7 +336,7 @@ export class PhoneHub implements SessionHost {
         route: s.opts.viaPipe ? "relay" : "lan", expires: new Date(this.now + 60_000).toISOString(),
         impact: restart.impact(),
       };
-      if (!o.pending || Date.parse(o.pending.offer.expires) <= this.now) this.audit(s, name, type, "ok", false);
+      record("ok", false);
       o.pending = { offer, revision: devices.restartRevision(passkey.id) };
       return o.conn.send({ type: "restart_offer", ...offer });
     }

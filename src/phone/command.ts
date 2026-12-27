@@ -23,7 +23,9 @@ export function terminalQr(text: string, ansi: boolean): string {
 async function ask(dir: string, cmd: string, msg: ClientMessage, answer: DaemonMessage["type"], err: Print): Promise<DaemonMessage | null> {
   const c = await cliClient(dir);
   if (!c) {
-    err(`kmalu ${cmd}: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
+    if (msg.type === "devices_restart" && !msg.allow) {
+      err("kmalu devices: no daemon runs. Set [phone] restart = false before starting, or use devices revoke to unpair offline");
+    } else err(`kmalu ${cmd}: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
     return null;
   }
   try {
