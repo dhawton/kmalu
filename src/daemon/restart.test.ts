@@ -1,11 +1,11 @@
 // Restart pieces that need no socket: the installed executable path, the replacement command, the lock wait, the CLI.
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installedExec, stripDeleted } from "../self";
 import { InstallationBusy } from "../update";
-import { automaticVersion, restartMode, scheduleChecks } from "./auto-update";
+import { automaticVersion, needsRecovery, restartMode, scheduleChecks } from "./auto-update";
 import { daemonCommand, serviceRestartCommand } from "./launch";
 import { restartMain, startWhenFree } from "./command";
 import { DaemonLockedError } from "./daemon";
@@ -138,6 +138,8 @@ test("only matching generated services may exit to let the manager restart them"
     expect(restartMode("different", true, opts)).toBe("unsupported");
   }
   expect(restartMode("ws", true, { ...linux, cgroup: "0::/system.slice/kmalu.ws.service" })).toBe("unsupported");
+  expect(restartMode("ws", false, { ...mac, env: { XPC_SERVICE_NAME: "com.example.runner" } })).toBe("unsupported");
+  expect(restartMode("ws", false, { ...mac, env: { XPC_SERVICE_NAME: "0" } })).toBe("detached");
   expect(restartMode("renamed", false, mac)).toBe("unsupported");
   expect(restartMode("ws", false, { ...linux, cgroup: "0::/system.slice/workspace.service" })).toBe("unsupported");
   expect(restartMode("ws", false, { ...linux, cgroup: "" })).toBe("detached");
@@ -176,5 +178,14 @@ test("daemon checks never overlap, back off under contention and retry other fai
   } finally {
     controller.abort();
     jest.useRealTimers();
+  }
+});
+
+test("an unconfirmed detached replacement only needs recovery if its socket is down", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "auto-update-pending"), "2026.01.10");
+  const child = { exitCode: null, signalCode: null };
+  for (const answering of [true, false]) {
+    expect(await needsRecovery(child, dir, async () => answering, () => {}, 0)).toBe(!answering);
   }
 });

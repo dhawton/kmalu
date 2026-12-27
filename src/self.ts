@@ -24,11 +24,24 @@ function resolveAtStart(path: string): string {
 /** The installed executable path, resolved once at start while it surely exists. `kmalu update` may replace its inode later. */
 const STARTED_AS = resolveAtStart(process.execPath);
 
+/** A service manager can start minutes later. Hard links pin both versions for this workspace. */
+export function servicePins(path: string, dir: string) {
+  const id = Bun.SHA256.hash(dir, "hex").slice(0, 20);
+  const base = join(dirname(path), `.${basename(path)}.${id}`);
+  return { active: base + ".active", next: base + ".next" };
+}
+
+// When a service starts from the pinned candidate, keep using the normal installation for future launches.
+const [, , command, workspace, flag, installation] = process.argv;
+const SERVICE_INSTALL = COMPILED && command === "daemon" && workspace && flag === "--restart-on-failure" &&
+  installation && servicePins(installation, workspace).next === STARTED_AS ? installation : undefined;
+
 /**
  * The executable to launch now: the file that sits on disk at the installed path, not the inode this process runs.
  * Tries the current `execPath` (minus a "(deleted)" suffix), then the path kept from start. Falls back to the kept path.
  */
 export function installedExec(execPath = process.execPath, startedAs = STARTED_AS, exists: (p: string) => boolean = existsSync): string {
+  if (SERVICE_INSTALL) return SERVICE_INSTALL;
   for (const path of [stripDeleted(execPath), startedAs]) if (exists(path)) return path;
   return startedAs;
 }

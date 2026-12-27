@@ -2,14 +2,12 @@ import { chmodSync, createReadStream, linkSync, mkdtempSync, renameSync, rmSync,
 import { basename, dirname, join } from "node:path";
 import { holdLock } from "./bus/lock";
 import { COMPILED, installedExec, previousExec } from "./self";
-import { calver, compareRelease, fetchRelease, newerThan, RELEASE_REPO, releaseAsset, target, type Release } from "./upgrade-check";
+import { calver, compareRelease, fetchRelease, newerThan, RELEASE_REPO, releaseAsset, target, UpdateError, type Release } from "./upgrade-check";
 import { getVersion } from "./version";
 
-/** Only fixed diagnostics reach the daemon log. Never echo subprocess output or its environment. */
-export class UpdateError extends Error {}
 export class InstallationBusy extends UpdateError {}
 
-async function probe(path: string, operation: string, signal?: AbortSignal) {
+export async function probe(path: string, operation: string, signal?: AbortSignal) {
   const proc = Bun.spawn([path, "--version"], {
     cwd: "/", stdin: "ignore", stdout: "pipe", stderr: "ignore", signal, timeout: 10_000, killSignal: "SIGKILL",
   });

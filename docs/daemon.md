@@ -332,15 +332,17 @@ and manual upgrades keep the previous executable beside it (`.kmalu.previous` fo
 One installation serves all workspaces using that path. An opted-out daemon keeps running its current
 version, but new processes use the installed file. Each enabled daemon checks that file under a shared
 lock and waits independently for an idle workspace. It checks every 30 seconds while waiting for turns,
-reviews, tool calls, questions and queued agent inputs to finish. Saved backlog items can stay on the
-work queue. The replacement must pass `kmalu check` for the workspace. Automatic updates grant no
-permission to call `restart_daemon`.
+reviews, tool calls, questions and queued agent inputs to finish. Failed agents also need to recover or
+close. Saved backlog items can stay on the work queue. The daemon checks for opt-out again before applying
+an update. The replacement must pass `kmalu check` for the workspace. Automatic updates grant no permission
+to call `restart_daemon`.
 
 Ordinary daemons use the same detached replacement and state recovery as `kmalu restart`. Newly generated
 `kmalu service` definitions identify their restart-on-failure policy. A matching systemd user unit or
-launchd job restarts the daemon after it saves state and exits with code 75. Older recognized services,
-system units and mismatched service definitions keep serving and log that a manual service restart is
-needed. Regenerate the user unit when idle. On macOS, the definition changed, so use
+launchd job restarts the daemon after it saves state and exits with code 75. Workspace-specific hard links
+beside the binary pin the running and selected versions across that delay, even if another workspace
+installs a later release. Older recognized services, system units and mismatched service definitions
+keep serving and log that a manual service restart is needed. Regenerate the user unit when idle. On macOS, the definition changed, so use
 `kmalu service uninstall <dir>` followed by `kmalu service install <dir>` when idle.
 
 Check the daemon log (service stderr for managed daemons) for the installed version and confirmation from
@@ -350,8 +352,9 @@ another restart for that release. Check `kmalu status`, the installed `kmalu --v
 then start the expected version manually if needed. Confirmation clears the file.
 
 If a detached replacement exits before confirmation, the old process can resume the workspace.
-It watches for up to 75 seconds and logs a timeout if the replacement stalls. A generated service
-allows one startup attempt and one fallback to the previous executable. If both fail it stops.
+It watches for up to 75 seconds. If the socket still does not answer, recovery can proceed only if the
+workspace lock is free. A generated service allows one startup attempt and one fallback to the previous
+executable. If both fail it stops.
 Recovery pauses updates and leaves the shared installation alone. After fixing the installation,
 stop any recovery daemon, remove the pending file and the empty `.kmalu/auto-update-starting/recovery`
 and `.kmalu/auto-update-starting` directories if present, then start the daemon normally.

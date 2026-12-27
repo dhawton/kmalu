@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { servicePins } from "./self";
 import { managedCommand } from "./service";
 import { cliSession } from "./daemon/command";
 import { main } from "./cli";
@@ -217,7 +218,8 @@ while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
 /bin/cp "$CANDIDATE" "$2"
 `, { mode: 0o700 });
       for (const [mode, expected] of [
-        ["managed", "awaiting confirmation"], ["unknown", "cannot verify service restart policy"],
+        ["managed", "awaiting confirmation"], ["suppressed", "Automatic restart for this version is suppressed"],
+        ["unknown", "cannot verify service restart policy"],
         ["digest", "SHA-256 mismatch"], ["disable", "automatic updates disabled"],
       ] as const) {
         const ws = join(dir, mode);
@@ -234,7 +236,12 @@ listen = "off"
 [daemon]
 auto_update = true
 `);
+        const pins = servicePins(bin, ws);
         if (mode === "managed") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "invalid");
+        if (mode === "suppressed") {
+          writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+          copyFileSync(compiled, pins.next);
+        }
         const env = {
           PATH: dir, HOME: ws, CANDIDATE: candidate, CASE: mode,
           TEST_CGROUP: "0::/user.slice/user@1000.service/app.slice/kmalu.test.service",
@@ -256,11 +263,23 @@ auto_update = true
           await wait(expected);
           if (mode === "managed") {
             expect(await proc.exited).toBe(75);
+            const pinned = statSync(pins.next).ino;
+            expect(statSync(pins.active).ino).toBe(inode);
+            // Simulate a peer replacing the shared file before the manager gets to run.
+            rmSync(bin);
+            copyFileSync(compiled, bin);
             proc = boot();
             await wait("confirmed 2026.01.10");
+            expect(statSync(pins.active).ino).toBe(pinned);
+            expect(existsSync(pins.next)).toBe(false);
+            expect(statSync(bin).ino).not.toBe(pinned);
+            expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+          } else if (mode === "suppressed") {
+            expect(existsSync(join(ws, ".kmalu/auto-update-pending"))).toBe(true);
+            expect(existsSync(pins.next)).toBe(false);
             expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
           }
-          expect(statSync(bin).ino === inode).toBe(mode === "digest" || mode === "disable");
+          if (mode !== "managed") expect(statSync(bin).ino === inode).toBe(mode !== "unknown");
           const session = await cliSession(ws);
           expect(session?.pid).toBe(proc.pid);
           session!.client.send({ type: "shutdown" });

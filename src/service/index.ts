@@ -1,4 +1,4 @@
-import { COMPILED, installedExec, previousExec, selfCommand } from "../self";
+import { COMPILED, installedExec, servicePins, selfCommand } from "../self";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -87,10 +87,13 @@ WantedBy=default.target
  * The manager executes this guard even if the new binary fails before entering daemonMain.
  * While confirmation is pending, allow one normal boot and one fallback, then exit successfully
  * so neither KeepAlive nor Restart=on-failure can loop. Both managers start in the workspace.
- * $0 is the fixed recovery path. All arguments are passed separately, never evaluated as shell.
+ * $0 and $1 name the active and next hard links for this workspace. All arguments are passed separately, never evaluated as shell.
  */
 export function managedCommand(path: string, dir: string): string[] {
-  const script = `if [ -f .kmalu/auto-update-pending ]; then
+  const pins = servicePins(path, dir);
+  const script = `next=$1
+shift
+if [ -f .kmalu/auto-update-pending ] && [ -x "$next" ]; then
   if ! /bin/mkdir -m 700 .kmalu/auto-update-starting 2>/dev/null; then
     if /bin/mkdir -m 700 .kmalu/auto-update-starting/recovery 2>/dev/null && [ -x "$0" ]; then
       echo "kmalu update: startup failed, running previous binary in recovery mode" >&2
@@ -99,9 +102,10 @@ export function managedCommand(path: string, dir: string): string[] {
     echo "kmalu update: startup and recovery failed, stopping automatic restarts" >&2
     exit 0
   fi
+  exec "$next" daemon "$3" --restart-on-failure "$1"
 fi
 exec "$@"`;
-  return ["/bin/sh", "-c", script, previousExec(path), path, "daemon", dir, "--restart-on-failure"];
+  return ["/bin/sh", "-c", script, pins.active, pins.next, path, "daemon", dir, "--restart-on-failure"];
 }
 
 function daemonCommand(dir: string): string[] {

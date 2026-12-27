@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config";
-import { COMPILED, installedExec } from "../self";
-import { install, InstallationBusy, UpdateError, withInstallation } from "../update";
-import { calver, CHECK_HOURS, compareRelease, fetchRelease, newerThan, releaseAsset, type Release } from "../upgrade-check";
-import { getVersion } from "../version";
+import { COMPILED, installedExec, servicePins } from "../self";
+import { install, InstallationBusy, probe, withInstallation } from "../update";
+import { calver, CHECK_HOURS, compareRelease, fetchRelease, newerThan, releaseAsset, UpdateError, type Release } from "../upgrade-check";
+import { formatVersion, getVersion } from "../version";
 import type { Daemon } from "./daemon";
 import { ownCgroup, REPLACEMENT_WAIT_MS, serviceRestartCommand } from "./launch";
 
@@ -21,7 +21,7 @@ export function restartMode(name: string, advertised: boolean, options: Paramete
     const platform = options.platform ?? process.platform;
     const job = (options.env ?? process.env).XPC_SERVICE_NAME;
     const parts = (options.cgroup ?? ownCgroup(platform)).split(/[\n/]/);
-    if (process.pid === 1 || (platform === "darwin" && job?.startsWith("kmalu.")) ||
+    if (process.pid === 1 || (platform === "darwin" && job && job !== "0") ||
         (platform === "linux" && parts.some(p => p.endsWith(".service") && !/^user@\d+\.service$/.test(p)))) return "unsupported";
     return "detached";
   }
@@ -43,10 +43,19 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
   const mode = restartMode(d.config.workspace.name, advertised, d.opts);
   const { signal } = d.updateController;
   const path = installedExec();
+  const pins = mode === "service" ? servicePins(path, d.config.dir) : undefined;
   let selected: Release | undefined;
   let refreshAt = 0;
   let attempted: string | undefined;
   let waiting = false;
+
+  // The pending version suppresses a retry. The guard only bounds startup attempts for one handoff.
+  function clearGuard() {
+    for (const suffix of ["auto-update-starting/recovery", "auto-update-starting"]) {
+      try { rmdirSync(join(d.dir, suffix)); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+    }
+  }
 
   async function preflight(file: string) {
     // Check the workspace with the replacement's own schema before giving up a healthy daemon.
@@ -63,6 +72,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       const release = compareRelease(running!, asset!, await fetchRelease(signal));
       if (!release.available || (attempted && !newerThan(release.latest, attempted))) return CHECK_MS;
       selected = release;
+      waiting = false;
       refreshAt = Date.now() + CHECK_MS;
     } else if (!d.idleForUpdate()) return IDLE_MS;
 
@@ -74,16 +84,26 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       const result = await install(path, release, { signal, preflight });
       if (result.changed) log(`installed ${latest} (running ${running})`);
       if (mode === "unsupported") {
+        attempted = latest;
         log(`${latest} installed, cannot verify service restart policy. Restart through the service manager when idle`);
         return CHECK_MS;
       }
       if (!d.idleForUpdate()) {
-        if (!waiting) log(`${latest} installed, waiting for idle agents, reviews and pending work`);
+        if (!waiting) log(`${latest} installed, waiting for idle agents (including failed agents), reviews and pending work`);
         waiting = true;
         return IDLE_MS;
       }
       waiting = false;
-      if (attempted) rmSync(marker, { force: true });
+      if (pins) {
+        if ((await probe(pins.active, "service fallback", signal)).line !== formatVersion(getVersion()))
+          throw new UpdateError("cannot pin the running service version, keeping this daemon running");
+        if (!(await loadConfig(d.config.dir)).workspace.daemon.auto_update) return CHECK_MS;
+        if (!d.idleForUpdate()) return IDLE_MS;
+        clearGuard();
+        rmSync(pins.next, { force: true });
+        linkSync(path, pins.next);
+      }
+      rmSync(marker, { force: true });
       writeFileSync(marker, latest, { mode: 0o600, flag: "wx" });
       try {
         if (d.restartForUpdate(mode === "service")) {
@@ -105,7 +125,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       if (!calver.test(expected)) {
         log("malformed auto-update-pending marker, discarding it");
         rmSync(marker);
-      } else if ((running === expected || newerThan(running!, expected)) && await healthy()) {
+      } else if ((running === expected || newerThan(running!, expected)) && await healthy().catch(() => false)) {
         rmSync(marker);
         log(`confirmed ${running} on the daemon socket`);
       } else {
@@ -118,11 +138,19 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       }
     }
     if (signal.aborted) return;
-    if (hadMarker && !existsSync(marker)) {
-      // Only remove the empty directories owned by the generated service guard.
-      for (const suffix of ["auto-update-starting/recovery", "auto-update-starting"]) {
-        try { rmdirSync(join(d.dir, suffix)); } catch { /* absent outside managed updates */ }
+    try {
+      if (hadMarker) clearGuard();
+      if (pins) {
+        // Snapshot the process that actually booted, before a peer can replace the shared path.
+        if (enabled) {
+          rmSync(pins.active, { force: true });
+          linkSync(process.execPath, pins.active);
+        }
+        rmSync(pins.next, { force: true });
       }
+    } catch {
+      log("cannot prepare safe service recovery, check directory permissions");
+      return;
     }
     if (enabled) scheduleChecks(signal, check, log);
   }
@@ -163,8 +191,12 @@ export async function needsRecovery(child: Pick<Bun.Subprocess, "exitCode" | "si
       return true;
     }
     if (Date.now() >= deadline) {
-      log("replacement did not confirm in time, check kmalu status and the daemon log");
-      break;
+      if (await serving()) {
+        log("replacement is serving but did not confirm its version, check the daemon log");
+        return false;
+      }
+      log("replacement did not answer, attempting recovery under the workspace lock");
+      return true;
     }
     await Bun.sleep(200);
   }
