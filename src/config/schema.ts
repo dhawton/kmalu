@@ -114,6 +114,7 @@ export type AcmeConfig = z.infer<typeof acme>;
 export const PhoneConfigSchema = z
   .strictObject({
     enabled: z.boolean().default(false),
+    restart: z.boolean().default(false),
     /** WebAuthn relying party id: the host that serves the app's assetlinks.json. */
     rp_id: dnsName.refine((n) => !n.startsWith("*."), "no wildcard").optional(),
     /** Allowed clientDataJSON origins: only `android:apk-key-hash:<b64u>` (the app's signing key). No web origins. */
@@ -157,7 +158,7 @@ export const WorkspaceSchema = z.strictObject({
   /** The phone path (relay client). Off unless `enabled = true`. */
   relay: RelayConfigSchema.optional(),
   /** Phone pairing and device keys (docs/phone.md). */
-  phone: PhoneConfigSchema.default({ enabled: false, app_origins: [], device_days: 30 }),
+  phone: PhoneConfigSchema.default({ enabled: false, restart: false, app_origins: [], device_days: 30 }),
   /**
    * "fenced": Claude and OpenCode workers get their worktree, git common dir, temp and optional Go cache.
    * "off": Claude workers run without the OS sandbox. OpenCode keeps its macOS sandbox in both modes. Codex
@@ -192,15 +193,16 @@ export const WorkspaceSchema = z.strictObject({
     })
     .refine((o) => !o.connectors || o.access === "full", { message: 'connectors = true needs access = "full"', path: ["connectors"] })
     .default({ access: "tools", connectors: false, plans: "plans" }),
-  /** Daemon timing. All optional. */
+  /** Daemon settings. All optional. */
   daemon: z
     .strictObject({
       /** A backend tool call with no result for this long is stopped. kmalu's own `ask` is not counted. */
       tool_timeout_minutes: z.number().positive().default(20),
       /** How often each backend's health is checked. */
       health_minutes: z.number().positive().default(60),
+      auto_update: z.boolean().default(false),
     })
-    .default({ tool_timeout_minutes: 20, health_minutes: 60 }),
+    .default({ tool_timeout_minutes: 20, health_minutes: 60, auto_update: false }),
   /**
    * The daemon serves HTTP on loopback. A LAN address requires an allow list and always uses HTTPS.
    * listen takes an IP (bracket IPv6) or localhost and a port, or "off". Port 0 picks a free port.

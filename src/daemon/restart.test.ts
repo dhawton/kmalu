@@ -1,9 +1,11 @@
 // Restart pieces that need no socket: the installed executable path, the replacement command, the lock wait, the CLI.
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installedExec, stripDeleted } from "../self";
+import { installedExec, previousExec, stripDeleted } from "../self";
+import { InstallationBusy } from "../update";
+import { automaticVersion, ensureFallback, needsRecovery, replacePin, restartMode, scheduleChecks } from "./auto-update";
 import { daemonCommand, serviceRestartCommand } from "./launch";
 import { restartMain, startWhenFree } from "./command";
 import { DaemonLockedError } from "./daemon";
@@ -117,4 +119,98 @@ describe("kmalu restart", () => {
     expect(err.join("\n")).toContain(`no daemon runs for ${dir}`);
     expect(err.join("\n")).toContain(`kmalu start ${dir}`);
   });
+});
+
+test("automatic updates run only on compiled release builds", () => {
+  const info = { version: "2026.01.10", build: "8", commit: "abc1234" };
+  expect(automaticVersion(true, info)).toBe(info.version);
+  expect(automaticVersion(false, info)).toBeUndefined();
+  expect(automaticVersion(true, { ...info, build: "local" })).toBeUndefined();
+  expect(automaticVersion(true, { ...info, version: "dev" })).toBeUndefined();
+});
+
+test("only matching generated services may exit to let the manager restart them", () => {
+  const linux = { platform: "linux", cgroup: "0::/user.slice/user@1000.service/app.slice/kmalu.ws.service" };
+  const mac = { platform: "darwin", env: { XPC_SERVICE_NAME: "kmalu.ws" }, uid: 501 };
+  for (const opts of [linux, mac]) {
+    expect(restartMode("ws", true, opts)).toBe("service");
+    expect(restartMode("ws", false, opts)).toBe("unsupported");
+    expect(restartMode("different", true, opts)).toBe("unsupported");
+  }
+  expect(restartMode("ws", true, { ...linux, cgroup: "0::/system.slice/kmalu.ws.service" })).toBe("unsupported");
+  expect(restartMode("ws", false, { ...mac, env: { XPC_SERVICE_NAME: "com.example.runner" } })).toBe("unsupported");
+  expect(restartMode("ws", false, { ...mac, env: { XPC_SERVICE_NAME: "0" } })).toBe("detached");
+  expect(restartMode("renamed", false, mac)).toBe("unsupported");
+  expect(restartMode("ws", false, { ...linux, cgroup: "0::/system.slice/workspace.service" })).toBe("unsupported");
+  expect(restartMode("ws", false, { ...linux, cgroup: "" })).toBe("detached");
+});
+
+test("daemon checks never overlap, back off under contention and retry other failures without logging subprocess text", async () => {
+  jest.useFakeTimers();
+  const controller = new AbortController();
+  const slow = Promise.withResolvers<number>();
+  const messages: string[] = [];
+  let calls = 0;
+  try {
+    scheduleChecks(controller.signal, async () => {
+      if (++calls === 1) throw new InstallationBusy();
+      if (calls === 2) throw new Error("private subprocess text");
+      return slow.promise;
+    }, line => messages.push(line));
+    await Promise.resolve();
+    jest.advanceTimersByTime(1999);
+    expect(calls).toBe(1);
+    jest.advanceTimersByTime(1);
+    await Promise.resolve();
+    expect(calls).toBe(2);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).not.toContain("private");
+    const period = 6 * 3_600_000;
+    jest.advanceTimersByTime(period - 1);
+    expect(calls).toBe(2);
+    jest.advanceTimersByTime(period * 2);
+    expect(calls).toBe(3);
+    controller.abort();
+    slow.resolve(1000);
+    await slow.promise;
+    await Promise.resolve();
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    controller.abort();
+    jest.useRealTimers();
+  }
+});
+
+test("an unconfirmed detached replacement only needs recovery if its socket is down", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "auto-update-pending"), "2026.01.10");
+  const child = { exitCode: null, signalCode: null };
+  for (const answering of [true, false]) {
+    expect(await needsRecovery(child, dir, async () => answering, () => {}, 0)).toBe(!answering);
+  }
+});
+
+test("managed boot recovers its own version if another workspace published before the active link was made", async () => {
+  const dir = tmp();
+  const path = join(dir, "kmalu");
+  const active = join(dir, "active");
+  const previous = previousExec(path);
+  const old = "kmalu 2026.01.9 (build 7, abc1234)";
+  for (const file of [path, active, previous]) {
+    const version = file === previous ? old : old.replace(".9", ".10");
+    writeFileSync(file, `#!/bin/sh\necho '${version}'\n`, { mode: 0o700 });
+  }
+  const signal = new AbortController().signal;
+  await ensureFallback(path, active, old, signal);
+  expect(statSync(active).ino).toBe(statSync(previous).ino);
+  await expect(ensureFallback(path, active, old.replace(".9", ".8"), signal)).rejects.toThrow("restart the service manually");
+});
+
+test("a failed service pin refresh preserves the working fallback", () => {
+  const dir = tmp();
+  const active = join(dir, "active");
+  writeFileSync(active, "previous");
+  const inode = statSync(active).ino;
+  expect(() => replacePin(join(dir, "missing"), active)).toThrow();
+  expect(statSync(active).ino).toBe(inode);
 });

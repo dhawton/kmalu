@@ -23,7 +23,7 @@ import { selfCommand } from "../self";
 import { chatCommand } from "./chat-commands";
 import { prepareReload, readChatConfig, retargetsApproval } from "./chat";
 import { AgentRunner, type RunnerHost } from "./agent";
-import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
+import { daemonCommand, launchDetached, launchVerified, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
 import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
@@ -39,7 +39,7 @@ import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
 import { Devices } from "../phone/devices";
-import { pairUrl, Pairing } from "../phone/pair";
+import { NAME, pairUrl, Pairing } from "../phone/pair";
 
 export { CLI_PATH } from "../self";
 
@@ -179,6 +179,11 @@ export class Daemon {
   private restarting = false;
   private reloading = false;
   private readonly version = formatVersion(getVersion());
+  readonly updateController = new AbortController();
+  private updating = false;
+  replacement?: Bun.Subprocess;
+  /** A non-zero exit asks a matching generated service manager for a replacement. */
+  exitCode = 0;
   /** The user's latest message to the orchestrator said "restart". Cleared by a restart. */
   restartApproved = false;
   private relay: RelayHandle | null = null;
@@ -260,6 +265,21 @@ export class Daemon {
         closed: (c) => this.onClosed(c),
       },
       needsPasskey: (m) => this.phonePasskeyNeed(m),
+      restart: {
+        status: () => {
+          if (!phone.enabled || !phone.restart) return "disabled";
+          if (this.stopping || this.restarting) return "busy";
+          return serviceRestartCommand(this.config.workspace.name, this.opts) ? "managed" : "ready";
+        },
+        impact: () => ({
+          agents: this.runners.size,
+          busy: [...this.runners.values()].filter((r) => r.busy).length,
+          tasks: this.tasks.size,
+          reviews: this.host.snapshot().length,
+          questions: this.questions().length,
+        }),
+        launch: () => this.restart(),
+      },
       audit: this.phoneAudit,
       notice: (text) => this.notice(text),
       log,
@@ -498,6 +518,7 @@ export class Daemon {
   async stop(): Promise<void> {
     if (this.stopping) return this.stopped;
     this.stopping = true;
+    this.updateController.abort();
     this.grants.stop();
     for (const cancel of this.confirmations.values()) cancel();
     clearInterval(this.healthTimer);
@@ -523,6 +544,38 @@ export class Daemon {
       this.lock?.release();
       this.stoppedPromise.resolve();
     }
+  }
+
+  /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
+  idleForUpdate(): boolean {
+    if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
+        this.phone?.busy || this.pairing?.busy || this.host.snapshot().length || this.bus.openQuestions().length) return false;
+    for (const ask of this.bus.openAsks()) {
+      // The bus retains unanswered asks across task closure, even if a different task later reuses its id.
+      if (this.runners.has(ask.from) && ask.at >= (this.tasks.get(ask.from)?.at ?? "")) return false;
+    }
+    for (const r of this.runners.values()) {
+      if (r.busy || r.pending || this.bus.pendingCount(r.id) || this.bus.state(r.id) !== "idle") return false;
+    }
+    return true;
+  }
+
+  /** No await or delayed shutdown between the last idle check and closing admission to new work. */
+  restartForUpdate(service: boolean): boolean {
+    if (!this.config.workspace.daemon.auto_update || !this.idleForUpdate()) return false;
+    this.save();
+    if (service) this.exitCode = 75;
+    else {
+      const cmd = daemonCommand(this.config.dir, true);
+      if (this.opts.launch) this.opts.launch(cmd, this.config.dir);
+      else this.replacement = launchVerified(cmd, this.config.dir);
+    }
+    this.updating = true;
+    this.phone?.beginRestart();
+    this.restarting = true;
+    this.restartApproved = false;
+    void this.stop().catch(() => console.error("kmalu update: shutdown failed, check daemon state"));
+    return true;
   }
 
   /**
@@ -1280,6 +1333,10 @@ export class Daemon {
   }
 
   private onClient(c: Conn, m: ClientMessage, from?: { passkey: boolean }) {
+    if (this.updating) {
+      c.send({ type: "error", re: m.type === "input" ? m.id ?? m.type : m.type, message: "daemon restarting, retry when reconnected" });
+      return;
+    }
     if (!c.state.kind) {
       if (m.type !== "hello") return this.refuse(c, "send hello first");
       if (Math.floor(m.v) !== PROTOCOL_VERSION) return this.refuse(c, `protocol version ${m.v} is not supported (daemon: ${PROTOCOL_VERSION})`);
@@ -1435,9 +1492,20 @@ export class Daemon {
         const { passkeys, devices } = this.devices.list();
         return c.send({
           type: "devices",
-          passkeys: passkeys.map((p) => ({ name: p.name, created: p.created, lastUsed: p.lastUsed })),
+          passkeys: passkeys.map((p) => ({ name: p.name, created: p.created, lastUsed: p.lastUsed, restart: p.restart === true })),
           devices: devices.map((d) => ({ name: d.name, created: d.created, lastUsed: d.lastUsed, expires: d.expires })),
         });
+      }
+      case "devices_restart": {
+        if (c.state.kind !== "cli") return fail("CLI required");
+        if (typeof m.name !== "string" || !NAME.test(m.name) || typeof m.allow !== "boolean") return fail("invalid name or permission");
+        try {
+          this.devices.setRestart(m.name, m.allow);
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+        this.notice("Phone restart permissions changed");
+        return c.send({ type: "devices_restart", name: m.name, allow: m.allow });
       }
       case "devices_revoke": {
         if (c.state.kind !== "cli") return fail("CLI required");

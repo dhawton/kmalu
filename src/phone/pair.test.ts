@@ -19,7 +19,7 @@ import { CODE_TTL_MS, coseToSpki, MAX_WRONG, MAX_WRONG_PER_ADDRESS, MAX_WRONG_TO
 
 const RP = "relay.example.com";
 const ORIGIN = "android:apk-key-hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-const PHONE = { enabled: true, rp_id: RP, app_origins: [ORIGIN], device_days: 30 };
+const PHONE = { enabled: true, restart: false, rp_id: RP, app_origins: [ORIGIN], device_days: 30 };
 const CTX: PairContext = { viaPipe: false, host: "kmalu.lan.example.com:3860", certPin: "pin" };
 
 const dirs: string[] = [];
@@ -62,7 +62,7 @@ describe("[phone] config", () => {
   };
 
   test("off by default; enabled needs rp_id and app origins", () => {
-    expect(makeConfig({ providers: ["openai"] }).workspace.phone).toEqual({ enabled: false, app_origins: [], device_days: 30 });
+    expect(makeConfig({ providers: ["openai"] }).workspace.phone).toEqual({ enabled: false, restart: false, app_origins: [], device_days: 30 });
     expect(makeConfig({ providers: ["openai"], phone: PHONE }).workspace.phone).toEqual(PHONE);
     expect(problems({ enabled: true, app_origins: [ORIGIN] })).toContain("phone.rp_id: enabled needs rp_id");
     expect(problems({ enabled: true, rp_id: RP })).toContain("phone.app_origins: enabled needs at least one entry");
@@ -75,6 +75,7 @@ describe("[phone] config", () => {
       expect(problems({ ...PHONE, app_origins: [bad] })).toContain("phone.app_origins.0");
     }
     expect(problems({ ...PHONE, rp_id: "*.example.com" })).toContain("phone.rp_id");
+    expect(problems({ ...PHONE, restart: "yes" })).toContain("phone.restart");
     expect(problems({ ...PHONE, device_days: 0 })).toContain("phone.device_days");
   });
 
@@ -188,6 +189,16 @@ describe("pairing start and finish", () => {
     });
   });
 
+  test("pending pairing defers updates until it expires", async () => {
+    let now = Date.now();
+    const { pairing } = setup(() => now);
+    expect(pairing.busy).toBe(false);
+    await startPairing(pairing);
+    expect(pairing.busy).toBe(true);
+    now += 60 * 60_000;
+    expect(pairing.busy).toBe(false);
+  });
+
   test("a full run saves the passkey and the device key", async () => {
     const now = Date.parse("2026-12-26T10:00:00Z");
     const { pairing, devices, added } = setup(() => now);
@@ -195,6 +206,7 @@ describe("pairing start and finish", () => {
     const auth = new FakeAuthenticator();
     const dev = deviceKeyPair("secp384r1");
     const r = await pairing.finish({ pairing: id, credential: auth.create({ challenge: options.challenge, rpId: RP, origin: ORIGIN }), device: { name: "phone1", publicKey: dev.spki } }, CTX);
+    expect(pairing.busy).toBe(false);
     const expires = "2027-01-25T10:00:00.000Z";
     expect(r).toEqual({ status: 200, body: { workspace: "demo", host: CTX.host, certPin: "pin", pipe: "pipe-1", deviceId: expect.any(String), expires } });
     const deviceId = (r.body as Body).deviceId;

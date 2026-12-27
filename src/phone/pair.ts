@@ -112,6 +112,13 @@ export class Pairing {
   /** Codes that were used or killed: a second try says `code_used`, not `bad_code`. */
   private spent = new Map<string, number>();
   private pending = new Map<string, Pending>();
+  private verifying = 0;
+
+  get busy() {
+    const now = this.now;
+    return this.verifying > 0 || (this.code?.expires ?? 0) > now || [...this.pending.values()].some(p => p.expires > now);
+  }
+
   /** Wrong codes per client address, and from all of them ("*"), each in its own window. */
   private wrong = new Map<string, { count: number; until: number }>();
 
@@ -199,6 +206,7 @@ export class Pairing {
     if (!config.app_origins.includes(client.origin)) return err(403, "bad_origin");
 
     let info;
+    this.verifying++;
     try {
       const r = await verifyRegistrationResponse({
         response: credential as unknown as Parameters<typeof verifyRegistrationResponse>[0]["response"],
@@ -214,6 +222,8 @@ export class Pairing {
       info = r.registrationInfo;
     } catch {
       return err(400, "bad_credential");
+    } finally {
+      this.verifying--;
     }
     const spki = coseToSpki(info.credential.publicKey);
     if (!spki || devices.passkey(info.credential.id)) return err(400, "bad_credential");

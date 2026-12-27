@@ -23,7 +23,9 @@ export function terminalQr(text: string, ansi: boolean): string {
 async function ask(dir: string, cmd: string, msg: ClientMessage, answer: DaemonMessage["type"], err: Print): Promise<DaemonMessage | null> {
   const c = await cliClient(dir);
   if (!c) {
-    err(`kmalu ${cmd}: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
+    if (msg.type === "devices_restart" && !msg.allow) {
+      err("kmalu devices: no daemon runs. Set [phone] restart = false before starting, or use devices revoke to unpair offline");
+    } else err(`kmalu ${cmd}: no daemon runs for ${dir}. Start one with: kmalu start ${dir}`);
     return null;
   }
   try {
@@ -67,8 +69,8 @@ export async function pairMain(args: string[], out: Print, err: Print, o: { tty?
 const when = (iso: string | null | undefined) => (iso ? iso.replace("T", " ").replace(/\.\d+Z$/, "Z") : "never");
 
 function table(rows: PhoneEntry[], expires: boolean): string[] {
-  const head = ["name", "created", "last used", ...(expires ? ["expires"] : [])];
-  const cells = rows.map((r) => [r.name, when(r.created), when(r.lastUsed), ...(expires ? [when(r.expires)] : [])]);
+  const head = ["name", "created", "last used", ...(expires ? ["expires"] : ["restart"])];
+  const cells = rows.map((r) => [r.name, when(r.created), when(r.lastUsed), ...(expires ? [when(r.expires)] : [r.restart === undefined ? "unknown" : r.restart ? "yes" : "no"])]);
   const width = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
   return [head, ...cells].map((c) => `  ${c.map((v, i) => v.padEnd(width[i]!)).join("  ")}`.trimEnd());
 }
@@ -106,14 +108,21 @@ function revokeOffline(dir: string, name: string, out: Print, err: Print): numbe
 }
 
 export async function devicesMain(args: string[], out: Print, err: Print): Promise<number> {
-  const usage = "usage: kmalu devices [dir]\n       kmalu devices revoke <name> [dir]";
-  if (args[0] === "revoke") {
+  const usage = "usage: kmalu devices [dir]\n       kmalu devices revoke|allow-restart|deny-restart <name> [dir]";
+  if (args[0] === "revoke" || args[0] === "allow-restart" || args[0] === "deny-restart") {
     const [, name, d, ...extra] = args;
     if (!name || extra.length || name.startsWith("-") || d?.startsWith("-")) {
       err(usage);
       return 2;
     }
     const dir = resolve(d ?? ".");
+    if (args[0] !== "revoke") {
+      const allow = args[0] === "allow-restart";
+      const m = await ask(dir, "devices", { type: "devices_restart", name, allow }, "devices_restart", err);
+      if (m?.type !== "devices_restart") return 1;
+      out(`Restart permission for '${m.name}': ${m.allow ? "allowed (also needs [phone] restart = true)" : "denied"}.`);
+      return 0;
+    }
     const running = await cliClient(dir);
     if (!running) return revokeOffline(dir, name, out, err);
     running.close();
