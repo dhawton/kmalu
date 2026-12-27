@@ -341,6 +341,8 @@ export type ClientMessage =
   | { type: "phone_pair_code"; name?: string }
   /** CLI only (`kmalu devices`): the paired passkeys and device keys. Answered with `devices`. */
   | { type: "devices_list" }
+  /** Local CLI only. */
+  | { type: "devices_restart"; name: string; allow: boolean }
   /** CLI only (`kmalu devices revoke`): remove the passkeys and devices with this name. Answered with `devices_revoked` or `error`. */
   | { type: "devices_revoke"; name: string }
   // tool relay
@@ -373,8 +375,27 @@ export interface PhoneEntry {
   /** ISO times. */
   created: string;
   lastUsed: string | null;
+  /** Passkeys only. */
+  restart?: boolean;
   /** Device keys only. */
   expires?: string;
+}
+
+export interface RestartImpact {
+  agents: number;
+  busy: number;
+  tasks: number;
+  reviews: number;
+  questions: number;
+}
+
+export interface RestartOffer {
+  id: string;
+  workspace: string;
+  instance: string;
+  route: "lan" | "relay";
+  expires: string;
+  impact: RestartImpact;
 }
 
 export type DaemonMessage =
@@ -393,7 +414,9 @@ export type DaemonMessage =
   /** `before`: set when it answers `history_before`. */
   | { type: "history"; agent: string; entries: TranscriptEntry[]; before?: string }
   /** Phone sessions only: the first sealed message (docs/phone.md). */
-  | { type: "phone_welcome"; deviceId: string; expires: string; workspace: string }
+  | { type: "phone_welcome"; deviceId: string; expires: string; workspace: string; restart?: { instance: string; managed?: true } }
+  | ({ type: "restart_offer" } & RestartOffer)
+  | { type: "restart_accepted"; id: string; workspace: string; instance: string }
   | { type: "event"; agent: string; event: AgentEvent }
   /** Pushed to every view when the work queue changes. All items, sorted by state, then order. */
   | { type: "queue"; items: QueueItem[] }
@@ -410,6 +433,7 @@ export type DaemonMessage =
   /** A pairing code for `phone_pair_code`. `host`: the LAN page as `<host>:<port>`. `url`: the QR payload. */
   | { type: "phone_pair_code"; host: string; code: string; name: string; url: string; expires: string }
   | { type: "devices"; passkeys: PhoneEntry[]; devices: PhoneEntry[] }
+  | { type: "devices_restart"; name: string; allow: boolean }
   | { type: "devices_revoked"; name: string; passkeys: number; devices: number }
   | { type: "tools"; id: string; tools: ToolInfo[] }
   | { type: "tool_result"; id: string; text: string; isError?: boolean }

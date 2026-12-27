@@ -1,11 +1,12 @@
 // The daemon side of phone sessions: checks devices and passkeys, and joins each open session to the daemon as a
 // `view` client with the web page's allowed set plus `history_before` (docs/phone.md, "Session").
-import type { ClientMessage, DaemonMessage } from "../daemon/protocol";
+import { isDeepStrictEqual } from "node:util";
+import type { ClientMessage, DaemonMessage, RestartImpact, RestartOffer } from "../daemon/protocol";
 import type { Conn } from "../daemon/server";
 import { badFields, WEB_ALLOWED } from "../web/server";
 import type { AuditEntry, PhoneAudit } from "./audit";
 import { isExpired, newDeviceId, type Devices, type Revoked } from "./devices";
-import { approvalChallenge, ecdsaVerify, ecPublicKey, fromB64u, PhoneSession, type Check, type ErrReason, type H1, type SessionHost, type TlsIdentity, type Transport } from "./session";
+import { approvalChallenge, ecdsaVerify, ecPublicKey, fromB64u, PhoneSession, restartChallenge, type Check, type ErrReason, type H1, type SessionHost, type TlsIdentity, type Transport } from "./session";
 import { checkAssertion, type PasskeyPolicy } from "./webauthn";
 
 /** Message types a phone may send: the web page's set plus `history_before`. `grant_confirm` needs the passkey. */
@@ -16,7 +17,7 @@ export const MAX_SESSIONS = 16;
 /** Max sessions still in the handshake at once, apart from the open ones. One more gets `busy` at once. */
 export const MAX_HANDSHAKES = 4;
 
-/** The daemon's answer to phone text that would approve a daemon restart. The phone can never do that. */
+/** The daemon's answer to phone text that would approve a daemon restart. Even signed text cannot do that. */
 export const NO_RESTART = "the phone cannot approve a daemon restart. Run kmalu restart on the computer";
 
 /** Read-only message types: not written to the audit log. */
@@ -55,6 +56,11 @@ export interface HubOptions {
    * decides, and checks again when the message reaches it. `grant_confirm` always needs it.
    */
   needsPasskey: (msg: Record<string, unknown>) => PasskeyNeed | null;
+  restart?: {
+    status(): "disabled" | "managed" | "busy" | "ready";
+    impact(): RestartImpact;
+    launch(): void;
+  };
   /** `.kmalu/phone-audit.jsonl`. */
   audit?: PhoneAudit;
   notice: (text: string) => void;
@@ -67,11 +73,13 @@ interface Open {
   conn: Conn;
   /** Messages run one after the other: a passkey check is async. */
   chain: Promise<void>;
+  pending?: { offer: RestartOffer; revision: number };
 }
 
 let connSeq = 2_000_000;
 
 export class PhoneHub implements SessionHost {
+  private readonly instance = crypto.randomUUID();
   private sessions = new Set<PhoneSession>();
   private open = new Map<PhoneSession, Open>();
   private offRevoke: () => void;
@@ -232,8 +240,10 @@ export class PhoneHub implements SessionHost {
       audit("bad_message");
       return conn.send({ type: "error", message: "a message needs a type" });
     }
+    // These are sealed phone actions only. Never pass them to the view/CLI message dispatcher.
+    if (type === "restart_prepare" || type === "restart_confirm") return this.restart(s, type, msg);
     if (!PHONE_ALLOWED.has(type)) {
-      audit("not_allowed");
+      this.audit(s, s.identity!.name, "unknown", "not_allowed", false);
       return conn.send({ type: "error", message: "not allowed from a phone", re: type });
     }
     const bad = type === "grant_confirm" ? (typeof msg.id === "string" ? null : "id must be a string") : badFields(msg);
@@ -272,6 +282,72 @@ export class PhoneHub implements SessionHost {
       conn.send = send;
     }
     audit(outcome, passkey);
+  }
+
+  private restartPasskey(s: PhoneSession) {
+    if (!s.wantsRestart || !s.isOpen || !s.identity || this.now >= s.expiresAt) return;
+    const { devices } = this.opts;
+    const d = devices.device(s.identity.deviceId);
+    if (!d || d.passkeyId !== s.identity.passkeyId || isExpired(d, this.now)) return;
+    const p = devices.passkey(d.passkeyId);
+    return p?.restart === true ? p : undefined;
+  }
+
+  restartCapability(s: PhoneSession) {
+    if (!this.restartPasskey(s)) return;
+    const status = this.opts.restart?.status();
+    if (status === "managed") return { instance: this.instance, managed: true as const };
+    if (status === "ready") return { instance: this.instance };
+  }
+
+  private async restart(s: PhoneSession, type: "restart_prepare" | "restart_confirm", msg: Record<string, unknown>) {
+    const { devices, restart } = this.opts;
+    const o = this.open.get(s)!;
+    const name = s.identity!.name;
+    const fail = (reason: string, verified = false) => {
+      delete o.pending;
+      this.audit(s, name, type, reason, verified);
+      o.conn.send({ type: "error", re: type, message: reason });
+    };
+    const passkey = this.restartPasskey(s);
+    if (!passkey || !restart) return fail("restart_denied");
+    const status = restart.status();
+    if (status !== "ready") return fail(`restart_${status}`);
+    if (msg.workspace !== this.workspace) return fail("restart_mismatch");
+    if (type === "restart_prepare") {
+      if (Object.keys(msg).length !== 2) return fail("bad_message");
+      const offer: RestartOffer = {
+        id: crypto.randomUUID(), instance: this.instance, workspace: this.workspace,
+        route: s.opts.viaPipe ? "relay" : "lan", expires: new Date(this.now + 60_000).toISOString(),
+        impact: restart.impact(),
+      };
+      o.pending = { offer, revision: devices.restartRevision };
+      this.audit(s, name, type, "ok", false);
+      return o.conn.send({ type: "restart_offer", ...offer });
+    }
+
+    const pending = o.pending;
+    if (!pending || msg.id !== pending.offer.id || !msg.webauthn || Object.keys(msg).length !== 4) return fail("restart_mismatch");
+    const { offer, revision } = pending;
+    if (Date.parse(offer.expires) <= this.now) return fail("restart_expired");
+    const count = await checkAssertion(this.opts.settings(), passkey, msg.webauthn, restartChallenge(s.th3!, offer));
+    // Nothing may yield between checking live authority, consuming the offer and entering Daemon.restart().
+    if (count === null) return fail("bad_passkey");
+    if (this.open.get(s) !== o || o.pending !== pending || offer.workspace !== this.workspace ||
+        revision !== devices.restartRevision || this.restartPasskey(s)?.id !== passkey.id ||
+        restart.status() !== "ready") return fail("restart_denied");
+    if (!isDeepStrictEqual(offer.impact, restart.impact())) return fail("restart_changed");
+    if (!devices.usePasskey(passkey.id, count)) return fail("bad_passkey");
+    if (this.now >= Math.min(s.expiresAt, Date.parse(offer.expires))) return fail("restart_expired", true);
+    delete o.pending;
+    try {
+      restart.launch();
+    } catch {
+      return fail("restart_failed", true);
+    }
+    this.audit(s, name, type, "accepted", true);
+    o.conn.send({ type: "restart_accepted", id: offer.id, instance: this.instance, workspace: this.workspace });
+    this.opts.notice(`Phone '${name}' requested a daemon restart (${s.via}). Reconnecting soon.`);
   }
 
   /** Checks the passkey assertion of one approval and saves the new sign count. */

@@ -15,12 +15,14 @@ import {
   type ECDH,
   type KeyObject,
 } from "node:crypto";
+import type { RestartOffer } from "../daemon/protocol";
 import { deviceKey, NAME } from "./pair";
 
 export const L2 = "kmalu-remote/1 h2";
 export const L3 = "kmalu-remote/1 h3";
 export const LK = "kmalu-remote/1 keys";
 export const LA = "kmalu-remote/1 approve";
+export const LR = "kmalu-remote/1 restart";
 
 /** Max plaintext of one sealed frame. */
 export const MAX_PLAINTEXT = 1024 * 1024;
@@ -70,6 +72,13 @@ export function transcript3(th2: Uint8Array, sigD: Uint8Array, newDevicePub: Uin
 /** The WebAuthn challenge of an approval (`id`: question or grant id; `text`: the reply, "" for grant_confirm). */
 export function approvalChallenge(th3: Uint8Array, id: string, text: string): Buffer {
   return sha384(lp(LA, th3, id, text));
+}
+
+/** Bind the passkey to the exact offer without relying on JSON serialization order. */
+export function restartChallenge(th3: Uint8Array, o: RestartOffer): Buffer {
+  const { agents, busy, tasks, reviews, questions } = o.impact;
+  return sha384(lp(LR, th3, o.id, o.workspace, o.instance, o.route, o.expires,
+    String(agents), String(busy), String(tasks), String(reviews), String(questions)));
 }
 
 /** `kPD` (phone → daemon) and `kDP` (daemon → phone). */
@@ -178,6 +187,7 @@ export interface SessionHost {
   deviceLogin(deviceId: string, th3: Buffer, sig: Buffer, session?: PhoneSession): Check;
   /** H3 with the passkey: checks the assertion (challenge TH3) and saves `newDevice` in place of the old devices. */
   passkeyLogin(credId: string, th3: Buffer, webauthn: unknown, newDevice: { name: string; publicKey: string }, session?: PhoneSession): Promise<Check>;
+  restartCapability?(session: PhoneSession): { instance: string; managed?: true } | undefined;
   /** The session is open: the first sealed frame (`phone_welcome`) is sent. */
   opened(session: PhoneSession): void;
   /** Any close after `opened`, once. */
@@ -218,6 +228,9 @@ export class PhoneSession {
   private tx?: FrameKey;
   private timer?: ReturnType<typeof setTimeout>;
   identity?: PhoneIdentity;
+  /** Opt in to the welcome extension in H1, which is covered by the signed transcript. */
+  wantsRestart = false;
+  expiresAt = 0;
 
   constructor(private host: SessionHost, private transport: Transport, readonly opts: { viaPipe: boolean; ttlMs?: number; handshakeMs?: number; passkeyMs?: number; now?: () => number }) {
     this.timer = setTimeout(() => this.close(), opts.handshakeMs ?? HANDSHAKE_TIMEOUT_MS);
@@ -314,6 +327,7 @@ export class PhoneSession {
     if ((dev === null) === (cred === null) || (dev !== null && typeof dev !== "string") || (cred !== null && typeof cred !== "string")) {
       throw new Error("H1 needs one of dev and cred");
     }
+    this.wantsRestart = m.restart === true;
     this.h1 = dev !== null ? { dev, cred: null } : { dev: null, cred: cred as string };
     const why = this.host.precheck(this.h1);
     if (why) return this.fail(why);
@@ -382,9 +396,11 @@ export class PhoneSession {
     this.state = "open";
     clearTimeout(this.timer);
     // The session ends at the TTL, or when the device key expires if that comes first.
-    const keyLeft = Date.parse(identity.expires) - (this.opts.now ?? Date.now)();
-    this.timer = setTimeout(() => this.close(), Math.max(0, Math.min(this.opts.ttlMs ?? SESSION_TTL_MS, keyLeft)));
-    this.sendMessage({ type: "phone_welcome", deviceId: identity.deviceId, expires: identity.expires, workspace: this.host.workspace });
+    const now = (this.opts.now ?? Date.now)();
+    this.expiresAt = Math.min(now + (this.opts.ttlMs ?? SESSION_TTL_MS), Date.parse(identity.expires));
+    this.timer = setTimeout(() => this.close(), Math.max(0, this.expiresAt - now));
+    this.sendMessage({ type: "phone_welcome", deviceId: identity.deviceId, expires: identity.expires,
+      workspace: this.host.workspace, restart: this.wantsRestart ? this.host.restartCapability?.(this) : undefined });
     this.host.opened(this);
   }
 

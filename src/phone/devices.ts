@@ -16,6 +16,8 @@ export interface Passkey {
   /** COSE algorithm: -7 (ES256). */
   alg: number;
   signCount: number;
+  /** Only the local devices command can enable this. Absent in older files. */
+  restart?: boolean;
   /** RFC 3339. */
   created: string;
   lastUsed: string | null;
@@ -114,9 +116,34 @@ export class Devices {
     if (device.passkeyId !== passkey.id) throw new Error("the device does not belong to this passkey");
     if (next.devices.some((x) => x.id === device.id)) throw new Error("device id in use");
     if (next.passkeys.some((p) => p.name === passkey.name) || next.devices.some((x) => x.name === passkey.name)) throw new Error(`the name '${passkey.name}' is in use`);
-    next.passkeys.push({ ...passkey });
+    const fresh = { ...passkey };
+    delete fresh.restart;
+    next.passkeys.push(fresh);
     next.devices.push({ ...device, name: passkey.name });
     this.commit(next);
+  }
+
+  /** Invalidate outstanding offers even if the owner disables and immediately re-enables access. */
+  private revision = 0;
+  get restartRevision() {
+    return this.revision;
+  }
+
+  setRestart(name: string, allow: boolean) {
+    const next = structuredClone(this.view());
+    const matches = next.passkeys.filter((p) => p.name === name);
+    if (matches.length !== 1) throw new Error("expected exactly one paired passkey with that name");
+    const p = matches[0]!;
+    if (allow) p.restart = true;
+    else delete p.restart;
+    this.revision++;
+    try {
+      this.commit(next);
+    } catch (e) {
+      // As with revoke, a failed removal still takes effect until the next save or process exit.
+      if (!allow) delete this.load().passkeys.find((k) => k.id === p.id)!.restart;
+      throw e;
+    }
   }
 
   /**
@@ -270,6 +297,7 @@ function parse(text: string): DevicesFile {
   if (!str(raw.userId) || !b64u.test(raw.userId)) throw new Error("bad userId");
   if (!Array.isArray(raw.passkeys) || !Array.isArray(raw.devices)) throw new Error("passkeys and devices must be lists");
   for (const p of raw.passkeys) {
+    if (p?.restart !== undefined && typeof p.restart !== "boolean") throw new Error("bad restart permission");
     if (!p || !str(p.id) || !str(p.name) || !str(p.publicKey) || typeof p.alg !== "number" || typeof p.signCount !== "number" || !str(p.created) || !strOrNull(p.lastUsed)) {
       throw new Error("bad passkey entry");
     }

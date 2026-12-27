@@ -37,7 +37,7 @@ import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
 import { Devices } from "../phone/devices";
-import { pairUrl, Pairing } from "../phone/pair";
+import { NAME, pairUrl, Pairing } from "../phone/pair";
 
 export { CLI_PATH } from "../self";
 
@@ -252,6 +252,21 @@ export class Daemon {
         closed: (c) => this.onClosed(c),
       },
       needsPasskey: (m) => this.phonePasskeyNeed(m),
+      restart: {
+        status: () => {
+          if (!phone.enabled || !phone.restart) return "disabled";
+          if (this.stopping || this.restarting) return "busy";
+          return serviceRestartCommand(this.config.workspace.name, this.opts) ? "managed" : "ready";
+        },
+        impact: () => ({
+          agents: this.runners.size,
+          busy: [...this.runners.values()].filter((r) => r.busy).length,
+          tasks: this.tasks.size,
+          reviews: this.host.snapshot().length,
+          questions: this.questions().length,
+        }),
+        launch: () => this.restart(),
+      },
       audit: this.phoneAudit,
       notice: (text) => this.notice(text),
       log,
@@ -1337,9 +1352,20 @@ export class Daemon {
         const { passkeys, devices } = this.devices.list();
         return c.send({
           type: "devices",
-          passkeys: passkeys.map((p) => ({ name: p.name, created: p.created, lastUsed: p.lastUsed })),
+          passkeys: passkeys.map((p) => ({ name: p.name, created: p.created, lastUsed: p.lastUsed, restart: p.restart === true })),
           devices: devices.map((d) => ({ name: d.name, created: d.created, lastUsed: d.lastUsed, expires: d.expires })),
         });
+      }
+      case "devices_restart": {
+        if (c.state.kind !== "cli") return fail("CLI required");
+        if (typeof m.name !== "string" || !NAME.test(m.name) || typeof m.allow !== "boolean") return fail("invalid name or permission");
+        try {
+          this.devices.setRestart(m.name, m.allow);
+        } catch (e) {
+          return fail((e as Error).message);
+        }
+        this.notice(`Phone '${m.name}' restart permission ${m.allow ? "enabled" : "disabled"}`);
+        return c.send({ type: "devices_restart", name: m.name, allow: m.allow });
       }
       case "devices_revoke": {
         if (c.state.kind !== "cli") return fail("CLI required");

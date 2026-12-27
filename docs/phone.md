@@ -11,6 +11,7 @@ enabled     = true
 rp_id       = "relay.example.com"   # WebAuthn relying party id: the host that serves the app's assetlinks.json
 app_origins = ["android:apk-key-hash:<b64u SHA-256 of the app signing certificate>"]
 device_days = 30                    # device key lifetime, 1 to 365
+restart     = false                 # also needs local permission for each passkey
 ```
 
 - `[phone]` is off unless `enabled = true`.
@@ -48,11 +49,16 @@ counts.
 
 ```
 kmalu devices [dir]                  list passkeys and device keys
+kmalu devices allow-restart <name> [dir]   enable restart for one passkey
+kmalu devices deny-restart <name> [dir]    disable restart for one passkey
 kmalu devices revoke <name> [dir]    remove the passkeys and device keys with that name
 ```
 
 - The list shows the name, when it was made, when it was last used and, for a device key, when it expires. It
-  never shows keys.
+  shows restart permission for each passkey and never shows keys.
+- Both restart permission commands require the local CLI and a running daemon. Only the named passkey
+  gets permission. A device key renewal keeps it. Revoking the passkey removes it, even if a phone pairs
+  again with the same name. A failed removal applies in memory until a save works. Retry before stopping.
 - A device key expires after `device_days`. The app then signs in with the passkey again and gets a new device key.
   That new key replaces the old device keys of that passkey. It always takes the passkey's name, whatever name the
   app sends. So the name in the list and in the notices is always the name to revoke.
@@ -63,7 +69,7 @@ kmalu devices revoke <name> [dir]    remove the passkeys and device keys with th
 - Do not edit `devices.json` by hand while a daemon runs: the daemon keeps the list in memory and writes it back.
 
 The daemon keeps the list in `.kmalu/devices.json` (mode 0600). It holds only public keys, the passkey sign
-counters and a random WebAuthn user id. The daemon writes it to a temporary file and then renames it, so a crash
+counters, restart permissions and a random WebAuthn user id. The daemon writes it to a temporary file and then renames it, so a crash
 never leaves half a file. A broken file is kept aside as `devices.json.bad-<time>`, and all phones must pair again.
 
 Each change is saved first and used only after the save worked. A change that cannot be saved (a full disk, for
@@ -106,9 +112,9 @@ Away from the LAN it goes through the relay pipe (see "Relay pipe"). Both carry 
   host check apply. A loopback (HTTP) page has no `/phone`.
 - The daemon signs the handshake with the web listener's TLS key: the ACME, own or self-signed key, the one in use
   now. Phone sessions need a LAN page, also for the relay pipe. The key must be EC P-256 or P-384.
-- After the handshake the phone is a view client. It may send what the web page may send, plus `history_before`.
-  Never `shutdown`, `restart`, `web_login` or tool messages. The phone can never approve a daemon restart (see
-  "Approvals need the passkey").
+- After the handshake the phone is a view client. It may send what the web page may send, plus `history_before`
+  and `grant_confirm`. Never `shutdown`, `restart`, `web_login` or tool messages. It cannot authorize the
+  orchestrator's restart tool. The separate phone action below runs only within the sealed session.
 - The phone talks to its own workspace only, not to the grouped workspaces of the web page.
 - Views show "Phone '<name>' connected (LAN)" or "(relay)" when a session opens, and "disconnected" when it ends.
 - A session lives at most 24 hours, and ends when its device key expires. Then the daemon closes it and the app
@@ -144,6 +150,52 @@ the computer". Other phone text never approves a restart.
 
 The daemon checks all this itself when the message arrives. The phone hub only checks the passkey.
 
+### Restart from Android
+
+The owner must set `[phone] restart = true` in the workspace, start the daemon with that setting and run
+`kmalu devices allow-restart <name> [dir]` locally. Both LAN and paired relay sessions use the same flow.
+The relay sees no new fields after the handshake. No chat, slash command, tool, model output, notification
+or deep link may start or confirm it.
+
+1. New apps include `"restart": true` in H1. This only negotiates support. For an authorized passkey the
+   sealed `phone_welcome` can include `"restart": { "instance": "<uuid>" }`. Older peers keep the old
+   format. Hide the action when absent. If the object also has `"managed": true`, disable it and direct
+   the owner to restart with the service manager on the computer. Never try another command.
+2. On a deliberate tap in the workspace controls, send `{"type":"restart_prepare","workspace":"demo"}`.
+   Match the paired workspace and host, certificate pin, signed H2 `ws`, welcome, instance and current
+   route before showing a confirmation. An example sealed reply follows.
+
+```json
+{"type":"restart_offer","id":"<uuid>","workspace":"demo","instance":"<uuid>","route":"relay","expires":"2026-12-27T12:01:00.000Z","impact":{"agents":3,"busy":1,"tasks":2,"reviews":0,"questions":1}}
+```
+
+3. Show the workspace name, paired host, LAN or relay, expiry, total agents, agents in a turn, tasks,
+   open reviews and unanswered questions. Announce the interruption to accessibility services. Explain
+   that agents stop and resume where possible, blocking asks can become messages, and a failed replacement
+   may need local recovery. Offer Cancel and **Restart this daemon**. Cancel or disconnect discards the
+   prompt locally. Never keep it for a new session.
+4. Only after explicit confirmation request a fresh user-verified assertion from this session's passkey.
+   Use `SHA-384(lp(LR) || lp(TH3) || lp(id) || lp(workspace) || lp(instance) || lp(route) || lp(expires)
+   || lp(agents) || lp(busy) || lp(tasks) || lp(reviews) || lp(questions))`, with
+   `LR = "kmalu-remote/1 restart"`. Use raw TH3, the exact UTF-8 offer strings and unpadded decimal
+   counts. Send only `{"type":"restart_confirm","workspace":"demo","id":"<uuid>","webauthn":{...}}`.
+   One offer per session lasts 60 seconds. A new prepare replaces it. A confirmation attempt consumes it.
+   The daemon checks the session, device, permission, expiry and impact again after verification.
+5. The sealed receipt `{"type":"restart_accepted","workspace":"demo","id":"<uuid>","instance":"<uuid>"}`
+   identifies the offer and **old** daemon. It means the replacement launched. Show and announce
+   “Restarting” and reconnect with backoff for up to 90 seconds (the lock wait can take a minute).
+   Never resend a confirmation, even after losing the receipt. Report success only after authenticating
+   the same paired workspace, seeing a different instance and receiving fresh status. Restore subscriptions.
+   A disconnect alone proves nothing. If the instance cannot be verified or the timeout expires, report
+   “Restart unconfirmed” and suggest checking `kmalu status`, `.kmalu/daemon.log` and, if stopped,
+   `kmalu start` on the computer. See [Restart](daemon.md#restart).
+
+Errors use `type: "error"` and `re` equal to the request type. `restart_disabled`, `restart_denied`,
+`restart_managed` and `restart_busy` mean the action is unavailable. For `bad_message`, `restart_expired`,
+`restart_mismatch`, `restart_changed` or `bad_passkey`, discard the prompt. Any retry needs a new prepare
+and explicit confirmation. `restart_failed` means the daemon could not launch a replacement and keeps
+running. Check the installation on the computer. No launcher output is sent to the phone.
+
 ### Audit log
 
 The daemon writes what phones do to `.kmalu/phone-audit.jsonl` (mode 0600). It only adds lines, one JSON object per
@@ -156,6 +208,8 @@ action:
 - `device`: the device (and passkey) name. `session`: a random id per session (`null` for pairing). `route`: `lan`
   or `relay`.
 - `action`: `pair`, `login`, `close`, `revoked`, or the message type (`input`, `user_reply`, `interrupt`, ...).
+  Unknown types are logged as `unknown`. Restart entries contain the action and outcome (including
+  `accepted`), never the offer, assertion or receipt. Views get a notice on launch.
   Reads (`status`, `subscribe`, `unsubscribe`, `history_before`) are only written when they fail.
 - `outcome`: `ok`, or why not: `approval_needs_passkey`, `bad_passkey`, `refused` (a restart), `not_allowed`,
   `bad_message`, `error`, or for `login` the `err` reason (`bad_signature`, `revoked`, ...).
