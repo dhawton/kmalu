@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { grantName } from "../grants/policy";
+import { grantName, TASK_ID } from "../grants/policy";
 import type { Backend, BackendEvent, Health, ModelSpec, SessionOptions } from "./types";
 
 export type Failure = Extract<BackendEvent, { type: "error" }>;
@@ -14,8 +14,8 @@ export type Failure = Extract<BackendEvent, { type: "error" }>;
  */
 export interface WorkerAccess {
   writable?: string[];
-  /** Workspace build cache, provisioned only when a writable backend starts fenced. */
-  goCache?: { path: string; controls: readonly string[] };
+  /** Task-specific build cache, provisioned only when a writable backend starts fenced. */
+  goCache?: { root: string; instance: string; controls: readonly string[] };
   /** Explicit task admin grant. Workspace sandbox=off alone does not lift OpenCode's fence. */
   admin?: boolean;
   sockets?: string[];
@@ -258,13 +258,17 @@ export abstract class CliBackend implements Backend {
 }
 
 /** Apply the same control-directory and literal path checks as an explicit write grant. */
-export function goBuildCache({ path, controls }: NonNullable<WorkerAccess["goCache"]>): string {
-  const cache = join(realpathSync(dirname(path)), basename(path));
-  mkdirSync(cache, { mode: 0o700, recursive: true });
-  const stat = lstatSync(cache);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
-    throw Error(`Expected a private Go cache directory at ${cache} (daemon owner, mode 0700)`);
-  const name = "write:" + cache;
-  if (grantName(name, false, controls) !== name) throw Error("Go cache destination changed");
+export function goBuildCache({ root, instance, controls }: NonNullable<WorkerAccess["goCache"]>): string {
+  if (!TASK_ID.test(instance)) throw Error("Invalid Go cache instance");
+  const parent = join(realpathSync(dirname(root)), basename(root));
+  const cache = join(parent, instance);
+  for (const dir of [parent, cache]) {
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    const stat = lstatSync(dir);
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
+      throw Error(`Expected a private Go cache directory at ${dir} (daemon owner, mode 0700)`);
+    const name = "write:" + dir;
+    if (grantName(name, false, controls) !== name) throw Error("Go cache destination changed");
+  }
   return cache;
 }

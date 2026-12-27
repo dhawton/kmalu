@@ -563,6 +563,11 @@ export class Daemon {
     this.router.assign(a.id, a.assignment);
     if (a.refused) this.router.restoreRefusals(a.id, a.refused);
     const { sandbox, hosts, go } = this.config.workspace.workers;
+    const goCache = go && a.role === "worker" && a.task && !a.task.readOnly ? {
+      root: join(this.config.dir, ".kmalu-go-cache"),
+      instance: a.task.goCacheId ??= crypto.randomUUID(),
+      controls: this.grants.controls,
+    } : undefined;
     const runner = new AgentRunner(
       {
         id: a.id, role: a.role, cwd: a.cwd, systemPrompt: a.systemPrompt ?? this.systemPrompt(a.role), assignment: a.assignment,
@@ -572,9 +577,8 @@ export class Daemon {
         access: a.role === "worker"
           ? {
               ...workerAccess(a.cwd), sandbox, hosts,
-              ...(a.task?.readOnly ? { readOnly: true } : go ? {
-                goCache: { path: join(this.config.dir, ".kmalu-go-cache"), controls: this.grants.controls },
-              } : {}),
+              ...(a.task?.readOnly ? { readOnly: true } : {}),
+              ...(goCache ? { goCache } : {}),
             }
           : a.role === "orchestrator" && this.config.workspace.orchestrator.access === "full"
             ? { fullAccess: true, ...(this.config.workspace.orchestrator.connectors ? { connectors: true } : {}) }

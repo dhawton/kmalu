@@ -166,7 +166,7 @@ export const WorkspaceSchema = z.strictObject({
   workers: z
     .strictObject({
       sandbox: z.enum(["fenced", "off"]).default("fenced"),
-      /** Give writable fenced workers a workspace Go build cache and private temp directory. */
+      /** Give writable fenced workers a per-task Go build cache and private temp directory. */
       go: z.boolean().default(true),
       /** More hosts a fenced Claude worker may reach (git hosts and common package registries are built in). */
       hosts: z.array(z.string().regex(/^(\*\.)?[a-z0-9.-]+$/, "a host name, or *.example.com")).default([]),

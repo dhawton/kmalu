@@ -12,8 +12,10 @@ test.skipIf(process.platform !== "darwin" || !Bun.which("go"))("Go builds and te
   try {
     mkdirSync(cwd);
     mkdirSync(temp);
-    const cache = goBuildCache({ path: join(root, "cache"), controls: [] });
-    const env = { HOME: root, TMPDIR: temp, GOTMPDIR: temp, GOCACHE: cache, PATH: process.env.PATH };
+    const config = { root: join(root, "cache"), controls: [] };
+    const cache = goBuildCache({ ...config, instance: "first" });
+    const other = goBuildCache({ ...config, instance: "second" });
+    const env = { HOME: root, TMPDIR: temp, GOTMPDIR: temp, GOCACHE: cache, OTHER_CACHE: other, PATH: process.env.PATH };
     writeFileSync(join(cwd, "go.mod"), "module example.org/fixture\n\ngo 1.20\n");
     writeFileSync(join(cwd, "fixture.go"), "package fixture\n");
     writeFileSync(join(cwd, "fixture_test.go"), `package fixture
@@ -34,6 +36,7 @@ func TestSocket(t *testing.T) {
         }
     }
     denied(os.WriteFile("../outside", nil, 0600))
+    denied(os.WriteFile(filepath.Join(os.Getenv("OTHER_CACHE"), "outside"), nil, 0600))
     _, err = net.Listen("unix", "../outside.sock")
     denied(err)
     _, err = net.Listen("unix", filepath.Join(os.Getenv("GOCACHE"), "other.sock"))
@@ -46,6 +49,7 @@ func TestSocket(t *testing.T) {
       if (command[1] === "test") expect(result.stdout.toString()).toContain("example.org/fixture");
     }
     expect(existsSync(join(root, "outside"))).toBe(false);
+    expect(existsSync(join(other, "outside"))).toBe(false);
     expect(existsSync(join(root, "outside.sock"))).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });

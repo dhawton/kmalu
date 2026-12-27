@@ -196,15 +196,17 @@ test("worker sandbox modes: Codex workers run with full access; Claude fenced or
   }
 });
 
-test("fenced Claude workers share only the Go cache and keep scoped Bash and socket rules", async () => {
+test("fenced Claude workers isolate Go caches and temps and keep scoped Bash and socket rules", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "go-workspace-")));
-  const goCache = join(root, "cache");
-  const access = workerPolicy({ goCache: { path: goCache, controls: [] } }, ["socket:/granted", "write:/extra", "host:extra.example"]
-    .map(name => ({ name, issued: 1, expires: 100 })));
-  const workers = [new ClaudeBackend(claude, access), new ClaudeBackend(claude, access)];
+  const cacheRoot = join(root, "cache");
+  const grants = ["socket:/granted", "write:/extra", "host:extra.example"].map(name => ({ name, issued: 1, expires: 100 }));
+  const instances = ["first", "second"];
+  const workers = instances.map(instance => new ClaudeBackend(claude,
+    workerPolicy({ goCache: { root: cacheRoot, instance, controls: [] } }, grants)));
   const temps: string[] = [];
   try {
-    await Promise.all(workers.map(async b => {
+    await Promise.all(workers.map(async (b, i) => {
+      const goCache = join(cacheRoot, instances[i]!);
       const work = mkdtempSync(join(root, "work-"));
       const file = join(work, "args");
       await b.start({ ...opts, cwd: work, role: "worker", env: {
@@ -226,6 +228,7 @@ test("fenced Claude workers share only the Go cache and keep scoped Bash and soc
       const temp = sandbox.filesystem.allowWrite[2];
       temps.push(temp);
       expect(statSync(temp).mode & 0o777).toBe(0o700);
+      expect(statSync(goCache).mode & 0o777).toBe(0o700);
       expect(sandbox.network).toEqual({
         allowedDomains: [...WORKER_HOSTS, "extra.example"], allowLocalBinding: true,
         allowUnixSockets: [work, ...new Set([temp, realpathSync(temp)]), "/granted"],
@@ -235,7 +238,7 @@ test("fenced Claude workers share only the Go cache and keep scoped Bash and soc
       }
     }));
     expect(new Set(temps).size).toBe(2);
-    expect(statSync(goCache).mode & 0o777).toBe(0o700);
+    expect(statSync(cacheRoot).mode & 0o777).toBe(0o700);
   } finally {
     await Promise.all(workers.map(b => b.stop()));
     rmSync(root, { recursive: true, force: true });
@@ -246,7 +249,7 @@ test("fenced Claude workers share only the Go cache and keep scoped Bash and soc
 test("a symlink cannot turn the Go cache into a grant", async () => {
   const goCache = join(cwd, "redirect");
   symlinkSync(cwd, goCache);
-  const b = new ClaudeBackend(claude, { goCache: { path: goCache, controls: [] } });
+  const b = new ClaudeBackend(claude, { goCache: { root: goCache, instance: "first", controls: [] } });
   try {
     await b.start({ ...opts, role: "worker", env: { ...opts.env, TEST_ROLE: "worker" } });
     const events = await collect(b, "ok");
@@ -261,10 +264,13 @@ test("the automatic Go cache excludes daemon state aliases and nested socket dir
   symlinkSync(path, alias);
   const socketDir = mkdtempSync(join(path, "socket-"));
   for (const control of [alias, socketDir, cwd]) {
-    expect(() => goBuildCache({ path, controls: [control] })).toThrow("overlaps kmalu daemon controls");
+    expect(() => goBuildCache({ root: path, instance: "first", controls: [control] })).toThrow("overlaps kmalu daemon controls");
   }
+  symlinkSync(cwd, join(path, "redirect"));
+  for (const instance of ["redirect", "../escape"])
+    expect(() => goBuildCache({ root: path, instance, controls: [] })).toThrow();
   chmodSync(path, 0o755);
-  expect(() => goBuildCache({ path, controls: [] })).toThrow("private Go cache");
+  expect(() => goBuildCache({ root: path, instance: "first", controls: [] })).toThrow("private Go cache");
 });
 
 test("stop kills a CLI that ignores stdin EOF", async () => {

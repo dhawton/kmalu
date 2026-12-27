@@ -153,9 +153,12 @@ go = true
 ```
 
 Run `go build ./...` and `go test -count=1 ./...` directly. Shell environment prefixes can still prompt.
-kmalu sets `GOCACHE` to `<workspace>/.kmalu-go-cache`. Workers in a workspace trust each other's cached build
-outputs. Use separate workspaces or disable this feature if tasks must not share them. If this path already
-exists, it must be a real directory owned by the daemon user with mode 0700, separate from daemon controls.
+kmalu sets `GOCACHE` to `<workspace>/.kmalu-go-cache/<unique task instance>`. The fence grants writes only
+to that task's subdirectory. A task reuses its build outputs across backend switches, grant changes and
+daemon restarts. A new task starts with a cold cache, even if it reuses a task name. This uses more disk.
+Closing a task leaves its cache on disk. You can remove inactive caches when no workers are running.
+The cache root and task folder must be real directories owned by the daemon user with mode 0700,
+separate from daemon controls.
 If setup fails, kmalu warns and runs the same fenced worker without the Go additions.
 
 Each backend process gets a short private temp directory for `TMPDIR` and `GOTMPDIR`, removed when it stops.
@@ -165,8 +168,10 @@ if the module cache is read-only.
 Claude gets Bash rules for `go build`, `go test`, `go vet`, `go list`, `go fmt` and `gofmt`. Claude checks shell
 segments separately. Tests and tools selected by flags such as `-exec` or `-toolexec` run inside the same fence.
 On macOS its sandbox permits Unix sockets under the private temp directory, worktree and
-explicit socket grants. On Linux and WSL2 Claude cannot allow individual socket paths, so the socket restriction
-stays in place. OpenCode keeps its macOS fence and open network even with `sandbox = "off"`. Codex, unfenced
+explicit socket grants. **Linux and WSL2 socket tests remain unsupported.** Claude's seccomp filter blocks
+`socket(AF_UNIX, ...)` before a path is available and ignores the path list. kmalu keeps that restriction.
+The private listen/dial and denied sibling and Docker socket checks have not run on Linux.
+OpenCode keeps its macOS fence and open network even with `sandbox = "off"`. Codex, unfenced
 workers, read-only tasks and reviewers keep their existing environment and permissions.
 
 ## Orchestrator access
