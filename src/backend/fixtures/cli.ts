@@ -8,7 +8,7 @@ if (goCache) {
   assert.equal(process.env.GOCACHE, goCache);
   assert.equal(process.env.TMPDIR, process.env.TMP);
   assert.equal(process.env.TMPDIR, process.env.TEMP);
-  if (process.env.TEST_ARGV_FILE) {
+  if (process.env.TEST_GO_ENV) {
     assert.equal(process.env.GOMODCACHE, "/unchanged");
     assert.equal(process.env.GOFLAGS, "-v");
   }
@@ -89,6 +89,7 @@ for await (const line of console) {
         const sockets: string[] = sandbox.network.allowUnixSockets;
         if (process.env.TEST_SOCKET) assert(sockets.includes(process.env.TEST_SOCKET));
         assert(sockets.includes(goCache ? process.env.TMPDIR! : `/tmp/claude-${process.getuid!()}`));
+        assert(sockets.every(s => s.length > 5 && !s.includes(".ssh")));
       }
     } else if (process.env.TEST_ROLE === "reviewer") {
       assert(args.includes("--restricted"));

@@ -204,12 +204,12 @@ test("fenced Claude workers share only the Go cache and keep scoped Bash and soc
   const workers = [new ClaudeBackend(claude, access), new ClaudeBackend(claude, access)];
   const temps: string[] = [];
   try {
-    await Promise.all(workers.map(async (b, i) => {
+    await Promise.all(workers.map(async b => {
       const work = mkdtempSync(join(root, "work-"));
       const file = join(work, "args");
       await b.start({ ...opts, cwd: work, role: "worker", env: {
         ...opts.env, TEST_ROLE: "worker", TEST_ARGV_FILE: file, TEST_GO_CACHE: goCache,
-        TEST_WRITABLE: '["/extra"]', GOCACHE: "/unwritable", GOMODCACHE: "/unchanged", GOFLAGS: "-v",
+        TEST_WRITABLE: '["/extra"]', TEST_GO_ENV: "1", GOCACHE: "/unwritable", GOMODCACHE: "/unchanged", GOFLAGS: "-v",
       } });
       expect((await collect(b, "ok")).at(-1)?.type).toBe("turn_end");
       const args: string[] = await Bun.file(file).json();
@@ -229,6 +229,9 @@ test("fenced Claude workers share only the Go cache and keep scoped Bash and soc
         allowedDomains: [...WORKER_HOSTS, "extra.example"], allowLocalBinding: true,
         allowUnixSockets: [work, ...new Set([temp, realpathSync(temp)]), "/granted"],
       });
+      for (const socket of ["/var/run/docker.sock", join(root, "docker.sock"), join(goCache, "other.sock")]) {
+        expect(sandbox.network.allowUnixSockets.some((dir: string) => socket.startsWith(dir + "/"))).toBe(false);
+      }
     }));
     expect(new Set(temps).size).toBe(2);
     expect(statSync(goCache).mode & 0o777).toBe(0o700);

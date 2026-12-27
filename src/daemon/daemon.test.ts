@@ -226,7 +226,10 @@ describe("daemon", () => {
     expect(w.starts[0]!.mcpServers[0]!.env![SOCKET_ENV]).toBe(d.socketPath);
     expect(w.starts[0]!.cwd).toBe(task.worktree);
     // The worker's sandbox may write the repo's git common dir (outside the worktree), so it can commit.
-    expect(w.access).toEqual({ writable: [realpathSync(join(task.repo, ".git"))], sandbox: "fenced", hosts: [] });
+    expect(w.access).toEqual({
+      writable: [realpathSync(join(task.repo, ".git"))], sandbox: "fenced", hosts: [],
+      goCache: join(config.dir, ".kmalu-go-cache"),
+    });
     // The orchestrator gets no extra access.
     expect(fakes.last(ORCH)!.access).toEqual({});
     // The answer reached the worker inside its ask call.
