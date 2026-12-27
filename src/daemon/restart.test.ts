@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installedExec, previousExec, stripDeleted } from "../self";
 import { InstallationBusy } from "../update";
-import { automaticVersion, ensureFallback, needsRecovery, restartMode, scheduleChecks } from "./auto-update";
+import { automaticVersion, ensureFallback, needsRecovery, replacePin, restartMode, scheduleChecks } from "./auto-update";
 import { daemonCommand, serviceRestartCommand } from "./launch";
 import { restartMain, startWhenFree } from "./command";
 import { DaemonLockedError } from "./daemon";
@@ -204,4 +204,13 @@ test("managed boot recovers its own version if another workspace published befor
   await ensureFallback(path, active, old, signal);
   expect(statSync(active).ino).toBe(statSync(previous).ino);
   await expect(ensureFallback(path, active, old.replace(".9", ".8"), signal)).rejects.toThrow("restart the service manually");
+});
+
+test("a failed service pin refresh preserves the working fallback", () => {
+  const dir = tmp();
+  const active = join(dir, "active");
+  writeFileSync(active, "previous");
+  const inode = statSync(active).ino;
+  expect(() => replacePin(join(dir, "missing"), active)).toThrow();
+  expect(statSync(active).ino).toBe(inode);
 });

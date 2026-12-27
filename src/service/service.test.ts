@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { servicePins } from "../self";
+import { previousExec, servicePins } from "../self";
 import { launchAgentPlist, managedCommand, systemdUserUnit } from "./index";
 
 const dir = "/tmp/Sample & Example";
@@ -37,7 +37,7 @@ test("renders a systemd user unit and escapes specifiers in paths", () => {
   expect(unit).toContain("WantedBy=default.target");
 });
 
-test.each(["pinned", "missing pin", "peer install"])("managed startup bounds failures to one attempt and one recovery (%s)", mode => {
+test.each(["pinned", "missing pin", "peer install", "peer install without active pin"])("managed startup bounds failures to one attempt and one recovery (%s)", mode => {
   const pinned = mode === "pinned";
   const ws = mkdtempSync(join(tmpdir(), "service fixture-"));
   const path = join(ws, "example");
@@ -46,16 +46,17 @@ test.each(["pinned", "missing pin", "peer install"])("managed startup bounds fai
     expect(launchAgentPlist({ ...service, command })).toContain("<string>--restart-on-failure</string>");
     expect(systemdUserUnit({ ...service, command })).toContain("'--restart-on-failure'");
     mkdirSync(join(ws, ".kmalu"));
-    if (mode !== "peer install") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+    if (!mode.startsWith("peer install")) writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
     const pins = servicePins(path, ws);
     // A peer can replace the shared installation while the manager waits to start this workspace.
     writeFileSync(path, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    for (const file of [pins.active, pinned ? pins.next : path]) {
+    const fallback = mode !== "peer install without active pin";
+    for (const file of [fallback ? pins.active : previousExec(path), pinned ? pins.next : path]) {
       writeFileSync(file, '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 1\n', { mode: 0o700 });
     }
     const boot = () => Bun.spawnSync(command, { cwd: ws, stderr: "pipe" });
     expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--restart-on-failure", ...(pinned ? [path] : [])]);
-    expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);
+    if (fallback) expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);
     const halted = boot();
     expect(halted.exitCode).toBe(0);
     expect(halted.stdout.toString()).toBe("");

@@ -76,11 +76,12 @@ export class PhoneHub implements SessionHost {
   private open = new Map<PhoneSession, Open>();
   private offRevoke: () => void;
   private pendingMessages = 0;
+  private pendingLogins = 0;
   private restarting = false;
 
   /** Include handshakes and the entire per-session queue, including pending passkey checks. */
   get busy() {
-    return this.pendingMessages > 0 || this.sessions.size > this.open.size;
+    return this.pendingMessages > 0 || this.pendingLogins > 0 || this.sessions.size > this.open.size;
   }
 
   beginRestart() {
@@ -179,7 +180,14 @@ export class PhoneHub implements SessionHost {
       return r;
     };
     if (!passkey) return fail("revoked");
-    const count = await checkAssertion(settings, passkey, webauthn, th3);
+    // A disconnected session can still be finishing an asynchronous login.
+    this.pendingLogins++;
+    let count;
+    try {
+      count = await checkAssertion(settings, passkey, webauthn, th3);
+    } finally {
+      this.pendingLogins--;
+    }
     if (count === null) return fail("bad_signature");
     if (!devices.passkey(credId)) return fail("revoked"); // revoked while the check ran
     if (this.open.size >= MAX_SESSIONS) return fail("busy");

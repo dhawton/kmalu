@@ -1,4 +1,4 @@
-import { existsSync, linkSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config";
 import { COMPILED, installedExec, previousExec, servicePins } from "../self";
@@ -41,6 +41,17 @@ export function managedHandoff(dir: string): boolean {
   }
 }
 
+/** Publish a new pin only when the link succeeded. A rename of two names for one inode is a no-op. */
+export function replacePin(source: string, pin: string) {
+  const tmp = pin + "." + crypto.randomUUID();
+  linkSync(source, tmp);
+  try {
+    renameSync(tmp, pin);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 /** Under the installation lock, repair a boot-time snapshot if a peer published between exec and boot. */
 export async function ensureFallback(path: string, active: string, running: string, signal: AbortSignal) {
   for (const file of [active, path, previousExec(path)]) {
@@ -48,10 +59,7 @@ export async function ensureFallback(path: string, active: string, running: stri
     const version = await probe(file, "service fallback", signal).catch(() => undefined);
     signal.throwIfAborted();
     if (version?.line !== running) continue;
-    if (file !== active) {
-      rmSync(active, { force: true });
-      linkSync(file, active);
-    }
+    if (file !== active) replacePin(file, active);
     return;
   }
   throw new UpdateError("cannot pin the running version, restart the service manually when idle");
@@ -127,8 +135,7 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       if (!d.idleForUpdate()) return IDLE_MS;
       if (pins) {
         clearGuard();
-        rmSync(pins.next, { force: true });
-        linkSync(path, pins.next);
+        replacePin(path, pins.next);
       }
       rmSync(marker, { force: true });
       writeFileSync(marker, pins ? MANAGED + latest : latest, { mode: 0o600, flag: "wx" });
@@ -168,14 +175,12 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     }
     if (signal.aborted) return;
     try {
-      if (hadMarker || guarded) clearGuard();
+      const unconfirmed = existsSync(marker);
+      if ((hadMarker || guarded) && !unconfirmed) clearGuard();
       if (pins) {
         // Capture the boot path now and verify it under the lock before installation.
         // An unconfirmed candidate must never replace the known working fallback.
-        if (!existsSync(marker)) {
-          rmSync(pins.active, { force: true });
-          if (enabled) linkSync(process.execPath, pins.active);
-        }
+        if (!unconfirmed && enabled) replacePin(process.execPath, pins.active);
         rmSync(pins.next, { force: true });
       }
     } catch {

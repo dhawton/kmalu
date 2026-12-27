@@ -283,7 +283,11 @@ auto_update = true
             expect(statSync(pins.active).ino).toBe(activeBefore!);
             expect(existsSync(join(ws, ".kmalu/auto-update-pending"))).toBe(true);
             expect(existsSync(pins.next)).toBe(false);
-            expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+            expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(true);
+            proc.kill();
+            await proc.exited;
+            proc = boot();
+            await wait("recovery mode, automatic updates paused");
           }
           if (mode !== "managed") expect(statSync(bin).ino === inode).toBe(mode !== "unknown");
           const session = await cliSession(ws);

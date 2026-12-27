@@ -1,4 +1,4 @@
-import { COMPILED, installedExec, servicePins, selfCommand } from "../self";
+import { COMPILED, installedExec, previousExec, servicePins, selfCommand } from "../self";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -92,20 +92,23 @@ WantedBy=default.target
 export function managedCommand(path: string, dir: string): string[] {
   const pins = servicePins(path, dir);
   const script = `next=$1
-shift
-if [ -f .kmalu/auto-update-pending ] || { [ -x "$0" ] && ! [ "$0" -ef "$1" ]; }; then
+previous=$2
+shift 2
+if [ -f .kmalu/auto-update-pending ] ||
+   { [ -x "$0" ] && ! [ "$0" -ef "$1" ]; } ||
+   { [ ! -x "$0" ] && [ -x "$previous" ]; }; then
   if ! /bin/mkdir -m 700 .kmalu/auto-update-starting 2>/dev/null; then
     if /bin/mkdir -m 700 .kmalu/auto-update-starting/recovery 2>/dev/null && [ -x "$0" ]; then
       echo "kmalu update: startup failed, running previous binary in recovery mode" >&2
       exec "$0" daemon "$3" --recovery
     fi
-    echo "kmalu update: startup and recovery failed, stopping automatic restarts" >&2
+    echo "kmalu update: startup failed and recovery unavailable, stopping automatic restarts" >&2
     exit 0
   fi
   if [ -f .kmalu/auto-update-pending ] && [ -x "$next" ]; then exec "$next" daemon "$3" --restart-on-failure "$1"; fi
 fi
 exec "$@"`;
-  return ["/bin/sh", "-c", script, pins.active, pins.next, path, "daemon", dir, "--restart-on-failure"];
+  return ["/bin/sh", "-c", script, pins.active, pins.next, previousExec(path), path, "daemon", dir, "--restart-on-failure"];
 }
 
 function daemonCommand(dir: string): string[] {

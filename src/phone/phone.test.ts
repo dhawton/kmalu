@@ -75,6 +75,19 @@ describe("phone sessions in the daemon (LAN)", () => {
     expect(d.idleForUpdate()).toBe(false);
   });
 
+  test("a phone disconnect during passkey login waits for verification before updating", async () => {
+    const { d } = await startDaemon();
+    const { passkey } = pairTestPhone(d.devices);
+    const phone = new TestPhone({ workspace: "test", passkey });
+    const frames: Buffer[] = [];
+    const session = d.phone!.accept({ send: b => frames.push(Buffer.from(b)), close: () => {} }, false);
+    session.onBytes(phone.h1());
+    session.onBytes(phone.h3(frames[0]!));
+    d.phone!.ended(session);
+    expect(d.idleForUpdate()).toBe(false);
+    await until(() => d.idleForUpdate(), "verification settled");
+  });
+
   test("wss /phone: handshake, view messages, history_before, approvals with the passkey, revoke", async () => {
     const { d, answers } = await startDaemon();
     const { device, passkey } = pairTestPhone(d.devices!);
