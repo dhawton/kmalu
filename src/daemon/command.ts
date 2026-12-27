@@ -67,10 +67,12 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
   const recovery = args.includes("--recovery");
   const dir = resolve(args.find((a) => !a.startsWith("--")) ?? ".");
   let daemon: Daemon;
+  let handoff = false;
   try {
     const config = await loadConfig(dir);
     daemon = new Daemon({ config, herd: await RealHerd.fromEnv({ dir, name: config.workspace.name }) });
-    if (!managed && !recovery && config.workspace.daemon.auto_update && managedHandoff(dir)) {
+    handoff = config.workspace.daemon.auto_update && managedHandoff(dir);
+    if (!managed && !recovery && handoff) {
       err("kmalu daemon: a managed update is pending, check the service log");
       return 1;
     }
@@ -78,8 +80,16 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
   } catch (e) {
     if (e instanceof ConfigError || e instanceof DaemonLockedError) {
       err(`kmalu daemon: ${e.message}`);
-      // A manager must not repeatedly try to start a second copy over a healthy daemon.
-      return managed && e instanceof DaemonLockedError ? 0 : 1;
+      // A held lock alone does not mean the handoff succeeded. Ordinary service
+      // starts must still report failure so the manager retries.
+      if (managed && handoff && e instanceof DaemonLockedError) {
+        const client = await cliClient(dir);
+        if (client) {
+          client.close();
+          return 0;
+        }
+      }
+      return 1;
     }
     throw e;
   }

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { holdLock } from "./bus/lock";
 import { automaticExec, previousExec, servicePins } from "./self";
 import { managedCommand } from "./service";
 import { cliSession, spawnDaemon } from "./daemon/command";
@@ -250,6 +251,19 @@ auto_update = ${enabled}
         expect(boot().exitCode).toBe(1);
         expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
       }
+    }
+    // The disabled workspace still has the old generated wrapper. A transient
+    // lock with no listener must not make the manager think startup succeeded.
+    const lock = holdLock(join(ws, ".kmalu/daemon.lock"))!;
+    try {
+      const locked = Bun.spawnSync(managedCommand(bin, ws), {
+        cwd: ws, timeout: 5000, env: { HOME: ws, PATH: ws },
+      });
+      expect(locked.exitCode).toBe(1);
+      expect(locked.stderr.toString()).toContain("another kmalu daemon runs");
+      expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+    } finally {
+      lock.release();
     }
     let launched = false;
     await spawnDaemon(ws, 0, () => { launched = true; });
