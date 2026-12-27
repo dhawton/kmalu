@@ -261,10 +261,10 @@ export class PhoneSession {
     this.close(false);
   }
 
-  /** Sends one view-protocol message, sealed. Does nothing once closed. */
-  sendMessage(msg: unknown) {
+  /** Optional trailing JSON whitespace hides length differences among short ASCII control replies. */
+  sendMessage(msg: unknown, padTo = 0) {
     if (this.state !== "open") return;
-    const plain = Buffer.from(JSON.stringify(msg), "utf8");
+    const plain = Buffer.from(JSON.stringify(msg).padEnd(padTo), "utf8");
     if (plain.length > MAX_PLAINTEXT) {
       this.host.log?.("kmalu phone: dropped a message over 1 MiB");
       return;

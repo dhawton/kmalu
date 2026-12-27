@@ -322,7 +322,8 @@ export class PhoneHub implements SessionHost {
     const fail = (reason: string, verified = false) => {
       delete o.pending;
       record(reason, verified);
-      o.conn.send({ type: "error", re: type, message: reason });
+      // Fixed ASCII fields only. Hide which authorization check failed from the relay.
+      s.sendMessage({ type: "error", re: type, message: reason }, 128);
     };
     const passkey = this.restartPasskey(s);
     if (!passkey || !restart) return fail("restart_denied");

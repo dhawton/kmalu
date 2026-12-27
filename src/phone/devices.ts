@@ -142,7 +142,7 @@ export class Devices {
     } catch (e) {
       // As with revoke, a failed removal still takes effect until the next save or process exit.
       if (allow) throw e;
-      delete this.load().passkeys.find((k) => k.id === p.id)!.restart;
+      delete this.load().passkeys.find((k) => k.id === p.id)?.restart;
       throw new Error("could not save the permission removal. Retry before stopping the daemon");
     }
   }

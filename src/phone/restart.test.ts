@@ -221,6 +221,7 @@ test("authorization and session are checked again while WebAuthn is pending", as
   const { d, login, launches } = await setup();
   for (const action of ["toggle", "close", "revoke"]) {
     const c = login();
+    const before = readFileSync(join(d.dir, "phone-audit.jsonl"), "utf8").length;
     c.send(c.confirm(await c.offer()));
     await Promise.resolve(); // handle() has entered checkAssertion
     if (action === "toggle") {
@@ -229,7 +230,12 @@ test("authorization and session are checked again while WebAuthn is pending", as
     } else if (action === "close") c.s.close();
     else d.devices.revoke("phone1");
     if (c.s.isOpen) expect((await c.next("error")).message).toBe("restart_denied");
-    else await Bun.sleep(20);
+    else {
+      const file = join(d.dir, "phone-audit.jsonl");
+      const refusal = '"action":"restart_confirm","outcome":"restart_denied","passkey":true';
+      for (let i = 0; i < 200 && !readFileSync(file, "utf8").slice(before).includes(refusal); i++) await Bun.sleep(5);
+      expect(readFileSync(file, "utf8").slice(before)).toContain(refusal);
+    }
     expect(launches).toHaveLength(0);
   }
 });
@@ -243,6 +249,15 @@ test("encrypted status has the same wire length for all three restart modes over
     lengths.add(c.size());
   }
   expect(lengths.size).toBe(1);
+});
+
+test("the relay cannot distinguish restart refusal reasons by frame length", async () => {
+  for (const opts of [{ denied: true }, { managed: true }, { off: true }]) {
+    const { login } = await setup(opts);
+    const c = login(true);
+    expect(await c.error(prepare)).toBe(opts.denied ? "restart_denied" : opts.managed ? "restart_managed" : "restart_disabled");
+    expect(c.size()).toBe(128 + 16); // padded JSON and the existing authentication tag
+  }
 });
 
 test("a change in live impact requires a new offer", async () => {
