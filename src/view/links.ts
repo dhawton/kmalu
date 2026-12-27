@@ -85,8 +85,8 @@ export function linkify(text: string, repo?: string | null, short = true): Piece
  * The GitHub repo ("owner/name") of an agent's work, from its project's origin remotes. Null when kmalu does not
  * know it for sure: no project, no remote, or an umbrella whose task repo does not match exactly one remote.
  */
-export function agentRepo(agent: Pick<AgentStatus, "project" | "child"> | undefined, projects: ProjectRepos[]): string | null {
-  if (!agent?.project) return null;
+export function agentRepo(agent: Pick<AgentStatus, "project" | "child" | "projectMoved"> | undefined, projects: ProjectRepos[]): string | null {
+  if (!agent?.project || agent.projectMoved) return null;
   const repos = projects.find((p) => p.name === agent.project)?.repos ?? [];
   if (agent.child) {
     const child = agent.child.toLowerCase();

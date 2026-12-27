@@ -795,7 +795,8 @@ export class Daemon {
    * Text from a phone that would approve something (`noteApprovals`) needs a passkey; one that would approve a
    * restart is refused (PhoneRefusal).
    */
-  userInput(agent: string, text: string, id?: string, replace = false, source?: UserSource) {
+  userInput(agent: string, text: string, id?: string, replace = false, source?: UserSource): Promise<string> | void {
+    if (this.stopping || this.restarting) throw new Error("Daemon restarting or stopping. Input was not sent.");
     const r = this.runners.get(agent);
     if (!r) throw new Error(`unknown agent ${agent}`);
     if (r.role === "orchestrator") {
@@ -831,6 +832,10 @@ export class Daemon {
           }
         } catch {
           return "Cannot restart. Check kmalu.toml with kmalu check.";
+        }
+        if (this.stopping || this.restarting) return "Daemon already stopping or restarting.";
+        if ([...this.runners.values()].some((r) => r.pending)) {
+          return "Cannot restart while an agent has queued input. Retry after the waiting messages run.";
         }
         try {
           this.restart();
@@ -1135,6 +1140,8 @@ export class Daemon {
     return [...this.runners.values()].map((r) => {
       const task = this.tasks.get(r.id);
       const model = r.model;
+      const project = task && this.config.workspace.projects[task.project];
+      const moved = task && project && task.repo !== expandPath(task.child ? join(project.folder, task.child) : project.folder, this.config.dir);
       return {
         id: r.id,
         role: r.role,
@@ -1142,6 +1149,7 @@ export class Daemon {
         ...(peers.get(r.id)?.detail ? { detail: peers.get(r.id)!.detail } : {}),
         ...(model ? { model } : {}),
         ...(task ? { task: task.brief.split("\n")[0]!.slice(0, 120), project: task.project, branch: task.branch, worktree: task.worktree, ...(task.child ? { child: task.child } : {}) } : {}),
+        ...(moved ? { projectMoved: true } : {}),
         pending: r.pending + this.bus.pendingCount(r.id),
         ...(this.lastActivity.has(r.id) ? { lastActivity: new Date(this.lastActivity.get(r.id)!).toISOString() } : {}),
       };

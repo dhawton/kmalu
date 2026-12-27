@@ -1,8 +1,10 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CHAIN_NAMES, ConfigError, expandPath, loadConfig, type Config } from "./config";
 import { resolvePromptPath } from "./config/prompt-path";
 import { describe, resolveChain, type RouterState } from "./router";
+import { ROLE_TOOLS } from "./tools/builtin";
 import { isLoopback } from "./web/ip";
 import { tlsNotes } from "./web/renew";
 import { listenPlan, lowPortHint, webNames, type PortEnv } from "./web/listen";
@@ -95,21 +97,24 @@ function isGitRoot(p: string) {
   return existsSync(join(p, ".git")) || ["HEAD", "objects", "refs"].every((f) => existsSync(join(p, f)));
 }
 
-function checkPaths(config: Config): string[] {
+export function checkPaths(config: Config): string[] {
   const { dir, workspace } = config;
   const out: string[] = [];
   const prompt = expandPath(workspace.prompt, dir);
   if (!existsSync(prompt)) out.push(`prompt: file not found (${prompt})`);
+  else {
+    try {
+      accessSync(prompt, constants.R_OK);
+      if (!statSync(prompt).isFile()) out.push("prompt: expected a regular file");
+    } catch {
+      out.push("prompt: cannot read the prompt file");
+    }
+  }
   try {
     resolvePromptPath(config);
   } catch (error) {
     out.push(`prompts_dir: ${(error as Error).message}`);
   }
-  return [...out, ...checkProjectPaths(config)];
-}
-
-export function checkProjectPaths({ dir, workspace }: Config): string[] {
-  const out: string[] = [];
   for (const [name, p] of Object.entries(workspace.projects)) {
     const folder = expandPath(p.folder, dir);
     if (!existsSync(folder)) out.push(`projects.${name}.folder: folder not found (${folder})`);
@@ -121,8 +126,11 @@ export function checkProjectPaths({ dir, workspace }: Config): string[] {
 
 export function checkTools({ dir, workspace }: Config): string[] {
   const out: string[] = [];
+  // Compile with the same validator as scriptTool, isolated from the running agents' schemas.
+  const validator = workspace.tools.length ? new AjvJsonSchemaValidator() : undefined;
   workspace.tools.forEach((t, i) => {
     const at = `tools.${i} (${t.name})`;
+    if (ROLE_TOOLS[t.role].includes(t.name)) out.push(`${at}.name: clashes with a built-in tool`);
     const [cmd, ...args] = t.command as [string, ...string[]];
     const local = expandPath(cmd, dir);
     if (!Bun.which(cmd) && !(cmd.includes("/") && existsSync(local))) out.push(`${at}.command: "${cmd}" not found`);
@@ -137,10 +145,12 @@ export function checkTools({ dir, workspace }: Config): string[] {
       return;
     }
     try {
-      const schema = JSON.parse(readFileSync(input, "utf8")) as { type?: unknown };
-      if (schema.type !== "object") out.push(`${at}.input: the schema's "type" must be "object"`);
-    } catch (e) {
-      out.push(`${at}.input: not valid JSON (${(e as Error).message})`);
+      if (!statSync(input).isFile()) throw new Error("expected a regular file");
+      const schema = JSON.parse(readFileSync(input, "utf8"));
+      if (schema?.type !== "object") out.push(`${at}.input: the schema's "type" must be "object"`);
+      else validator!.getValidator(schema);
+    } catch {
+      out.push(`${at}.input: not valid JSON or invalid tool schema`);
     }
   });
   return out;
