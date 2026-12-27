@@ -7,7 +7,7 @@ import { ClaudeBackend } from "./claude";
 import { CodexBackend, failure as codexFailure } from "./codex";
 import { OpencodeBackend } from "./opencode";
 import { FakeBackend } from "./fake";
-import { WORKER_HOSTS, type WorkerAccess } from "./process";
+import { goBuildCache, WORKER_HOSTS, type WorkerAccess } from "./process";
 import type { Backend, BackendEvent, ModelSpec, SessionOptions } from "./types";
 
 const cwd = mkdtempSync(join(tmpdir(), "backend-"));
@@ -247,21 +247,24 @@ test("a symlink cannot turn the Go cache into a grant", async () => {
   const goCache = join(cwd, "redirect");
   symlinkSync(cwd, goCache);
   const b = new ClaudeBackend(claude, { goCache: { path: goCache, controls: [] } });
-  await expect(b.start({ ...opts, role: "worker" })).rejects.toThrow("private Go cache");
+  try {
+    await b.start({ ...opts, role: "worker", env: { ...opts.env, TEST_ROLE: "worker" } });
+    const events = await collect(b, "ok");
+    expect(events[0]).toMatchObject({ type: "warning", message: expect.stringContaining("private Go cache") });
+    expect(events.at(-1)?.type).toBe("turn_end");
+  } finally { await b.stop(); }
 });
 
-test("the automatic Go cache excludes daemon state aliases and nested socket directories", async () => {
+test("the automatic Go cache excludes daemon state aliases and nested socket directories", () => {
   const path = mkdtempSync(join(cwd, "cache-"));
   const alias = join(cwd, ".kmalu");
   symlinkSync(path, alias);
   const socketDir = mkdtempSync(join(path, "socket-"));
   for (const control of [alias, socketDir, cwd]) {
-    const b = new ClaudeBackend(claude, { goCache: { path, controls: [control] } });
-    await expect(b.start({ ...opts, role: "worker" })).rejects.toThrow("overlaps kmalu daemon controls");
+    expect(() => goBuildCache({ path, controls: [control] })).toThrow("overlaps kmalu daemon controls");
   }
   chmodSync(path, 0o755);
-  const b = new ClaudeBackend(claude, { goCache: { path, controls: [] } });
-  await expect(b.start({ ...opts, role: "worker" })).rejects.toThrow("private Go cache");
+  expect(() => goBuildCache({ path, controls: [] })).toThrow("private Go cache");
 });
 
 test("stop kills a CLI that ignores stdin EOF", async () => {

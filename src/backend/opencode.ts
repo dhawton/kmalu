@@ -1,7 +1,7 @@
 import { realpathSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { childEnv, CliBackend, crash, goBuildCache, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
+import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
 
 function canonical(path: string): string {
@@ -13,15 +13,18 @@ function canonical(path: string): string {
 const subpath = (path: string) => "(subpath " + JSON.stringify(canonical(resolve(path))) + ")";
 
 /** `extra`: more folders the worker may write (the repo's git common dir). `readOnly`: neither `cwd` nor `extra`. */
-export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[], extra: string[] = [], readOnly = false) {
+export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv, command: string[], extra: string[] = [], readOnly = false, goCache?: string) {
   if (process.platform !== "darwin") throw Error("OpenCode workers require macOS sandbox-exec");
   const home = env.HOME ?? homedir();
+  // Use the canonical path checked by goBuildCache. The cache is for files only, even with open networking.
+  const cache = !readOnly && goCache ? `(subpath ${JSON.stringify(goCache)})` : undefined;
   const writable = [
     ...(readOnly ? [] : [cwd, ...extra]), temp,
     join(env.XDG_DATA_HOME || join(home, ".local/share"), "opencode"),
     join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode"),
     join(env.XDG_CACHE_HOME || join(home, ".cache"), "opencode"),
   ].map(subpath);
+  if (cache) writable.push(cache);
   // Seatbelt: the last matching rule wins. A read-only task's folder is denied after every allow, so a temp or XDG
   // runtime path inside it (or an ancestor of it) cannot grant a write into it.
   const protectedPaths = readOnly ? `(deny file-write* ${[cwd, ...extra].map(subpath).join(" ")})` : "";
@@ -30,7 +33,8 @@ export function sandboxCommand(cwd: string, temp: string, env: NodeJS.ProcessEnv
     (deny file-write*)
     (allow file-write* ${writable.join(" ")} (literal "/dev/null"))
     ${protectedPaths}
-    (allow network*)`;
+    (allow network*)
+    ${cache ? `(deny network-bind (local unix-socket ${cache}))` : ""}`;
   return ["/usr/bin/sandbox-exec", "-p", profile, ...command];
 }
 
@@ -88,10 +92,9 @@ export class OpencodeBackend extends CliBackend {
     });
     let cmd = ["opencode", "acp"];
     if (reviewerShell || (opts.role === "worker" && (readOnly || !this.access.admin))) {
-      const cache = !reviewer && !readOnly && this.access.goCache;
-      const writable = reviewer ? [] : [...(this.access.writable ?? [])];
-      if (cache) writable.push(goBuildCache(cache, env));
-      cmd = sandboxCommand(opts.cwd, this.privateTemp(env, !!cache), env, cmd, writable, readOnly || reviewer);
+      const go = reviewer || readOnly ? undefined : this.workerGo(env, this.access.goCache);
+      const temp = go?.temp ?? this.privateTemp(env);
+      cmd = sandboxCommand(opts.cwd, temp, env, cmd, reviewer ? [] : this.access.writable, readOnly || reviewer, go?.cache);
     }
     const wire = this.wire = new Wire(cmd, opts.cwd, env);
     wire.onFrame = frame => {

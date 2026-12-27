@@ -54,4 +54,5 @@ that is a Git repo. It must be a plain name (no path, no `..`, no symlink out of
 folder with no worktree and no branch, and cannot fetch, ship or be reviewed. `repo` is refused for other projects.
 `kmalu check` reports a missing or non-directory umbrella root, a root that is a Git repo, and a bad `worktrees`.
 
-kmalu keeps its state and logs in `<workspace>/.kmalu/`. Add that folder to the workspace's `.gitignore`.
+kmalu keeps state and logs in `<workspace>/.kmalu/` and the [worker Go cache](docs/daemon.md#go-in-fenced-workers)
+in `<workspace>/.kmalu-go-cache/`. Add both folders to the workspace's `.gitignore`.

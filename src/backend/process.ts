@@ -163,6 +163,7 @@ export abstract class CliBackend implements Backend {
   protected opts!: SessionOptions;
   private stream?: ReadableStreamDefaultController<BackendEvent>;
   private temp?: string;
+  private goWarning?: string;
   protected get active() { return !!this.stream; }
 
   constructor(readonly spec: ModelSpec) {}
@@ -170,6 +171,19 @@ export abstract class CliBackend implements Backend {
   protected abstract prompt(input: string): Promise<void>;
   abstract interrupt(): Promise<void>;
   abstract health(): Promise<Health>;
+
+  protected workerGo(env: NodeJS.ProcessEnv, config: WorkerAccess["goCache"]) {
+    if (!config) return;
+    try {
+      const cache = goBuildCache(config);
+      const temp = this.privateTemp(env, true);
+      env.GOCACHE = cache;
+      return { cache, temp };
+    } catch (error) {
+      // Optional workspace setup must never put a healthy model on cooldown or trigger a backend switch.
+      this.goWarning = `kmalu: Go support disabled for this worker: ${(error as Error).message}`;
+    }
+  }
 
   protected privateTemp(env: NodeJS.ProcessEnv, go = false) {
     if (this.temp) throw Error("Worker already has a temporary directory");
@@ -218,6 +232,10 @@ export abstract class CliBackend implements Backend {
           return;
         }
         this.stream = controller;
+        if (this.goWarning) {
+          this.emit({ type: "warning", message: this.goWarning });
+          this.goWarning = undefined;
+        }
         void this.prompt(input).catch(() => {
           if (controller === this.stream) this.emit(crash());
         });
@@ -228,6 +246,7 @@ export abstract class CliBackend implements Backend {
 
   async stop() {
     this.sessionId = "";
+    this.goWarning = undefined;
     try {
       await this.wire?.stop();
       this.emit(crash());
@@ -239,7 +258,7 @@ export abstract class CliBackend implements Backend {
 }
 
 /** Apply the same control-directory and literal path checks as an explicit write grant. */
-export function goBuildCache({ path, controls }: NonNullable<WorkerAccess["goCache"]>, env: NodeJS.ProcessEnv): string {
+export function goBuildCache({ path, controls }: NonNullable<WorkerAccess["goCache"]>): string {
   const cache = join(realpathSync(dirname(path)), basename(path));
   mkdirSync(cache, { mode: 0o700, recursive: true });
   const stat = lstatSync(cache);
@@ -247,6 +266,5 @@ export function goBuildCache({ path, controls }: NonNullable<WorkerAccess["goCac
     throw Error(`Expected a private Go cache directory at ${cache} (daemon owner, mode 0700)`);
   const name = "write:" + cache;
   if (grantName(name, false, controls) !== name) throw Error("Go cache destination changed");
-  env.GOCACHE = cache;
   return cache;
 }

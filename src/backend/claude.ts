@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { childEnv, CliBackend, goBuildCache, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
+import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
 import type { Health, ModelSpec, SessionOptions } from "./types";
 
 /** The tools that edit files. A read-only worker does not get them. */
@@ -56,16 +56,15 @@ export class ClaudeBackend extends CliBackend {
     const env = childEnv(this.spec, opts.env);
     const writable = [...(this.access.writable ?? [])];
     let temp = claudeTemp();
-    const cache = worker && fenced && !readOnly && this.access.goCache;
-    if (cache) {
-      writable.push(goBuildCache(cache, env));
+    const go = worker && fenced && !readOnly && this.workerGo(env, this.access.goCache);
+    if (go) {
       // Sandboxed Bash resets TMPDIR to <CLAUDE_CODE_TMPDIR>/claude-<uid>.
-      env.CLAUDE_CODE_TMPDIR = this.privateTemp(env, true);
-      temp = real(env.CLAUDE_CODE_TMPDIR);
-      writable.push(...temp);
+      env.CLAUDE_CODE_TMPDIR = go.temp;
+      temp = real(go.temp);
+      writable.push(go.cache, ...temp);
     }
     const settings = {
-      ...(cache ? { permissions: { allow: GO_COMMANDS } } : {}),
+      ...(go ? { permissions: { allow: GO_COMMANDS } } : {}),
       sandbox: {
         enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
         filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: writable },

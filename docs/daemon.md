@@ -156,13 +156,15 @@ Run `go build ./...` and `go test -count=1 ./...` directly. Shell environment pr
 kmalu sets `GOCACHE` to `<workspace>/.kmalu-go-cache`. Workers in a workspace trust each other's cached build
 outputs. Use separate workspaces or disable this feature if tasks must not share them. If this path already
 exists, it must be a real directory owned by the daemon user with mode 0700, separate from daemon controls.
+If setup fails, kmalu warns and runs the same fenced worker without the Go additions.
 
 Each backend process gets a short private temp directory for `TMPDIR` and `GOTMPDIR`, removed when it stops.
 The module cache, Go flags, host rules and grants stay unchanged. Dependencies must already be available
 if the module cache is read-only.
 
 Claude gets Bash rules for `go build`, `go test`, `go vet`, `go list`, `go fmt` and `gofmt`. Claude checks shell
-segments separately. On macOS its sandbox permits Unix sockets under the private temp directory, worktree and
+segments separately. Tests and tools selected by flags such as `-exec` or `-toolexec` run inside the same fence.
+On macOS its sandbox permits Unix sockets under the private temp directory, worktree and
 explicit socket grants. On Linux and WSL2 Claude cannot allow individual socket paths, so the socket restriction
 stays in place. OpenCode keeps its macOS fence and open network even with `sandbox = "off"`. Codex, unfenced
 workers, read-only tasks and reviewers keep their existing environment and permissions.

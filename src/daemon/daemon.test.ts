@@ -243,6 +243,33 @@ describe("daemon", () => {
     expect(d.bus.openAsks()).toEqual([]);
   });
 
+  test("an unsafe Go cache cannot send a fenced Claude task to Codex or put Claude on cooldown", async () => {
+    const config = workspace();
+    symlinkSync(config.dir, join(config.dir, ".kmalu-go-cache"));
+    symlinkSync(join(import.meta.dir, "../backend/fixtures/cli.ts"), join(config.dir, "claude"));
+    const fakes = new FakeAgents({});
+    const attempts: string[] = [];
+    const { d } = await start(config, fakes, new FakeHerd(), {
+      backend: (spec, role, access) => {
+        if (role === "worker") attempts.push(spec.key);
+        if (role !== "worker" || spec.key !== "sonnet") return fakes.factory(spec, role, access);
+        const backend = new ClaudeBackend({ ...spec, model: "model" }, access);
+        const open = backend.start.bind(backend);
+        backend.start = opts => open({ ...opts, env: {
+          ...opts.env, PATH: config.dir + ":" + dirname(process.execPath), TEST_ROLE: "worker",
+          TEST_WRITABLE: JSON.stringify(access?.writable ?? []),
+        } });
+        const send = backend.send.bind(backend);
+        backend.send = () => send("ok");
+        return backend;
+      },
+    });
+    await d.host.taskStart({ project: "app", brief: "build", id: "app-1" });
+    await d.runners.get("app-1")!.whenIdle();
+    expect(attempts).toEqual(["sonnet"]);
+    expect(d.router.activeCooldowns()).toEqual([]);
+  });
+
   test("a model switch mid-task hands over to the next model and tells the orchestrator", async () => {
     const config = workspace();
     let sonnetTurns = 0;

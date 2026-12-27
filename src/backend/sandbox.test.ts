@@ -9,11 +9,11 @@ test.skipIf(process.platform !== "darwin" || !Bun.which("go"))("Go builds and te
   const root = realpathSync(mkdtempSync("/tmp/km-go-"));
   const cwd = join(root, "work");
   const temp = join(root, "tmp");
-  const env = { HOME: root, TMPDIR: temp, PATH: process.env.PATH };
   try {
     mkdirSync(cwd);
     mkdirSync(temp);
-    const cache = goBuildCache({ path: join(root, "cache"), controls: [] }, env);
+    const cache = goBuildCache({ path: join(root, "cache"), controls: [] });
+    const env = { HOME: root, TMPDIR: temp, GOTMPDIR: temp, GOCACHE: cache, PATH: process.env.PATH };
     writeFileSync(join(cwd, "go.mod"), "module example.org/fixture\n\ngo 1.20\n");
     writeFileSync(join(cwd, "fixture.go"), "package fixture\n");
     writeFileSync(join(cwd, "fixture_test.go"), `package fixture
@@ -36,10 +36,12 @@ func TestSocket(t *testing.T) {
     denied(os.WriteFile("../outside", nil, 0600))
     _, err = net.Listen("unix", "../outside.sock")
     denied(err)
+    _, err = net.Listen("unix", filepath.Join(os.Getenv("GOCACHE"), "other.sock"))
+    denied(err)
 }
 `);
     for (const command of [["go", "build", "./..."], ["go", "test", "-count=1", "./..."]]) {
-      const result = Bun.spawnSync(sandboxCommand(cwd, temp, env, command, [cache]), { cwd, env });
+      const result = Bun.spawnSync(sandboxCommand(cwd, temp, env, command, [], false, cache), { cwd, env });
       expect(result.exitCode, result.stdout.toString() + result.stderr.toString()).toBe(0);
       if (command[1] === "test") expect(result.stdout.toString()).toContain("example.org/fixture");
     }
