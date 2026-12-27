@@ -119,7 +119,7 @@ export function checkProjectPaths({ dir, workspace }: Config): string[] {
   return out;
 }
 
-function checkTools({ dir, workspace }: Config): string[] {
+export function checkTools({ dir, workspace }: Config): string[] {
   const out: string[] = [];
   workspace.tools.forEach((t, i) => {
     const at = `tools.${i} (${t.name})`;

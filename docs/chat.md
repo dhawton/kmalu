@@ -1,6 +1,7 @@
 # Owner chat commands
 
 Send a command by itself in the orchestrator chat in `kmalu view`, the signed-in web page or a paired phone.
+On a [grouped web page](web.md#grouped-pages), commands including `/restart` apply to the selected workspace.
 The daemon replies directly in the current chat, even while the agent works. These replies stay out of the model's
 transcript. Commands are lowercase and take no arguments. Unknown commands, edits to queued input, worker messages
 and replies to questions follow their usual paths. In the terminal, answer an open question first.
@@ -21,7 +22,10 @@ New projects and changes to folders, worktree templates, umbrella mode and read-
 future tasks. Running tasks keep their worktrees, access and model policy. Project removals and changes outside
 `[projects]` require a restart. A project with a changed model deny list, approval rule or per-project route stays
 as it was until restart. A new project that depends on a pending route or model definition also waits. Keep a
-project registered while tasks still need it.
+project registered while tasks still need it. Chat restart checks for missing task projects before stopping.
+
+If an outstanding numeric PR approval such as `lgtm 7` could point to a different repository after a change,
+finish that approval first. Both `/reload` and `/restart` refuse the change until then.
 
 If validation fails, the active configuration stays in place. Run `kmalu check` in the workspace for details,
-correct the file and send `/reload` again. The chat command never grants the orchestrator permission to restart.
+correct the file and send `/reload` again. Sending `/restart` never grants the orchestrator permission to restart.

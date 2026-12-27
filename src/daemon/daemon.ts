@@ -10,7 +10,7 @@ import type { WorkerAccess } from "../backend/process";
 import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
 import { Grants } from "../grants/service";
 import { Bus, BusError, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
-import { expandPath, loadConfig, type Config } from "../config";
+import { expandPath, type Config } from "../config";
 import { resolvePromptPath } from "../config/prompt-path";
 import { FileState, Router, statePath, type Assignment, type RetryPolicy, type SavedRefusals, type SwitchRecord } from "../router";
 import { startRelay, tokenSource, type RelayHandle } from "../relay";
@@ -21,7 +21,7 @@ import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
 import { chatCommand } from "./chat-commands";
-import { prepareReload } from "./chat";
+import { prepareReload, readChatConfig, retargetsApproval } from "./chat";
 import { AgentRunner, type RunnerHost } from "./agent";
 import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
@@ -813,6 +813,7 @@ export class Daemon {
   }
 
   private async runCommand(command: NonNullable<ReturnType<typeof chatCommand>>): Promise<string> {
+    const pendingApproval = "Project changes would redirect an outstanding PR approval. Finish that approval first.";
     switch (command) {
       case "help":
         return "/version shows the running daemon. /reload updates projects. /restart saves and restarts (computer only). /help lists commands.";
@@ -823,7 +824,8 @@ export class Daemon {
       case "restart":
         // A replacement cannot boot with invalid TOML. Do not stop a working daemon in that case.
         try {
-          const disk = await loadConfig(this.config.dir);
+          const disk = await readChatConfig(this.config.dir);
+          if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, disk.workspace.projects)) return pendingApproval;
           for (const { project } of this.tasks.values()) {
             if (!Object.hasOwn(disk.workspace.projects, project)) return `Cannot restart. Restore projects.${project} in kmalu.toml or close its tasks first.`;
           }
@@ -843,7 +845,7 @@ export class Daemon {
         this.reloading = true;
         let plan;
         try {
-          plan = await prepareReload(this.config, this.opts.exec ?? realExec);
+          plan = await prepareReload(this.config, this.opts.exec ?? realExec, (name) => this.router.route(name));
         } catch {
           return "Reload failed. Active configuration unchanged. Check kmalu.toml and project folders with kmalu check.";
         } finally {
@@ -851,9 +853,11 @@ export class Daemon {
         }
         if (this.stopping || this.restarting) return "Daemon stopping. No changes applied.";
         if (plan.repos) {
+          // An approval may have arrived while repository discovery was in flight.
+          if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return pendingApproval;
           // The host, router, queue and metrics all read this same registry.
-          this.config.workspace.projects = plan.projects;
           this.intake.setProjects(plan.repos);
+          this.config.workspace.projects = plan.projects;
           this.metrics.changed();
           const status = this.statusMessage();
           for (const c of this.views()) c.send(status);
@@ -1318,7 +1322,7 @@ export class Daemon {
           const agent = this.resolveAgent(m.agent);
           const reply = this.userInput(agent, m.text, m.id, m.replace, source);
           // A live chat notice only to the sender, outside the transcript and model context.
-          if (reply) void reply.then((message) => {
+          if (reply) void reply.catch(() => "Command failed. Check daemon status.").then((message) => {
             if (this.conns.has(c)) c.send({ type: "event", agent, event: { type: "warning", message } });
           });
         } catch (e) {

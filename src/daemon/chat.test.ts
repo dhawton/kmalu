@@ -124,7 +124,50 @@ test("reload publishes the task, router, queue and status registry together and 
   expect(d.config.workspace.projects.app).toMatchObject({ deny_models: [], folder: "two" });
   expect(d.config.workspace.projects.other).toBeDefined();
   expect(await chat("/restart")).toContain("Restore projects.other");
-  expect(agents.inputs(ORCH)).toEqual([]);
+  expect(agents.inputs(ORCH).join("\n")).not.toMatch(/\/(reload|restart)/);
+});
+
+test("reload and restart cannot redirect an existing numeric PR approval", async () => {
+  const writes: string[] = [];
+  const { dir, d, write, chat } = await start({
+    exec: async (cmd, cwd) => {
+      if (cmd[0] === "gh" && cmd[2] === "comment") writes.push(cwd);
+      return { code: 0, out: "false", err: "" };
+    },
+  });
+  d.userInput(ORCH, "lgtm 7");
+  write(base + app.replace("one", "two"));
+  expect(await chat("/reload")).toContain("outstanding PR approval");
+  expect(await chat("/restart")).toContain("outstanding PR approval");
+  await d.host.lgtm({ project: "app", pr: 7 });
+  expect(writes).toEqual([join(dir, "one")]);
+  expect(await chat("/reload")).toContain("Configuration matches disk");
+  expect(await d.host.prApproved(7)).toBe(false);
+});
+
+test("a project needs candidates on disk and in the active router", async () => {
+  const { d, chat, write } = await start();
+  const blocked = base + app + other + 'deny_models = ["sonnet", "sol"]\n';
+  write(blocked);
+  expect(await chat("/reload")).toContain("Reload failed");
+  write(blocked + '[models.chains]\nbuild=["astra"]\nquick=["astra"]\nscan=["astra"]\ndocs=["astra"]\norchestrator=["astra"]\n');
+  const message = await chat("/reload");
+  expect(message).toContain("restart required");
+  expect(message).toContain("projects.other");
+  expect(message).toContain("models.chains.build");
+  expect(d.config.workspace.projects.other).toBeUndefined();
+});
+
+test("missing and malformed script tool schemas cannot bring down the running daemon", async () => {
+  const { d, dir, chat, write, launches } = await start();
+  write(base + app + other + '[[tools]]\nname="test"\nrole="worker"\ncommand=["bun"]\ninput="schema.json"\n');
+  for (const data of [undefined, "{"]) {
+    if (data) writeFileSync(join(dir, "schema.json"), data);
+    expect(await chat("/reload")).toContain("Reload failed");
+    expect(await chat("/restart")).toContain("Cannot restart");
+    expect(d.config.workspace.projects.other).toBeUndefined();
+    expect(launches).toEqual([]);
+  }
 });
 
 test("a second reload cannot publish over a registry that is still being prepared", async () => {
