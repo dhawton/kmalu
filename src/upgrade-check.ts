@@ -1,6 +1,9 @@
 import { COMPILED } from "./self";
 import { getVersion } from "./version";
 
+/** Fixed diagnostics safe for a daemon log. Never echo subprocess output or its environment. */
+export class UpdateError extends Error {}
+
 export const RELEASE_REPO = "dhawton/kmalu";
 export const target = `${process.platform}-${process.arch}`;
 const assets: Readonly<Record<string, string>> = {
@@ -9,25 +12,31 @@ const assets: Readonly<Record<string, string>> = {
 };
 export const releaseAsset = assets[target];
 
-const CHECK_HOURS = 6;
-const calver = /^\d{4}\.(0[1-9]|1[0-2])\.(0|[1-9]\d*)$/;
+export const CHECK_HOURS = 6;
+export const calver = /^\d{4}\.(0[1-9]|1[0-2])\.(0|[1-9]\d*)$/;
 
 export function compareRelease(current: string, asset: string, data: unknown) {
   const release = data as { tag_name?: unknown; draft?: boolean; prerelease?: boolean; assets?: unknown };
   if (release?.draft !== false || release.prerelease !== false || !Array.isArray(release.assets)) {
-    throw new Error("expected a published, stable GitHub release");
+    throw new UpdateError("expected a published, stable GitHub release");
   }
   const tag = release.tag_name;
   if (typeof tag !== "string" || !tag.startsWith("v") || !calver.test(tag.slice(1)) || !calver.test(current)) {
-    throw new Error("expected a release version in YYYY.MM.MICRO format");
+    throw new UpdateError("expected a release version in YYYY.MM.MICRO format");
   }
   const latest = tag.slice(1);
+  const file = release.assets.find(a => a?.name === asset && a.state === "uploaded");
+  const supported = !!file;
+  return { latest, supported, available: newerThan(latest, current) && supported, asset, digest: file?.digest as unknown, size: file?.size as unknown };
+}
+
+export type Release = ReturnType<typeof compareRelease>;
+
+export function newerThan(latest: string, current: string) {
   // Year and month are fixed-width. MICRO can have any number of digits.
-  const newer = latest.slice(0, 7) === current.slice(0, 7)
+  return latest.slice(0, 7) === current.slice(0, 7)
     ? BigInt(latest.slice(8)) > BigInt(current.slice(8))
     : latest.slice(0, 7) > current.slice(0, 7);
-  const supported = release.assets.some(a => a?.name === asset && a.state === "uploaded");
-  return { latest, supported, available: newer && supported };
 }
 
 /** Only automatic checks opt into gh's on-disk cache, shared across viewer processes. */
@@ -41,12 +50,12 @@ export async function fetchRelease(signal?: AbortSignal, timeout = 10_000): Prom
     signal, timeout, killSignal: "SIGKILL",
   });
   const [code, body] = await Promise.all([gh.exited, new Response(gh.stdout).text()]);
-  if (gh.signalCode) throw new Error("GitHub release check timed out or was interrupted");
-  if (code !== 0) throw new Error("gh could not read the latest release. Check your connection and gh auth status");
+  if (gh.signalCode) throw new UpdateError("GitHub release check timed out or was interrupted");
+  if (code !== 0) throw new UpdateError("gh could not read the latest release. Check your connection and gh auth status");
   try {
     return JSON.parse(body);
   } catch {
-    throw new Error("invalid GitHub release response");
+    throw new UpdateError("invalid GitHub release response");
   }
 }
 

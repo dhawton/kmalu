@@ -21,7 +21,7 @@ import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
 import { AgentRunner, type RunnerHost } from "./agent";
-import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
+import { daemonCommand, launchDetached, launchVerified, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
 import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
@@ -175,6 +175,11 @@ export class Daemon {
   private scriptTools: ScriptToolSpec[] = [];
   private stopping = false;
   private restarting = false;
+  readonly updateController = new AbortController();
+  private updating = false;
+  replacement?: Bun.Subprocess;
+  /** A non-zero exit asks a matching generated service manager for a replacement. */
+  exitCode = 0;
   /** The user's latest message to the orchestrator said "restart". Cleared by a restart. */
   restartApproved = false;
   private relay: RelayHandle | null = null;
@@ -505,6 +510,7 @@ export class Daemon {
   async stop(): Promise<void> {
     if (this.stopping) return this.stopped;
     this.stopping = true;
+    this.updateController.abort();
     this.grants.stop();
     for (const cancel of this.confirmations.values()) cancel();
     clearInterval(this.healthTimer);
@@ -530,6 +536,38 @@ export class Daemon {
       this.lock?.release();
       this.stoppedPromise.resolve();
     }
+  }
+
+  /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
+  idleForUpdate(): boolean {
+    if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
+        this.phone?.busy || this.pairing?.busy || this.host.snapshot().length || this.bus.openQuestions().length) return false;
+    for (const ask of this.bus.openAsks()) {
+      // The bus retains unanswered asks across task closure, even if a different task later reuses its id.
+      if (this.runners.has(ask.from) && ask.at >= (this.tasks.get(ask.from)?.at ?? "")) return false;
+    }
+    for (const r of this.runners.values()) {
+      if (r.busy || r.pending || this.bus.pendingCount(r.id) || this.bus.state(r.id) !== "idle") return false;
+    }
+    return true;
+  }
+
+  /** No await or delayed shutdown between the last idle check and closing admission to new work. */
+  restartForUpdate(service: boolean): boolean {
+    if (!this.config.workspace.daemon.auto_update || !this.idleForUpdate()) return false;
+    this.save();
+    if (service) this.exitCode = 75;
+    else {
+      const cmd = daemonCommand(this.config.dir, true);
+      if (this.opts.launch) this.opts.launch(cmd, this.config.dir);
+      else this.replacement = launchVerified(cmd, this.config.dir);
+    }
+    this.updating = true;
+    this.phone?.beginRestart();
+    this.restarting = true;
+    this.restartApproved = false;
+    void this.stop().catch(() => console.error("kmalu update: shutdown failed, check daemon state"));
+    return true;
   }
 
   /**
@@ -1204,6 +1242,10 @@ export class Daemon {
   }
 
   private onClient(c: Conn, m: ClientMessage, from?: { passkey: boolean }) {
+    if (this.updating) {
+      c.send({ type: "error", re: m.type === "input" ? m.id ?? m.type : m.type, message: "daemon restarting, retry when reconnected" });
+      return;
+    }
     if (!c.state.kind) {
       if (m.type !== "hello") return this.refuse(c, "send hello first");
       if (Math.floor(m.v) !== PROTOCOL_VERSION) return this.refuse(c, `protocol version ${m.v} is not supported (daemon: ${PROTOCOL_VERSION})`);

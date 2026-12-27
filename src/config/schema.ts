@@ -193,15 +193,16 @@ export const WorkspaceSchema = z.strictObject({
     })
     .refine((o) => !o.connectors || o.access === "full", { message: 'connectors = true needs access = "full"', path: ["connectors"] })
     .default({ access: "tools", connectors: false, plans: "plans" }),
-  /** Daemon timing. All optional. */
+  /** Daemon settings. All optional. */
   daemon: z
     .strictObject({
       /** A backend tool call with no result for this long is stopped. kmalu's own `ask` is not counted. */
       tool_timeout_minutes: z.number().positive().default(20),
       /** How often each backend's health is checked. */
       health_minutes: z.number().positive().default(60),
+      auto_update: z.boolean().default(false),
     })
-    .default({ tool_timeout_minutes: 20, health_minutes: 60 }),
+    .default({ tool_timeout_minutes: 20, health_minutes: 60, auto_update: false }),
   /**
    * The daemon serves HTTP on loopback. A LAN address requires an allow list and always uses HTTPS.
    * listen takes an IP (bracket IPv6) or localhost and a port, or "off". Port 0 picks a free port.

@@ -88,6 +88,18 @@ export class PhoneHub implements SessionHost {
   private sessions = new Set<PhoneSession>();
   private open = new Map<PhoneSession, Open>();
   private offRevoke: () => void;
+  private pendingMessages = 0;
+  private pendingLogins = 0;
+  private restarting = false;
+
+  /** Include handshakes and the entire per-session queue, including pending passkey checks. */
+  get busy() {
+    return this.pendingMessages > 0 || this.pendingLogins > 0 || this.sessions.size > this.open.size;
+  }
+
+  beginRestart() {
+    this.restarting = true;
+  }
 
   constructor(private opts: HubOptions) {
     this.offRevoke = opts.devices.onRevoke((r) => this.revoked(r));
@@ -114,7 +126,7 @@ export class PhoneHub implements SessionHost {
         transport.close();
       },
     }, { viaPipe, ttlMs: this.opts.ttlMs, now: this.opts.now });
-    if (this.sessions.size - this.open.size >= MAX_HANDSHAKES) {
+    if (this.restarting || this.sessions.size - this.open.size >= MAX_HANDSHAKES) {
       // After the caller has kept the session, so a transport that closes at once finds it.
       queueMicrotask(() => s.refuse("busy"));
       return s;
@@ -181,7 +193,14 @@ export class PhoneHub implements SessionHost {
       return r;
     };
     if (!passkey) return fail("revoked");
-    const count = await checkAssertion(settings, passkey, webauthn, th3);
+    // A disconnected session can still be finishing an asynchronous login.
+    this.pendingLogins++;
+    let count;
+    try {
+      count = await checkAssertion(settings, passkey, webauthn, th3);
+    } finally {
+      this.pendingLogins--;
+    }
     if (count === null) return fail("bad_signature");
     if (!devices.passkey(credId)) return fail("revoked"); // revoked while the check ran
     if (this.open.size >= MAX_SESSIONS) return fail("busy");
@@ -230,9 +249,11 @@ export class PhoneHub implements SessionHost {
   message(s: PhoneSession, msg: Record<string, unknown>) {
     const o = this.open.get(s);
     if (!o) return;
+    if (this.restarting) return o.conn.send({ type: "error", message: "daemon restarting, retry when reconnected" });
+    this.pendingMessages++;
     o.chain = o.chain.then(() => this.handle(s, o.conn, msg)).catch((e) => {
       this.opts.log(`kmalu phone: ${(e as Error).message}`);
-    });
+    }).finally(() => { this.pendingMessages--; });
   }
 
   private async handle(s: PhoneSession, conn: Conn, msg: Record<string, unknown>) {

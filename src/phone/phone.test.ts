@@ -54,6 +54,40 @@ async function startDaemon(extra: Record<string, unknown> = {}, env: Record<stri
 }
 
 describe("phone sessions in the daemon (LAN)", () => {
+  test("automatic restart waits for phone verification, queued messages and pairing", async () => {
+    const { d } = await startDaemon({ daemon: { auto_update: true } });
+    const { device, passkey } = pairTestPhone(d.devices);
+    const phone = new TestPhone({ workspace: "test", device });
+    const frames: Buffer[] = [];
+    const session = d.phone!.accept({ send: b => frames.push(Buffer.from(b)), close: () => {} }, false);
+    session.onBytes(phone.h1());
+    session.onBytes(phone.h3(frames[0]!));
+    expect(session.isOpen).toBe(true);
+    expect(d.idleForUpdate()).toBe(true);
+    const signer = new TestPhone({ workspace: "test", passkey });
+    signer.th3 = phone.th3;
+    session.onBytes(phone.seal({ type: "input", agent: ORCH, text: "lgtm 1", webauthn: signer.approve("input", "lgtm 1") }));
+    session.onBytes(phone.seal({ type: "input", agent: ORCH, text: "follow up" }));
+    expect(d.runners.get(ORCH)!.busy).toBe(false);
+    expect(d.idleForUpdate()).toBe(false);
+    await until(() => d.approvedPrs.has("1") && d.idleForUpdate(), "phone queue drained");
+    d.pairing!.newCode();
+    expect(d.idleForUpdate()).toBe(false);
+  });
+
+  test("a phone disconnect during passkey login waits for verification before updating", async () => {
+    const { d } = await startDaemon();
+    const { passkey } = pairTestPhone(d.devices);
+    const phone = new TestPhone({ workspace: "test", passkey });
+    const frames: Buffer[] = [];
+    const session = d.phone!.accept({ send: b => frames.push(Buffer.from(b)), close: () => {} }, false);
+    session.onBytes(phone.h1());
+    session.onBytes(phone.h3(frames[0]!));
+    d.phone!.ended(session);
+    expect(d.idleForUpdate()).toBe(false);
+    await until(() => d.idleForUpdate(), "verification settled");
+  });
+
   test("wss /phone: handshake, view messages, history_before, approvals with the passkey, revoke", async () => {
     const { d, answers } = await startDaemon();
     const { device, passkey } = pairTestPhone(d.devices!);

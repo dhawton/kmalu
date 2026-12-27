@@ -9,6 +9,9 @@ owner_name = "Alex"                # how tool text names the person kmalu works 
 # A work profile that may use only OpenAI and Anthropic: providers = ["openai", "anthropic"]
 providers = ["openai", "anthropic", "openrouter", "opencode-go"]
 
+[daemon]
+auto_update = false                # standalone release builds only, restart this workspace when idle
+
 [herdr]
 work_tab     = "{project} Work"
 reviewer_tab = "{project} Reviewer"

@@ -189,6 +189,16 @@ describe("pairing start and finish", () => {
     });
   });
 
+  test("pending pairing defers updates until it expires", async () => {
+    let now = Date.now();
+    const { pairing } = setup(() => now);
+    expect(pairing.busy).toBe(false);
+    await startPairing(pairing);
+    expect(pairing.busy).toBe(true);
+    now += 60 * 60_000;
+    expect(pairing.busy).toBe(false);
+  });
+
   test("a full run saves the passkey and the device key", async () => {
     const now = Date.parse("2026-12-26T10:00:00Z");
     const { pairing, devices, added } = setup(() => now);
@@ -196,6 +206,7 @@ describe("pairing start and finish", () => {
     const auth = new FakeAuthenticator();
     const dev = deviceKeyPair("secp384r1");
     const r = await pairing.finish({ pairing: id, credential: auth.create({ challenge: options.challenge, rpId: RP, origin: ORIGIN }), device: { name: "phone1", publicKey: dev.spki } }, CTX);
+    expect(pairing.busy).toBe(false);
     const expires = "2027-01-25T10:00:00.000Z";
     expect(r).toEqual({ status: 200, body: { workspace: "demo", host: CTX.host, certPin: "pin", pipe: "pipe-1", deviceId: expect.any(String), expires } });
     const deviceId = (r.body as Body).deviceId;
