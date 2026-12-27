@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config";
 import { COMPILED, installedExec } from "../self";
@@ -6,7 +6,7 @@ import { install, InstallationBusy, UpdateError, withInstallation } from "../upd
 import { calver, CHECK_HOURS, compareRelease, fetchRelease, newerThan, releaseAsset, type Release } from "../upgrade-check";
 import { getVersion } from "../version";
 import type { Daemon } from "./daemon";
-import { serviceRestartCommand } from "./launch";
+import { ownCgroup, REPLACEMENT_WAIT_MS, serviceRestartCommand } from "./launch";
 
 const CHECK_MS = CHECK_HOURS * 3_600_000;
 const IDLE_MS = 30_000;
@@ -17,7 +17,14 @@ export function automaticVersion(compiled = COMPILED, info = getVersion()) {
 
 export function restartMode(name: string, advertised: boolean, options: Parameters<typeof serviceRestartCommand>[1] = {}) {
   const command = serviceRestartCommand(name, options);
-  if (!command && !advertised) return "detached";
+  if (!command && !advertised) {
+    const platform = options.platform ?? process.platform;
+    const job = (options.env ?? process.env).XPC_SERVICE_NAME;
+    const parts = (options.cgroup ?? ownCgroup(platform)).split(/[\n/]/);
+    if (process.pid === 1 || (platform === "darwin" && job?.startsWith("kmalu.")) ||
+        (platform === "linux" && parts.some(p => p.endsWith(".service") && !/^user@\d+\.service$/.test(p)))) return "unsupported";
+    return "detached";
+  }
   if (advertised && (command === `systemctl --user restart kmalu.${name}.service` ||
       command?.endsWith(`/kmalu.${name}`))) return "service";
   return "unsupported";
@@ -25,17 +32,21 @@ export function restartMode(name: string, advertised: boolean, options: Paramete
 
 /** One loop per enabled daemon. Keep the selected release while busy, without holding the shared lock. */
 export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () => Promise<boolean>, log: (s: string) => void) {
-  if (!d.config.workspace.daemon.auto_update || !COMPILED) return;
+  if (!COMPILED) return;
   const running = automaticVersion();
   const asset = releaseAsset;
   if (!running || !asset) return;
-  const mode = restartMode(d.config.workspace.name, advertised, d.opts);
   const marker = join(d.dir, "auto-update-pending");
+  const enabled = d.config.workspace.daemon.auto_update;
+  const hadMarker = existsSync(marker);
+  if (!enabled && !hadMarker) return;
+  const mode = restartMode(d.config.workspace.name, advertised, d.opts);
   const { signal } = d.updateController;
   const path = installedExec();
   let selected: Release | undefined;
   let refreshAt = 0;
   let attempted: string | undefined;
+  let waiting = false;
 
   async function preflight(file: string) {
     // Check the workspace with the replacement's own schema before giving up a healthy daemon.
@@ -66,7 +77,12 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
         log(`${latest} installed, cannot verify service restart policy. Restart through the service manager when idle`);
         return CHECK_MS;
       }
-      if (!d.idleForUpdate()) return IDLE_MS;
+      if (!d.idleForUpdate()) {
+        if (!waiting) log(`${latest} installed, waiting for idle agents, reviews and pending work`);
+        waiting = true;
+        return IDLE_MS;
+      }
+      waiting = false;
       if (attempted) rmSync(marker, { force: true });
       writeFileSync(marker, latest, { mode: 0o600, flag: "wx" });
       try {
@@ -86,10 +102,12 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
   async function start() {
     try {
       const expected = readFileSync(marker, "utf8");
-      if (!calver.test(expected)) throw new Error();
-      if (running === expected && await healthy()) {
+      if (!calver.test(expected)) {
+        log("malformed auto-update-pending marker, discarding it");
         rmSync(marker);
-        log(`confirmed ${expected} on the daemon socket`);
+      } else if ((running === expected || newerThan(running!, expected)) && await healthy()) {
+        rmSync(marker);
+        log(`confirmed ${running} on the daemon socket`);
       } else {
         attempted = expected;
         log(`could not confirm ${expected} (running ${running}). Automatic restart for this version is suppressed`);
@@ -97,10 +115,16 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
         log("cannot verify pending update, check .kmalu/auto-update-pending");
-        return;
       }
     }
-    if (!signal.aborted) scheduleChecks(signal, check, log);
+    if (signal.aborted) return;
+    if (hadMarker && !existsSync(marker)) {
+      // Only remove the empty directories owned by the generated service guard.
+      for (const suffix of ["auto-update-starting/recovery", "auto-update-starting"]) {
+        try { rmdirSync(join(d.dir, suffix)); } catch { /* absent outside managed updates */ }
+      }
+    }
+    if (enabled) scheduleChecks(signal, check, log);
   }
   void start();
 }
@@ -116,7 +140,7 @@ export function scheduleChecks(signal: AbortSignal, check: () => Promise<number>
       delay = await check();
       contention = 0;
     } catch (e) {
-      if (e instanceof InstallationBusy && contention++ < 5) delay = 1000 * 2 ** contention;
+      if (e instanceof InstallationBusy && contention++ < 10) delay = Math.min(IDLE_MS, 1000 * 2 ** contention);
       else {
         contention = 0;
         if (!signal.aborted) log(`${e instanceof UpdateError ? e.message : "check or install failed, check gh and file permissions"}. Retry in ${CHECK_HOURS}h`);
@@ -126,4 +150,23 @@ export function scheduleChecks(signal: AbortSignal, check: () => Promise<number>
   }
 
   void tick();
+}
+
+/** The old process stays available until its detached replacement confirms or dies. Never kill a slow daemon. */
+export async function needsRecovery(child: Pick<Bun.Subprocess, "exitCode" | "signalCode">, dir: string,
+  serving: () => Promise<boolean>, log: (message: string) => void, timeout = REPLACEMENT_WAIT_MS + 15_000) {
+  const deadline = Date.now() + timeout;
+  while (existsSync(join(dir, "auto-update-pending"))) {
+    if (child.exitCode !== null || child.signalCode) {
+      if (await serving()) return false;
+      log("replacement exited before confirmation, resuming with the previous daemon");
+      return true;
+    }
+    if (Date.now() >= deadline) {
+      log("replacement did not confirm in time, check kmalu status and the daemon log");
+      break;
+    }
+    await Bun.sleep(200);
+  }
+  return false;
 }

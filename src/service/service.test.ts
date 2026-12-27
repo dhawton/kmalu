@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { launchAgentPlist, systemdUserUnit } from "./index";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { previousExec } from "../self";
+import { launchAgentPlist, managedCommand, systemdUserUnit } from "./index";
 
 const dir = "/tmp/Sample & Example";
 const service = { label: "kmalu.example", dir, command: ["/opt/bin/kmalu", "daemon", dir] };
@@ -31,4 +35,28 @@ test("renders a systemd user unit and escapes specifiers in paths", () => {
   expect(unit).toContain("'/opt/bin/kmalu' 'daemon' '/tmp/Example %%n $a'");
   expect(unit).toContain("Restart=on-failure");
   expect(unit).toContain("WantedBy=default.target");
+});
+
+test("managed standalone startup bounds failures to one attempt and one recovery", () => {
+  const ws = mkdtempSync(join(tmpdir(), "service fixture-"));
+  const path = join(ws, "example");
+  const command = managedCommand(path, ws);
+  try {
+    expect(launchAgentPlist({ ...service, command })).toContain("<string>--restart-on-failure</string>");
+    expect(systemdUserUnit({ ...service, command })).toContain("'--restart-on-failure'");
+    mkdirSync(join(ws, ".kmalu"));
+    writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+    for (const file of [path, previousExec(path)]) {
+      writeFileSync(file, '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 1\n', { mode: 0o700 });
+    }
+    const boot = () => Bun.spawnSync(command, { cwd: ws, stderr: "pipe" });
+    expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--restart-on-failure"]);
+    expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);
+    const halted = boot();
+    expect(halted.exitCode).toBe(0);
+    expect(halted.stdout.toString()).toBe("");
+    expect(halted.stderr.toString()).toContain("stopping automatic restarts");
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
 });

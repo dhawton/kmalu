@@ -1,7 +1,7 @@
-import { chmodSync, createReadStream, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, createReadStream, linkSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { holdLock } from "./bus/lock";
-import { COMPILED, installedExec } from "./self";
+import { COMPILED, installedExec, previousExec } from "./self";
 import { calver, compareRelease, fetchRelease, newerThan, RELEASE_REPO, releaseAsset, target, type Release } from "./upgrade-check";
 import { getVersion } from "./version";
 
@@ -23,17 +23,18 @@ async function probe(path: string, operation: string, signal?: AbortSignal) {
 
 async function verify(path: string, release: Release, signal?: AbortSignal) {
   const { size, digest, asset } = release;
-  if (size !== undefined && size !== lstatSync(path).size) throw new UpdateError("release asset size mismatch");
+  if (size !== undefined && size !== statSync(path).size) throw new UpdateError("release asset size mismatch");
   // Automatic updates require GitHub's SHA-256. Older assets without a digest remain installable by hand.
-  if (!signal && digest == null) return;
-  if (typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/i.test(digest)) throw new UpdateError("missing or unsupported release asset digest");
+  if ((signal || digest != null) && (typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/i.test(digest)))
+    throw new UpdateError("missing or unsupported release asset digest");
   const hash = new Bun.CryptoHasher("sha256");
   let header: Buffer | undefined;
   for await (const chunk of createReadStream(path, { signal })) {
     header ??= chunk;
+    if (!digest) break;
     hash.update(chunk);
   }
-  if ("sha256:" + hash.digest("hex") !== digest.toLowerCase()) throw new UpdateError("release asset SHA-256 mismatch");
+  if (typeof digest === "string" && "sha256:" + hash.digest("hex") !== digest.toLowerCase()) throw new UpdateError("release asset SHA-256 mismatch");
   // Reject the wrong executable format even on hosts that can emulate a second architecture.
   const native = header && header.length >= 20 && (
     asset === "kmalu-darwin-arm64" ? header.readUInt32LE(0) === 0xfeedfacf && header.readUInt32LE(4) === 0x0100000c :
@@ -57,14 +58,21 @@ export async function withInstallation<T>(path: string, fn: () => Promise<T>): P
 export async function install(path: string, release: Release, auto?: { signal: AbortSignal; preflight: (file: string) => Promise<void> }) {
   const signal = auto?.signal;
   const { latest, asset } = release;
+  const before = statSync(path, { bigint: true });
+  const unchanged = () => {
+    const now = statSync(path, { bigint: true });
+    if (now.ino !== before.ino || now.dev !== before.dev || now.mtimeNs !== before.mtimeNs)
+      throw new UpdateError("installed binary changed during verification");
+  };
   const disk = await probe(path, "installed binary", signal);
   if (auto && !/^\d+$/.test(disk.build)) throw new UpdateError("installed binary is a development build");
   if (disk.version === latest) {
     await verify(path, release, signal);
     await auto?.preflight(path);
+    unchanged();
     return { changed: false, line: disk.line };
   }
-  if (calver.test(disk.version) ? !newerThan(latest, disk.version) : signal || disk.version !== "dev")
+  if (calver.test(disk.version) ? !newerThan(latest, disk.version) : auto || disk.version !== "dev")
     throw new UpdateError("installed version is newer or unknown");
   const staging = mkdtempSync(join(dirname(path), `.${basename(path)}.update-`));
   const candidate = join(staging, asset);
@@ -73,7 +81,8 @@ export async function install(path: string, release: Release, auto?: { signal: A
       cwd: "/", env: { ...process.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
       stdin: "ignore", stdout: "ignore", stderr: "ignore", signal, timeout: 120_000, killSignal: "SIGKILL",
     });
-    if (await gh.exited !== 0 || gh.signalCode) throw new UpdateError("release download failed");
+    const code = await gh.exited;
+    if (code !== 0 || gh.signalCode) throw new UpdateError(`release download failed (${gh.signalCode ?? "gh exit " + code})`);
     await verify(candidate, release, signal);
     chmodSync(candidate, 0o755);
     const result = await probe(candidate, "candidate", signal);
@@ -81,6 +90,11 @@ export async function install(path: string, release: Release, auto?: { signal: A
     if (auto && !/^\d+$/.test(result.build)) throw new UpdateError("candidate is a development build");
     await auto?.preflight(candidate);
     signal?.throwIfAborted();
+    unchanged();
+    // Keep one known runnable inode for service recovery, without opening a gap at the installed path.
+    const backup = join(staging, "previous");
+    linkSync(path, backup);
+    renameSync(backup, previousExec(path));
     // Same filesystem, atomic publication. Failed rename leaves the running file in place.
     renameSync(candidate, path);
     return { changed: true, line: result.line };
@@ -140,7 +154,11 @@ export async function updateMain(cmd: "upgrade" | "update", args: string[], out:
       return 0;
     }
     out(`kmalu ${cmd}: downloading ${latest} (${asset})...`);
-    const { line: version } = await withInstallation(installed, () => install(installed, release));
+    const { changed, line: version } = await withInstallation(installed, () => install(installed, release));
+    if (!changed) {
+      out(`kmalu ${cmd}: ${latest} already installed by another process. Nothing to do.`);
+      return 0;
+    }
     out(`kmalu ${cmd}: OK. Updated ${current.version} -> ${latest}. ${installed} now reports: ${version}`);
     out("Running daemons still use the old version. Restart each one when its agents are idle: kmalu restart <dir>");
     return 0;

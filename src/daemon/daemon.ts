@@ -176,7 +176,10 @@ export class Daemon {
   private stopping = false;
   private restarting = false;
   readonly updateController = new AbortController();
-  restartService = false;
+  private updating = false;
+  replacement?: Bun.Subprocess;
+  /** A non-zero exit asks a matching generated service manager for a replacement. */
+  exitCode = 0;
   /** The user's latest message to the orchestrator said "restart". Cleared by a restart. */
   restartApproved = false;
   private relay: RelayHandle | null = null;
@@ -523,7 +526,7 @@ export class Daemon {
   /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
   idleForUpdate(): boolean {
     if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
-        this.host.snapshot().length || this.bus.openAsks().length || this.bus.openQuestions().length) return false;
+        this.host.snapshot().length || this.bus.openAsks().some(a => this.runners.has(a.from)) || this.bus.openQuestions().length) return false;
     for (const r of this.runners.values()) {
       if (r.busy || r.pending || this.bus.pendingCount(r.id) || this.bus.state(r.id) !== "idle") return false;
     }
@@ -534,8 +537,13 @@ export class Daemon {
   restartForUpdate(service: boolean): boolean {
     if (!this.config.workspace.daemon.auto_update || !this.idleForUpdate()) return false;
     this.save();
-    if (!service) (this.opts.launch ?? launchVerified)(daemonCommand(this.config.dir, true), this.config.dir);
-    this.restartService = service;
+    if (service) this.exitCode = 75;
+    else {
+      const cmd = daemonCommand(this.config.dir, true);
+      if (this.opts.launch) this.opts.launch(cmd, this.config.dir);
+      else this.replacement = launchVerified(cmd, this.config.dir);
+    }
+    this.updating = true;
     this.restarting = true;
     this.restartApproved = false;
     void this.stop().catch(() => console.error("kmalu update: shutdown failed, check daemon state"));
@@ -1214,7 +1222,7 @@ export class Daemon {
   }
 
   private onClient(c: Conn, m: ClientMessage, from?: { passkey: boolean }) {
-    if (this.stopping && this.restarting) {
+    if (this.updating) {
       c.send({ type: "error", re: m.type === "input" ? m.id ?? m.type : m.type, message: "daemon restarting, retry when reconnected" });
       return;
     }

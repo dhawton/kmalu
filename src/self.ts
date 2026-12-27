@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 /** True when kmalu runs as a `bun build --compile` binary (entry point lives in Bun's virtual /$bunfs). */
 export const COMPILED = import.meta.path.startsWith("/$bunfs/") || import.meta.path.startsWith("B:/~BUN/");
@@ -37,4 +37,9 @@ export function installedExec(execPath = process.execPath, startedAs = STARTED_A
 export function selfCommand(...args: string[]): string[] {
   const exec = installedExec();
   return COMPILED ? [exec, ...args] : [exec, CLI_PATH, ...args];
+}
+
+/** One previous executable beside the installation, shared by all workspaces. */
+export function previousExec(path: string) {
+  return join(dirname(path), `.${basename(path)}.previous`);
 }

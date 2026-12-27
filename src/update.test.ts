@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { managedCommand } from "./service";
 import { cliSession } from "./daemon/command";
 import { main } from "./cli";
 
@@ -21,7 +22,8 @@ const target = `${process.platform}-${process.arch}`;
 describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled kmalu update", () => {
   let root: string;
   let compiled: string;
-  const candidate = '#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf "kmalu 2026.01.10 (build 8, abc1234)\\n"\n';
+  let candidate: string;
+  const script = '#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf "kmalu 2026.01.10 (build 8, abc1234)\\n"\n';
 
   beforeAll(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "kmalu-update-test-")));
@@ -31,12 +33,21 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
     for (const dir of ["assets", "defaults", "node_modules", "web"]) {
       symlinkSync(join(import.meta.dir, "..", dir), join(root, dir));
     }
+    // A CI runner can itself be in a systemd unit. Isolate service detection in the copied fixture.
+    const launch = join(root, "src/daemon/launch.ts");
+    writeFileSync(launch, readFileSync(launch, "utf8").replace('readFileSync("/proc/self/cgroup", "utf8")', 'process.env.TEST_CGROUP ?? ""'));
     writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.9", build: "7", commit: "abc1234" };');
     const result = Bun.spawnSync([process.execPath, "build", "--compile", join(root, "src/cli.ts"), "--outfile", compiled], {
       stdout: "pipe",
       stderr: "pipe",
     });
     if (!result.success) throw new Error(result.stderr.toString());
+    candidate = join(root, "candidate");
+    writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.10", build: "8", commit: "abc1234" };');
+    const cli = join(root, "src/cli.ts");
+    writeFileSync(cli, readFileSync(cli, "utf8").replace("if (import.meta.main)", 'if (process.argv[2] === "daemon" && process.env.FAIL_BOOT) process.exit(1); if (import.meta.main)'));
+    const build = Bun.spawnSync([process.execPath, "build", "--compile", cli, "--outfile", candidate]);
+    expect(build.exitCode).toBe(0);
   }, 30_000);
 
   afterAll(() => {
@@ -48,13 +59,15 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
     assets: uploaded ? [{ name: `kmalu-${target}`, state: "uploaded" }] : [],
   });
 
-  function fixture(candidateBytes = candidate, downloadExit = "0", command = "update", latest = release(10)) {
+  function fixture(source = candidate, downloadExit = "0", command = "update", latest = release(10), blockBackup = false) {
     const dir = mkdtempSync(join(root, "case-"));
     const installed = join(dir, "kmalu");
     const asset = join(dir, "release-asset");
     const log = join(dir, "gh-args");
     copyFileSync(compiled, installed);
-    writeFileSync(asset, candidateBytes, { mode: 0o600 });
+    if (blockBackup) mkdirSync(join(dir, ".kmalu.previous"));
+    if (source === script) writeFileSync(asset, source, { mode: 0o600 });
+    else copyFileSync(source, asset);
     writeFileSync(join(dir, "gh"), `#!/bin/sh
 printf '%s\\n' "$@" >> "$GH_ARGS"
 if [ "$1" = api ]; then [ -n "$RELEASE_JSON" ] || exit 1; printf '%s' "$RELEASE_JSON"; exit 0; fi
@@ -95,9 +108,10 @@ exit "$DOWNLOAD_EXIT"
     ].join("\n"));
     expect(statSync(installed).ino).not.toBe(inode);
     expect(statSync(installed).mode & 0o7777).toBe(0o755);
-    expect(readFileSync(installed, "utf8")).toBe(candidate);
+    expect(statSync(join(installed, "..", ".kmalu.previous")).ino).toBe(inode);
+    expect(Bun.SHA256.hash(readFileSync(installed), "hex")).toBe(Bun.SHA256.hash(readFileSync(candidate), "hex"));
     expect(Bun.spawnSync([installed, "--version"]).stdout.toString()).toBe("kmalu 2026.01.10 (build 8, abc1234)\n");
-  });
+  }, 20_000);
 
   test("upgrade --check asks for fresh metadata only and handles missing gh, auth and offline failures", () => {
     const dir = mkdtempSync(join(root, "check-"));
@@ -157,52 +171,119 @@ printf '%s' "$RESPONSE"
     expect(statSync(installed).ino).toBe(inode);
   });
 
-  test("preserves the binary when the candidate fails its version check", () => {
-    const { installed, inode, result } = fixture("#!/bin/sh\nexit 1\n");
+  test("rejects a non-native executable even without a digest", () => {
+    const { installed, inode, result } = fixture(script);
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).not.toContain("OK.");
-    expect(result.stderr.toString()).toContain("candidate --version failed");
+    expect(result.stderr.toString()).toContain("platform mismatch");
     expect(statSync(installed).ino).toBe(inode);
   });
 
   test("keeps the binary in place when atomic publication fails", () => {
-    const { installed, inode, result } = fixture(candidate + '/bin/rm "$0"\n');
+    const { installed, inode, result } = fixture(candidate, "0", "update", release(10), true);
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).not.toContain("OK.");
     expect(result.stderr.toString()).toContain("nothing changed");
     expect(statSync(installed).ino).toBe(inode);
     expect(Bun.spawnSync([installed, "--version"]).success).toBe(true);
-  });
+  }, 20_000);
 
   test("rejects a wrong version, digest, size or platform before publication", () => {
-    const wrong = fixture(candidate.replace(".10", ".11"));
+    const wrong = fixture(compiled);
     expect(wrong.result.stderr.toString()).toContain("version does not match");
     expect(statSync(wrong.installed).ino).toBe(wrong.inode);
     for (const [metadata, message] of [
       [{ digest: "sha256:" + "a".repeat(64) }, "SHA-256 mismatch"],
-      [{ digest: "sha256:" + Bun.SHA256.hash(candidate, "hex") }, "platform mismatch"],
+      [{ digest: "sha256:" + Bun.SHA256.hash(script, "hex") }, "platform mismatch"],
       [{ size: 2 }, "size mismatch"],
     ] as const) {
       const data = JSON.parse(release(10));
       Object.assign(data.assets[0], metadata);
-      const { result, installed, inode } = fixture(candidate, "0", "update", JSON.stringify(data));
+      const { result, installed, inode } = fixture(script, "0", "update", JSON.stringify(data));
       expect(result.stderr.toString()).toContain(message);
       expect(statSync(installed).ino).toBe(inode);
     }
   }, 30_000);
 
+  test("managed restart, unknown supervisor, bad digest and opt-out during download", async () => {
+    const dir = realpathSync(mkdtempSync("/tmp/km-svc-"));
+    const data = JSON.parse(release(10));
+    data.assets[0].digest = "sha256:" + Bun.SHA256.hash(readFileSync(candidate), "hex");
+    try {
+      writeFileSync(join(dir, "gh"), `#!/bin/sh
+if [ "$1" = api ]; then printf '%s' "$RELEASE_JSON"; exit 0; fi
+if [ "$CASE" = disable ]; then /usr/bin/sed 's/auto_update = true/auto_update = false/' "$HOME/kmalu.toml" > "$HOME/disabled" && /bin/mv "$HOME/disabled" "$HOME/kmalu.toml"; fi
+while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
+/bin/cp "$CANDIDATE" "$2"
+`, { mode: 0o700 });
+      for (const [mode, expected] of [
+        ["managed", "awaiting confirmation"], ["unknown", "cannot verify service restart policy"],
+        ["digest", "SHA-256 mismatch"], ["disable", "automatic updates disabled"],
+      ] as const) {
+        const ws = join(dir, mode);
+        mkdirSync(join(ws, ".kmalu"), { recursive: true });
+        const bin = join(ws, "kmalu");
+        copyFileSync(compiled, bin);
+        const inode = statSync(bin).ino;
+        writeFileSync(join(ws, "AGENTS.md"), "Example");
+        writeFileSync(join(ws, "kmalu.toml"), `name = "test"
+prompt = "AGENTS.md"
+providers = ["openai", "anthropic"]
+[web]
+listen = "off"
+[daemon]
+auto_update = true
+`);
+        if (mode === "managed") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "invalid");
+        const env = {
+          PATH: dir, HOME: ws, CANDIDATE: candidate, CASE: mode,
+          TEST_CGROUP: "0::/user.slice/user@1000.service/app.slice/kmalu.test.service",
+          XPC_SERVICE_NAME: "kmalu.test", RELEASE_JSON: JSON.stringify(mode === "digest"
+            ? { ...data, assets: [{ ...data.assets[0], digest: "sha256:" + "0".repeat(64) }] } : data),
+        };
+        const cmd = mode === "unknown" ? [bin, "daemon", ws] : managedCommand(bin, ws);
+        const log = join(ws, "stderr");
+        const boot = () => Bun.spawn(cmd, { cwd: ws, env, stdout: "ignore", stderr: Bun.file(log) });
+        let proc = boot();
+        const wait = async (message: string) => {
+          for (let i = 0; i < 300; i++) {
+            if (existsSync(log) && readFileSync(log, "utf8").includes(message)) return;
+            await Bun.sleep(50);
+          }
+          throw new Error(`expected ${message}, saw ${readFileSync(log, "utf8")}`);
+        };
+        try {
+          await wait(expected);
+          if (mode === "managed") {
+            expect(await proc.exited).toBe(75);
+            proc = boot();
+            await wait("confirmed 2026.01.10");
+            expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+          }
+          expect(statSync(bin).ino === inode).toBe(mode === "digest" || mode === "disable");
+          const session = await cliSession(ws);
+          expect(session?.pid).toBe(proc.pid);
+          session!.client.send({ type: "shutdown" });
+          expect(await proc.exited).toBe(0);
+        } finally {
+          if (proc.exitCode === null) proc.kill();
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
+
   test("two standalone daemons sharing one executable download once and independently confirm their replacements", async () => {
     const dir = realpathSync(mkdtempSync("/tmp/km-up-"));
     const bin = join(dir, "kmalu");
     const next = join(dir, "next");
-    const workspaces = ["one", "two", "off"].map(name => join(dir, name));
+    const workspaces = ["one", "two", "fail", "off", "suppressed"].map(name => join(dir, name));
     const procs: Bun.Subprocess[] = [];
     const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
     try {
       copyFileSync(compiled, bin);
-      writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.10", build: "8", commit: "def1234" };');
-      const build = Bun.spawnSync([process.execPath, "build", "--compile", join(root, "src/cli.ts"), "--outfile", next]);
-      expect(build.exitCode).toBe(0);
+      copyFileSync(candidate, next);
       const data = JSON.parse(release(10));
       const digest = "sha256:" + Bun.SHA256.hash(readFileSync(next), "hex");
       Object.assign(data.assets[0], { digest, size: statSync(next).size });
@@ -221,6 +302,10 @@ while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
       const requests = () => read(join(dir, "requests")).trim().split("\n");
       for (const ws of workspaces) {
         mkdirSync(ws);
+        if (ws.endsWith("suppressed")) {
+          mkdirSync(join(ws, ".kmalu"));
+          writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+        }
         writeFileSync(join(ws, "AGENTS.md"), "Example");
         writeFileSync(join(ws, "kmalu.toml"), `name = "test"
 prompt = "AGENTS.md"
@@ -231,14 +316,15 @@ listen = "off"
 auto_update = ${!ws.endsWith("off")}
 `);
         procs.push(Bun.spawn([bin, "daemon", ws], {
-          cwd: ws, env: { HOME: dir, PATH: dir, RELEASE_JSON: JSON.stringify(data) }, stdout: "ignore", stderr: Bun.file(join(ws, "stderr")),
+          cwd: ws, env: { HOME: dir, PATH: dir, RELEASE_JSON: JSON.stringify(data), FAIL_BOOT: ws.endsWith("fail") ? "1" : "" }, stdout: "ignore", stderr: Bun.file(join(ws, "stderr")),
         }));
       }
-      const updated = () => workspaces.slice(0, 2).every(ws => read(join(ws, ".kmalu/daemon.log")).includes("confirmed 2026.01.10"));
-      for (let i = 0; i < 80 && requests().length < 2; i++) await Bun.sleep(50);
-      expect(requests()).toEqual(["api", "api"]);
+      const updated = () => read(join(dir, "fail/stderr")).includes("recovery mode") &&
+        read(join(dir, "suppressed/stderr")).includes("suppressed") && workspaces.slice(0, 2).every(ws => read(join(ws, ".kmalu/daemon.log")).includes("confirmed 2026.01.10"));
+      for (let i = 0; i < 160 && requests().length < 4; i++) await Bun.sleep(50);
+      expect(requests()).toEqual(["api", "api", "api", "api"]);
       writeFileSync(join(dir, "go"), "");
-      for (let i = 0; i < 240 && !updated(); i++) await Bun.sleep(50);
+      for (let i = 0; i < 600 && !updated(); i++) await Bun.sleep(50);
       if (!updated()) throw new Error(workspaces.map(ws => read(join(ws, "stderr")) + read(join(ws, ".kmalu/daemon.log"))).join("\n"));
       expect(requests().filter(r => r === "release")).toHaveLength(1);
       expect(Bun.SHA256.hash(readFileSync(bin), "hex")).toBe(digest.slice(7));
@@ -246,8 +332,8 @@ auto_update = ${!ws.endsWith("off")}
         const session = await cliSession(ws);
         session?.client.close();
         expect(session).not.toBeNull();
-        expect(session?.pid === procs[i]!.pid).toBe(ws.endsWith("off"));
-        expect(existsSync(join(ws, ".kmalu/auto-update-pending"))).toBe(false);
+        expect(session?.pid === procs[i]!.pid).toBe(i >= 2);
+        expect(existsSync(join(ws, ".kmalu/auto-update-pending"))).toBe(ws.endsWith("fail") || ws.endsWith("suppressed"));
       }
     } finally {
       writeFileSync(join(dir, "go"), "");
@@ -261,5 +347,5 @@ auto_update = ${!ws.endsWith("off")}
       for (const p of procs) if (p.exitCode === null) p.kill();
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 60_000);
 });

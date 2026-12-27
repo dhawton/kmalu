@@ -326,7 +326,8 @@ On startup and every six hours, a standalone release build checks the latest sta
 `gh`. The daemon needs a working GitHub CLI login and write access to the binary's directory. Checks use
 the same cache as viewers and send no workspace data. Source and local development builds skip updates.
 The daemon downloads the exact tag for macOS arm64 or Linux x64 and checks GitHub's SHA-256 digest,
-size when present, executable format and version before replacing the file atomically.
+size when present, executable format and version before replacing the file atomically. Both automatic
+and manual upgrades keep the previous executable beside it (`.kmalu.previous` for `kmalu`).
 
 One installation serves all workspaces using that path. An opted-out daemon keeps running its current
 version, but new processes use the installed file. Each enabled daemon checks that file under a shared
@@ -339,13 +340,21 @@ Ordinary daemons use the same detached replacement and state recovery as `kmalu 
 `kmalu service` definitions identify their restart-on-failure policy. A matching systemd user unit or
 launchd job restarts the daemon after it saves state and exits with code 75. Older recognized services,
 system units and mismatched service definitions keep serving and log that a manual service restart is
-needed. Regenerate the user unit or reinstall the LaunchAgent when idle to enable managed restarts.
+needed. Regenerate the user unit when idle. On macOS, the definition changed, so use
+`kmalu service uninstall <dir>` followed by `kmalu service install <dir>` when idle.
 
 Check the daemon log (service stderr for managed daemons) for the installed version and confirmation from
 the new daemon's socket. Failures retry at the next six-hour check after a short backoff for lock contention.
 `.kmalu/auto-update-pending` records an unconfirmed restart. If the wrong version starts, it will skip
 another restart for that release. Check `kmalu status`, the installed `kmalu --version` and the log,
 then start the expected version manually if needed. Confirmation clears the file.
+
+If a detached replacement exits before confirmation, the old process can resume the workspace.
+It watches for up to 75 seconds and logs a timeout if the replacement stalls. A generated service
+allows one startup attempt and one fallback to the previous executable. If both fail it stops.
+Recovery pauses updates and leaves the shared installation alone. After fixing the installation,
+stop any recovery daemon, remove the pending file and the empty `.kmalu/auto-update-starting/recovery`
+and `.kmalu/auto-update-starting` directories if present, then start the daemon normally.
 
 ## Intake
 

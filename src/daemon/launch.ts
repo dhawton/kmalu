@@ -12,7 +12,7 @@ export function daemonCommand(dir: string, wait = false): string[] {
 }
 
 /** The control groups of this process on Linux ("" elsewhere or when unreadable). */
-function ownCgroup(platform: string): string {
+export function ownCgroup(platform: string): string {
   if (platform !== "linux") return "";
   try {
     return readFileSync("/proc/self/cgroup", "utf8");
@@ -64,13 +64,15 @@ export const launchDetached: Launcher = (cmd, dir) => {
 };
 
 /** Automatic updates have already probed this binary asynchronously under the installation lock. */
-export const launchVerified: Launcher = (cmd, dir) => {
+export function launchVerified(cmd: string[], dir: string) {
   const kd = join(dir, ".kmalu");
   mkdirSync(kd, { recursive: true, mode: 0o700 });
   const fd = openSync(join(kd, "daemon.log"), "a", 0o600);
   try {
-    Bun.spawn(cmd, { cwd: dir, stdin: "ignore", stdout: fd, stderr: fd, detached: true, env: process.env }).unref();
+    const child = Bun.spawn(cmd, { cwd: dir, stdin: "ignore", stdout: fd, stderr: fd, detached: true, env: process.env });
+    child.unref();
+    return child;
   } finally {
     closeSync(fd);
   }
-};
+}

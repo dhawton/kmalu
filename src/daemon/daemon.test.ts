@@ -425,7 +425,7 @@ describe("daemon", () => {
       return { launched, launch: (cmd: string[], dir: string) => void launched.push({ cmd, dir }) };
     };
 
-    test("automatic restart waits for active and queued inputs, then saves once without granting manual approval", async () => {
+    test("automatic restart waits for active and queued inputs, then restores the session without granting manual approval", async () => {
       const config = workspace({ daemon: { auto_update: true } });
       const hold = Promise.withResolvers<void>();
       const fake = launcher();
@@ -446,11 +446,30 @@ describe("daemon", () => {
       expect(fakes.inputs(ORCH)).toEqual(["one", "two"]);
       await expect(d.host.restartDaemon()).rejects.toThrow('has not said "restart"');
       expect(d.restartForUpdate(false)).toBe(true);
+      expect(d.exitCode).toBe(0);
       expect(d.restartForUpdate(false)).toBe(false);
       await d.stopped;
       expect(fake.launched).toEqual([{ cmd: daemonCommand(config.dir, true), dir: config.dir }]);
       const { d: replacement } = await start(config, fakes);
       expect(replacement.runners.get(ORCH)!.session).toBeDefined();
+    });
+
+    test("unanswered asks block automatic restart only while the worker still exists, including after a restart", async () => {
+      const config = workspace({ daemon: { auto_update: true } });
+      const fakes = new FakeAgents({ [ORCH]: async () => {}, "*worker": async () => {} });
+      const { d } = await start(config, fakes);
+      await d.host.taskStart({ project: "app", brief: "Example", id: "app-1" });
+      await d.runners.get("app-1")!.whenIdle();
+      d.bus.post({ type: "ask", from: "app-1", to: ORCH, kind: "question", text: "Which name?", nonblocking: true });
+      await d.runners.get(ORCH)!.whenIdle();
+      expect(d.idleForUpdate()).toBe(false);
+      await d.host.taskClose({ id: "app-1" });
+      await d.runners.get(ORCH)!.whenIdle();
+      expect(d.idleForUpdate()).toBe(true);
+      await d.stop();
+      const next = await start(config, fakes);
+      expect(next.d.bus.openAsks()).toHaveLength(1);
+      expect(next.d.idleForUpdate()).toBe(true);
     });
 
     test("automatic restart defaults off and a failed launch keeps serving", async () => {
@@ -464,7 +483,7 @@ describe("daemon", () => {
       expect(d.updateController.signal.aborted).toBe(false);
       expect(d.restartForUpdate(true)).toBe(true);
       await d.stopped;
-      expect(d.restartService).toBe(true);
+      expect(d.exitCode).toBe(75);
     });
 
     test("the daemon saves, stops its agents, releases the lock, and a replacement restores asks and tasks", async () => {

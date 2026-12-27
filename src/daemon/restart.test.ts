@@ -138,6 +138,8 @@ test("only matching generated services may exit to let the manager restart them"
     expect(restartMode("different", true, opts)).toBe("unsupported");
   }
   expect(restartMode("ws", true, { ...linux, cgroup: "0::/system.slice/kmalu.ws.service" })).toBe("unsupported");
+  expect(restartMode("renamed", false, mac)).toBe("unsupported");
+  expect(restartMode("ws", false, { ...linux, cgroup: "0::/system.slice/workspace.service" })).toBe("unsupported");
   expect(restartMode("ws", false, { ...linux, cgroup: "" })).toBe("detached");
 });
 
