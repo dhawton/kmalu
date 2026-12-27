@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { servicePins } from "./self";
+import { previousExec, servicePins } from "./self";
 import { managedCommand } from "./service";
 import { cliSession, spawnDaemon } from "./daemon/command";
 import { main } from "./cli";
@@ -37,6 +37,13 @@ describe.skipIf(target !== "darwin-arm64" && target !== "linux-x64")("compiled k
     // A CI runner can itself be in a systemd unit. Isolate service detection in the copied fixture.
     const launch = join(root, "src/daemon/launch.ts");
     writeFileSync(launch, readFileSync(launch, "utf8").replace('readFileSync("/proc/self/cgroup", "utf8")', 'process.env.TEST_CGROUP ?? ""'));
+    // Publish a peer's binary after exec but before the daemon can snapshot its own version.
+    const updater = join(root, "src/daemon/auto-update.ts");
+    writeFileSync(updater, readFileSync(updater, "utf8").replace("async function prepare() {", `async function prepare() {
+      if (process.env.CASE === "offline" && existsSync(path + ".peer")) {
+        renameSync(path, previousExec(path));
+        renameSync(path + ".peer", path);
+      }`));
     writeFileSync(join(root, "src/version.generated.ts"), 'export const versionInfo = { version: "2026.01.9", build: "7", commit: "abc1234" };');
     const result = Bun.spawnSync([process.execPath, "build", "--compile", join(root, "src/cli.ts"), "--outfile", compiled], {
       stdout: "pipe",
@@ -206,12 +213,48 @@ printf '%s' "$RESPONSE"
     }
   }, 30_000);
 
+  test("an opted-out service ignores both a manual backup and stale update pins on failed starts", async () => {
+    const ws = mkdtempSync(join(root, "disabled-"));
+    const bin = join(ws, "kmalu");
+    const pins = servicePins(bin, ws);
+    mkdirSync(join(ws, ".kmalu"));
+    writeFileSync(join(ws, "AGENTS.md"), "Example");
+    const config = (enabled: boolean) => writeFileSync(join(ws, "kmalu.toml"), `name = "test"
+prompt = "AGENTS.md"
+providers = ["openai", "anthropic"]
+[daemon]
+auto_update = ${enabled}
+`);
+    copyFileSync(candidate, bin);
+    copyFileSync(compiled, previousExec(bin));
+    const boot = () => Bun.spawnSync(managedCommand(bin, ws), { cwd: ws, timeout: 5000, env: { HOME: ws, PATH: ws, FAIL_BOOT: "1" } });
+    config(false);
+    for (const stale of [false, true]) {
+      if (stale) {
+        copyFileSync(compiled, pins.active);
+        copyFileSync(candidate, pins.next);
+        writeFileSync(join(ws, ".kmalu/auto-update-pending"), "service 2026.01.10");
+      }
+      for (let i = 0; i < 3; i++) {
+        expect(boot().exitCode).toBe(1);
+        expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+      }
+    }
+    let launched = false;
+    await spawnDaemon(ws, 0, () => { launched = true; });
+    expect(launched).toBe(true);
+    config(true);
+    expect(boot().exitCode).toBe(1);
+    expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(true);
+  }, 20_000);
+
   test("managed restart, unknown supervisor, bad digest and opt-out during download", async () => {
     const dir = realpathSync(mkdtempSync("/tmp/km-svc-"));
     const data = JSON.parse(release(10));
     data.assets[0].digest = "sha256:" + Bun.SHA256.hash(readFileSync(candidate), "hex");
     try {
       writeFileSync(join(dir, "gh"), `#!/bin/sh
+if [ "$CASE" = offline ]; then exit 1; fi
 if [ "$1" = api ]; then printf '%s' "$RELEASE_JSON"; exit 0; fi
 if [ "$CASE" = disable ]; then /usr/bin/sed 's/auto_update = true/auto_update = false/' "$HOME/kmalu.toml" > "$HOME/disabled" && /bin/mv "$HOME/disabled" "$HOME/kmalu.toml"; fi
 while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
@@ -219,7 +262,7 @@ while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
 `, { mode: 0o700 });
       for (const [mode, expected] of [
         ["managed", "awaiting confirmation"], ["suppressed", "Automatic restart for this version is suppressed"],
-        ["unknown", "cannot verify service restart policy"],
+        ["unknown", "cannot verify service restart policy"], ["offline", "gh could not read"],
         ["digest", "SHA-256 mismatch"], ["disable", "automatic updates disabled"],
       ] as const) {
         const ws = join(dir, mode);
@@ -237,9 +280,10 @@ listen = "off"
 auto_update = true
 `);
         const pins = servicePins(bin, ws);
+        if (mode === "offline") copyFileSync(candidate, bin + ".peer");
         if (mode === "managed") writeFileSync(join(ws, ".kmalu/auto-update-pending"), "invalid");
         if (mode === "suppressed") {
-          writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+          writeFileSync(join(ws, ".kmalu/auto-update-pending"), "service 2026.01.10");
           copyFileSync(compiled, pins.next);
           copyFileSync(compiled, pins.active);
         }
@@ -289,7 +333,11 @@ auto_update = true
             proc = boot();
             await wait("recovery mode, automatic updates paused");
           }
-          if (mode !== "managed") expect(statSync(bin).ino === inode).toBe(mode !== "unknown");
+          if (mode === "offline") {
+            expect(statSync(pins.active).ino).toBe(inode);
+            expect(statSync(previousExec(bin)).ino).toBe(inode);
+            expect(statSync(bin).ino).not.toBe(inode);
+          } else if (mode !== "managed") expect(statSync(bin).ino === inode).toBe(mode !== "unknown");
           const session = await cliSession(ws);
           expect(session?.pid).toBe(proc.pid);
           session!.client.send({ type: "shutdown" });

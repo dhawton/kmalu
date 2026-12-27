@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { previousExec, servicePins } from "../self";
@@ -37,7 +37,23 @@ test("renders a systemd user unit and escapes specifiers in paths", () => {
   expect(unit).toContain("WantedBy=default.target");
 });
 
-test.each(["pinned", "missing pin", "peer install", "peer install without active pin"])("managed startup bounds failures to one attempt and one recovery (%s)", mode => {
+test("a retained manual upgrade backup never consumes ordinary service retries", () => {
+  const ws = mkdtempSync(join(tmpdir(), "service fixture-"));
+  const path = join(ws, "example");
+  try {
+    mkdirSync(join(ws, ".kmalu"));
+    writeFileSync(path, "#!/bin/sh\nexit 42\n", { mode: 0o700 });
+    writeFileSync(previousExec(path), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    for (let i = 0; i < 3; i++) {
+      expect(Bun.spawnSync(managedCommand(path, ws), { cwd: ws }).exitCode).toBe(42);
+      expect(existsSync(join(ws, ".kmalu/auto-update-starting"))).toBe(false);
+    }
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test.each(["pinned", "missing pin", "peer install"])("managed startup bounds failures to one attempt and one recovery (%s)", mode => {
   const pinned = mode === "pinned";
   const ws = mkdtempSync(join(tmpdir(), "service fixture-"));
   const path = join(ws, "example");
@@ -46,17 +62,19 @@ test.each(["pinned", "missing pin", "peer install", "peer install without active
     expect(launchAgentPlist({ ...service, command })).toContain("<string>--restart-on-failure</string>");
     expect(systemdUserUnit({ ...service, command })).toContain("'--restart-on-failure'");
     mkdirSync(join(ws, ".kmalu"));
-    if (!mode.startsWith("peer install")) writeFileSync(join(ws, ".kmalu/auto-update-pending"), "2026.01.10");
+    if (!mode.startsWith("peer install")) writeFileSync(join(ws, ".kmalu/auto-update-pending"), "service 2026.01.10");
     const pins = servicePins(path, ws);
     // A peer can replace the shared installation while the manager waits to start this workspace.
     writeFileSync(path, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-    const fallback = mode !== "peer install without active pin";
-    for (const file of [fallback ? pins.active : previousExec(path), pinned ? pins.next : path]) {
-      writeFileSync(file, '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 1\n', { mode: 0o700 });
-    }
+    const state = mode === "peer install" ? "enabled" : "pending";
+    const fail = 'printf "%s\\n" "$@"\nexit 1\n';
+    writeFileSync(pins.active, `#!/bin/sh
+if [ "$2" = "--update-state" ]; then echo ${state}; exit 0; fi
+${fail}`, { mode: 0o700 });
+    writeFileSync(pinned ? pins.next : path, "#!/bin/sh\n" + fail, { mode: 0o700 });
     const boot = () => Bun.spawnSync(command, { cwd: ws, stderr: "pipe" });
     expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--restart-on-failure", ...(pinned ? [path] : [])]);
-    if (fallback) expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);
+    expect(boot().stdout.toString().trim().split("\n")).toEqual(["daemon", ws, "--recovery"]);
     const halted = boot();
     expect(halted.exitCode).toBe(0);
     expect(halted.stdout.toString()).toBe("");

@@ -35,7 +35,8 @@ const MANAGED = "service ";
 /** During the manager's restart delay, the workspace lock is free but the manager owns the next boot. */
 export function managedHandoff(dir: string): boolean {
   try {
-    return readFileSync(join(dir, ".kmalu/auto-update-pending"), "utf8").startsWith(MANAGED);
+    const value = readFileSync(join(dir, ".kmalu/auto-update-pending"), "utf8");
+    return value.startsWith(MANAGED) && calver.test(value.slice(MANAGED.length));
   } catch {
     return false;
   }
@@ -53,8 +54,8 @@ export function replacePin(source: string, pin: string) {
 }
 
 /** Under the installation lock, repair a boot-time snapshot if a peer published between exec and boot. */
-export async function ensureFallback(path: string, active: string, running: string, signal: AbortSignal) {
-  for (const file of [active, path, previousExec(path)]) {
+export async function ensureFallback(path: string, active: string, running: string, signal: AbortSignal, boot = path) {
+  for (const file of new Set([active, boot, path, previousExec(path)])) {
     if (!existsSync(file)) continue;
     const version = await probe(file, "service fallback", signal).catch(() => undefined);
     signal.throwIfAborted();
@@ -70,12 +71,11 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
   if (!COMPILED) return;
   const running = automaticVersion();
   const asset = releaseAsset;
-  if (!running || !asset) return;
   const marker = join(d.dir, "auto-update-pending");
   const enabled = d.config.workspace.daemon.auto_update;
   const hadMarker = existsSync(marker);
   const guarded = advertised && existsSync(join(d.dir, "auto-update-starting"));
-  if (!enabled && !hadMarker && !guarded) return;
+  if ((!enabled || !running || !asset) && !advertised && !hadMarker) return;
   const mode = restartMode(d.config.workspace.name, advertised, d.opts);
   const { signal } = d.updateController;
   const path = installedExec();
@@ -91,6 +91,21 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
       try { rmdirSync(join(d.dir, suffix)); }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
     }
+  }
+
+  if (!enabled || !running || !asset) {
+    // A previously opted-in service may still have the generated wrapper and pins.
+    try {
+      if (pins) {
+        rmSync(pins.active, { force: true });
+        rmSync(pins.next, { force: true });
+      }
+      if (guarded) clearGuard();
+      if (hadMarker) rmSync(marker);
+    } catch {
+      log("could not clear stale service update state");
+    }
+    return;
   }
 
   async function preflight(file: string) {
@@ -153,42 +168,40 @@ export function watchDaemonUpdates(d: Daemon, advertised: boolean, healthy: () =
     });
   }
 
-  async function start() {
-    try {
+  let prepared = false;
+  async function prepare() {
+    let confirmed = false;
+    if (hadMarker && existsSync(marker)) {
       const pending = readFileSync(marker, "utf8");
-      if (pending.startsWith(MANAGED) && !advertised) return;
       const expected = pending.startsWith(MANAGED) ? pending.slice(MANAGED.length) : pending;
       if (!calver.test(expected)) {
         log("malformed auto-update-pending marker, discarding it");
         rmSync(marker);
       } else if ((running === expected || newerThan(running!, expected)) && await healthy().catch(() => false)) {
-        rmSync(marker);
-        log(`confirmed ${running} on the daemon socket`);
+        confirmed = true;
       } else {
         attempted = expected;
         log(`could not confirm ${expected} (running ${running}). Automatic restart for this version is suppressed`);
       }
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-        log("cannot verify pending update, check .kmalu/auto-update-pending");
-      }
     }
-    if (signal.aborted) return;
-    try {
-      const unconfirmed = existsSync(marker);
-      if ((hadMarker || guarded) && !unconfirmed) clearGuard();
-      if (pins) {
-        // Capture the boot path now and verify it under the lock before installation.
-        // An unconfirmed candidate must never replace the known working fallback.
-        if (!unconfirmed && enabled) replacePin(process.execPath, pins.active);
-        rmSync(pins.next, { force: true });
-      }
-    } catch {
-      log("could not prepare service recovery, will recheck before installing");
+    signal.throwIfAborted();
+    if (!attempted) {
+      // A peer may have published between exec and boot. Verify the fallback before
+      // retiring the old one, even when GitHub is unreachable or no release is newer.
+      if (pins) await withInstallation(path, () =>
+        ensureFallback(path, pins.active, formatVersion(getVersion()), signal, process.execPath));
+      signal.throwIfAborted();
+      if (guarded) clearGuard();
+      if (confirmed) rmSync(marker);
     }
-    if (enabled) scheduleChecks(signal, check, log);
+    if (pins) rmSync(pins.next, { force: true });
+    if (confirmed) log(`confirmed ${running} on the daemon socket`);
+    prepared = true;
   }
-  void start();
+  scheduleChecks(signal, async () => {
+    if (!prepared) await prepare();
+    return check();
+  }, log);
 }
 
 /** Schedule after completion, with bounded retries only when a peer holds the lock. */

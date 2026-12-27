@@ -1,8 +1,10 @@
-import { COMPILED, installedExec, previousExec, servicePins, selfCommand } from "../self";
+import { COMPILED, installedExec, servicePins, selfCommand } from "../self";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConfig } from "../config";
+import { automaticVersion, managedHandoff } from "../daemon/auto-update";
+import { releaseAsset } from "../upgrade-check";
 
 type Service = {
   label: string;
@@ -87,32 +89,34 @@ WantedBy=default.target
  * The manager executes this guard even if the new binary fails before entering daemonMain.
  * For a pending update or a peer replacing the active inode, allow one boot and one fallback, then exit successfully
  * so neither KeepAlive nor Restart=on-failure can loop. Both managers start in the workspace.
- * $0 and $1 name the active and next hard links for this workspace. All arguments are passed separately, never evaluated as shell.
+ * $0 and $1 name this workspace's active and next pins. Ask the working pin to check the current
+ * opt-in before using either. The -ef inode comparison is supported by macOS sh and Linux dash/bash.
  */
 export function managedCommand(path: string, dir: string): string[] {
   const pins = servicePins(path, dir);
   const script = `next=$1
-previous=$2
-shift 2
-if [ -f .kmalu/auto-update-pending ] ||
-   { [ -x "$0" ] && ! [ "$0" -ef "$1" ]; } ||
-   { [ ! -x "$0" ] && [ -x "$previous" ]; }; then
+state=
+shift
+if [ -x "$0" ] && { [ -f .kmalu/auto-update-pending ] || ! [ "$0" -ef "$1" ]; }; then
+  state=$("$0" service --update-state "$3" 2>/dev/null) || state=
+fi
+if [ "$state" = pending ] || { [ "$state" = enabled ] && ! [ "$0" -ef "$1" ]; }; then
   if ! /bin/mkdir -m 700 .kmalu/auto-update-starting 2>/dev/null; then
-    if /bin/mkdir -m 700 .kmalu/auto-update-starting/recovery 2>/dev/null && [ -x "$0" ]; then
+    if /bin/mkdir -m 700 .kmalu/auto-update-starting/recovery 2>/dev/null; then
       echo "kmalu update: startup failed, running previous binary in recovery mode" >&2
       exec "$0" daemon "$3" --recovery
     fi
     echo "kmalu update: startup failed and recovery unavailable, stopping automatic restarts" >&2
     exit 0
   fi
-  if [ -f .kmalu/auto-update-pending ] && [ -x "$next" ]; then exec "$next" daemon "$3" --restart-on-failure "$1"; fi
+  if [ "$state" = pending ] && [ -x "$next" ]; then exec "$next" daemon "$3" --restart-on-failure "$1"; fi
 fi
 exec "$@"`;
-  return ["/bin/sh", "-c", script, pins.active, pins.next, previousExec(path), path, "daemon", dir, "--restart-on-failure"];
+  return ["/bin/sh", "-c", script, pins.active, pins.next, path, "daemon", dir, "--restart-on-failure"];
 }
 
-function daemonCommand(dir: string): string[] {
-  return COMPILED ? managedCommand(installedExec(), dir) : selfCommand("daemon", dir);
+function daemonCommand(dir: string, enabled: boolean): string[] {
+  return enabled && COMPILED && releaseAsset && automaticVersion() ? managedCommand(installedExec(), dir) : selfCommand("daemon", dir);
 }
 
 function launchctl(args: string[]) {
@@ -161,6 +165,16 @@ async function manageLaunchAgent(action: string, service: Service, out: (text: s
 
 export async function serviceMain(args: string[], out = console.log, err = console.error): Promise<number> {
   const [action, path = "."] = args;
+  // Private guard query from the generated service. Never invoke the manager here.
+  if (action === "--update-state" && args.length === 2) {
+    try {
+      if (!COMPILED || !releaseAsset || !automaticVersion() || !(await loadConfig(path)).workspace.daemon.auto_update) return 1;
+      out(managedHandoff(path) ? "pending" : "enabled");
+      return 0;
+    } catch {
+      return 1;
+    }
+  }
   if (!action || !["install", "uninstall", "status"].includes(action) || args.length > 2 || path.startsWith("-")) {
     err("usage: kmalu service install|uninstall|status [dir]");
     return 2;
@@ -168,7 +182,7 @@ export async function serviceMain(args: string[], out = console.log, err = conso
   try {
     const dir = resolve(path);
     const config = await loadConfig(dir);
-    const service = { label: `kmalu.${config.workspace.name}`, dir, command: daemonCommand(dir), path: process.env.PATH };
+    const service = { label: `kmalu.${config.workspace.name}`, dir, command: daemonCommand(dir, config.workspace.daemon.auto_update), path: process.env.PATH };
     if (process.platform === "darwin") await manageLaunchAgent(action, service, out);
     else if (process.platform === "linux") out(systemdUserUnit(service));
     else throw new Error(`unsupported platform ${process.platform}`);

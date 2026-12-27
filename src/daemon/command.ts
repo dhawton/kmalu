@@ -70,7 +70,7 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
   try {
     const config = await loadConfig(dir);
     daemon = new Daemon({ config, herd: await RealHerd.fromEnv({ dir, name: config.workspace.name }) });
-    if (!managed && !recovery && managedHandoff(dir)) {
+    if (!managed && !recovery && config.workspace.daemon.auto_update && managedHandoff(dir)) {
       err("kmalu daemon: a managed update is pending, check the service log");
       return 1;
     }
@@ -111,7 +111,7 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
 
 /** Start the daemon in the background (its own process group, output in .kmalu/daemon.log). True when it answers. */
 export async function spawnDaemon(dir: string, timeoutMs = 15_000, launch: Launcher = launchDetached): Promise<boolean> {
-  if (!managedHandoff(dir)) launch(daemonCommand(dir), dir);
+  if (!managedHandoff(dir) || !(await loadConfig(dir)).workspace.daemon.auto_update) launch(daemonCommand(dir), dir);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const c = await cliClient(dir);
