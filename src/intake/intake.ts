@@ -48,6 +48,7 @@ export class Intake {
   state: IntakeState = { items: [] };
   projects: ProjectRepos[];
   private timer?: ReturnType<typeof setInterval>;
+  private retained = new Map<string, ProjectRepos>();
   private running?: Promise<void>;
   private stopped = false;
   private pinned = new Set<string>();
@@ -85,9 +86,10 @@ export class Intake {
   }
 
   /** Publish the repos discovered during /reload. A poll for the old registry must not overwrite them. */
-  setProjects(projects: ProjectRepos[]) {
+  setProjects(projects: ProjectRepos[], retained = this.retained) {
     const items = this.assignProjects(this.state.items, projects);
     this.projects = projects;
+    this.retained = retained;
     this.state = { ...this.state, items };
     this.save();
   }
@@ -99,7 +101,7 @@ export class Intake {
   private async poll() {
     const registry = this.o.config.workspace.projects;
     try {
-      const projects = await projectRepos(this.o.config, this.o.exec);
+      const projects = await projectRepos(this.o.config, this.o.exec, { retained: this.retained });
       if (this.stopped) return;
       if (registry === this.o.config.workspace.projects && JSON.stringify(projects) !== JSON.stringify(this.projects)) {
         this.setProjects(projects);

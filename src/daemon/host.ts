@@ -98,6 +98,7 @@ export class DaemonHost implements Host {
   private reviews = new Map<string, ReviewRec>();
   private stopping = false;
   private startingTasks = 0;
+  private closingTasks = 0;
 
   constructor(private d: Daemon, private exec: Exec, private herd: Herd | null) {}
 
@@ -261,7 +262,22 @@ export class DaemonHost implements Host {
     ].filter((l, i) => l !== "" || i > 0).join("\n");
   }
 
+  get closingTask() {
+    return this.closingTasks > 0;
+  }
+
   async taskClose(i: { id: string; force?: boolean }): Promise<string> {
+    if (this.stopping || this.d.shuttingDown) return "Cannot close a task while the daemon is stopping.";
+    // The runner disappears before pane and worktree cleanup and the final queue update.
+    this.closingTasks++;
+    try {
+      return await this.closeWorker(i);
+    } finally {
+      this.closingTasks--;
+    }
+  }
+
+  private async closeWorker(i: { id: string; force?: boolean }): Promise<string> {
     const t = this.d.tasks.get(i.id);
     if (!t) return `unknown task ${i.id}`;
     const out: string[] = [];

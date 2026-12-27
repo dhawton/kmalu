@@ -839,6 +839,7 @@ export class Daemon {
         }
         if (this.shuttingDown) return "Daemon already stopping or restarting.";
         if (this.host.launchingTask) return "Cannot restart while a task is starting. Retry after it starts.";
+        if (this.host.closingTask) return "Cannot restart while a task is closing. Retry after it closes.";
         if ([...this.runners.values()].some((r) => r.hasUnsavedInput)) {
           return "Cannot restart while an agent has queued input. Retry after the waiting messages run.";
         }
@@ -862,16 +863,14 @@ export class Daemon {
           this.reloading = false;
         }
         if (this.shuttingDown) return "Daemon stopping. No changes applied.";
-        if (plan.repos) {
-          // An approval may have arrived while repository discovery was in flight.
-          if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return pendingApproval;
-          // The host, router, queue and metrics all read this same registry.
-          this.intake.setProjects(plan.repos);
-          this.config.workspace.projects = plan.projects;
-          this.metrics.changed();
-          const status = this.statusMessage();
-          for (const c of this.views()) c.send(status);
-        }
+        // An approval may have arrived while repository discovery was in flight.
+        if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return pendingApproval;
+        // The host, router, queue and metrics all read this same registry.
+        this.intake.setProjects(plan.repos, plan.retained);
+        this.config.workspace.projects = plan.projects;
+        this.metrics.changed();
+        const status = this.statusMessage();
+        for (const c of this.views()) c.send(status);
         return plan.result;
       }
     }
@@ -934,6 +933,7 @@ export class Daemon {
 
   /** The user answered an open question. From a phone, an approval or approval text needs a passkey (PhoneRefusal). */
   userReply(re: string, text: string, source?: UserSource) {
+    if (this.shuttingDown) throw new Error("Daemon restarting or stopping. Reply was not sent.");
     if (source) this.checkPhoneText(text, this.isApproval(re), source);
     const answer = text.trim().toLowerCase();
     const perm = this.permissions.get(re);

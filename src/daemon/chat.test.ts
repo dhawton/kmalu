@@ -195,14 +195,32 @@ test("preflight checks prompts and the persisted route that a replacement would 
   expect(launches).toEqual([]);
 });
 
-test("a removed project whose folder is gone does not prevent registering another one", async () => {
-  const { dir, d, write, chat } = await start();
+test("intake keeps a removed project's mappings across polls until it is registered again", async () => {
+  let repo = "original";
+  const { dir, d, write, chat } = await start({
+    exec: async () => ({ code: 0, out: `https://github.com/example/${repo}.git`, err: "" }),
+  });
+  const plain = app.replace("umbrella = true", "");
+  write(base + plain);
+  expect(await chat("/reload")).toContain("Configuration matches disk");
   renameSync(join(dir, "one"), join(dir, "gone"));
   write(base + other);
   const message = await chat("/reload");
   expect(message).toContain("Active projects: other, app");
   expect(message).toContain("restart required: projects.app");
-  expect(d.intake.projects.map((p) => p.name)).toEqual(["other", "app"]);
+  await d.intake.refresh();
+  expect(d.intake.projects).toEqual([{ name: "other", repos: [] }, { name: "app", repos: ["example/original"] }]);
+  renameSync(join(dir, "gone"), join(dir, "one"));
+  repo = "returned";
+  write(base + other + plain);
+  expect(await chat("/reload")).toContain("Configuration matches disk");
+  await d.intake.refresh();
+  expect(d.intake.projects[1]?.repos).toEqual(["example/returned"]);
+  write(base + other);
+  expect(await chat("/reload")).toContain("restart required: projects.app");
+  repo = "different";
+  await d.intake.refresh();
+  expect(d.intake.projects[1]?.repos).toEqual(["example/returned"]);
 });
 
 test("chat restart waits for task registration and blocks new launches during shutdown", async () => {
@@ -232,6 +250,58 @@ test("chat restart waits for task registration and blocks new launches during sh
   expect(await d.host.taskStart({ ...task, id: "late" })).toContain("stopping");
   expect(d.tasks.has("late")).toBe(false);
   await d.stopped;
+});
+
+test("restart waits for task_close to update the queue and refuses new closes during shutdown", async () => {
+  const closing = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const { d, chat, launches } = await start({
+    herd: {
+      openPane: async () => "pane",
+      closePane: () => { closing.resolve(); return finish.promise; },
+    },
+  });
+  const item = d.queue.add({ project: "app", title: "Test" }, "user");
+  for (const id of ["worker", "other"]) {
+    await d.host.taskStart({ project: "app", id, brief: "Inspect.", queue: id === "worker" ? item.id : undefined });
+    await d.runners.get(id)!.whenIdle();
+  }
+  await d.runners.get(ORCH)!.whenIdle();
+  const close = d.host.taskClose({ id: "worker" });
+  await closing.promise;
+  try {
+    expect(d.runners.has("worker")).toBe(false);
+    expect(d.queue.get(item.id)?.state).toBe("working");
+    expect(await chat("/restart")).toContain("while a task is closing");
+    expect(launches).toEqual([]);
+  } finally {
+    finish.resolve();
+    await close;
+  }
+  expect(d.queue.get(item.id)?.state).toBe("next");
+  expect(await d.userInput(ORCH, "/restart")).toContain("Restarting");
+  expect(await d.host.taskClose({ id: "other" })).toContain("stopping");
+  expect(d.tasks.has("other")).toBe(true);
+  await d.stopped;
+});
+
+test("replies after restart dispatch cannot approve actions or consume an open ask", async () => {
+  const { d, agents } = await start();
+  agents.brains[ORCH] = async (t) => {
+    await t.call("ask_user", { question: "Proceed?" });
+  };
+  d.userInput(ORCH, "ask");
+  await d.runners.get(ORCH)!.whenIdle();
+  const question = d.questions()[0]!;
+  expect(await d.userInput(ORCH, "/restart")).toContain("Restarting");
+  for (const answer of ["lgtm 7", "restart", "yes"]) {
+    expect(() => d.userReply(question.id, answer)).toThrow("Reply was not sent");
+    expect(d.approvedPrs.size).toBe(0);
+    expect(d.restartApproved).toBe(false);
+    expect(d.questions()).toEqual([question]);
+  }
+  await d.stopped;
+  expect(agents.inputs(ORCH)).toEqual(["ask"]);
 });
 
 test("input is protected between dequeue and a slow backend start", async () => {

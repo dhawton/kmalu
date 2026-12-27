@@ -68,10 +68,11 @@ export async function prepareReload(active: Config, exec: Exec, route: (project:
     `Active projects: ${Object.keys(projects).join(", ") || "(none)"}.`,
     pending.length ? `On disk only, restart required: ${pending.join(", ")}.` : "Configuration matches disk.",
   ].join(" ");
-  if (!changed.length && !reordered) return { projects, result };
-  // A removed project's folder may already be gone. Retain its last known mappings until restart.
-  const registered = Object.fromEntries(Object.entries(projects).filter(([name]) => Object.hasOwn(disk.workspace.projects, name)));
-  const repos = await projectRepos({ ...active, workspace: { ...workspace, projects: registered } }, exec, { strict: true });
-  repos.push(...activeRepos.filter((p) => !Object.hasOwn(disk.workspace.projects, p.name)));
-  return { projects, repos, result };
+  // Removal or re-registration can leave the active registry identical. Refresh retention even then.
+  const retained = new Map<string, ProjectRepos>();
+  for (const p of activeRepos) {
+    if (!Object.hasOwn(disk.workspace.projects, p.name)) retained.set(p.name, p);
+  }
+  const repos = await projectRepos({ ...active, workspace }, exec, { strict: true, retained });
+  return { projects, repos, retained, result };
 }

@@ -27,9 +27,18 @@ export function repoFromRemote(url: string): string | null {
 }
 
 /** Every project key with its repos, in kmalu.toml order. A folder without an origin remote adds no repo. */
-export async function projectRepos(config: Config, exec: Exec, { strict = false } = {}): Promise<ProjectRepos[]> {
+export async function projectRepos(config: Config, exec: Exec, options: {
+  strict?: boolean;
+  retained?: ReadonlyMap<string, ProjectRepos>;
+} = {}): Promise<ProjectRepos[]> {
+  const { strict = false, retained } = options;
   const out: ProjectRepos[] = [];
   for (const [name, p] of Object.entries(config.workspace.projects)) {
+    const previous = retained?.get(name);
+    if (previous) {
+      out.push(previous);
+      continue;
+    }
     const folder = expandPath(p.folder, config.dir);
     const folders = p.umbrella ? childRepos(folder, strict) : [folder];
     const repos: string[] = [];
