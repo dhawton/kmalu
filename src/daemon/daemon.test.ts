@@ -425,6 +425,48 @@ describe("daemon", () => {
       return { launched, launch: (cmd: string[], dir: string) => void launched.push({ cmd, dir }) };
     };
 
+    test("automatic restart waits for active and queued inputs, then saves once without granting manual approval", async () => {
+      const config = workspace({ daemon: { auto_update: true } });
+      const hold = Promise.withResolvers<void>();
+      const fake = launcher();
+      const fakes = new FakeAgents({ [ORCH]: async () => hold.promise });
+      const { d } = await start(config, fakes, new FakeHerd(), { launch: fake.launch });
+      expect(d.idleForUpdate()).toBe(true);
+      d.userInput(ORCH, "one");
+      try {
+        await until(() => fakes.inputs(ORCH).length === 1, "first turn");
+        expect(d.restartForUpdate(false)).toBe(false);
+        d.userInput(ORCH, "two");
+        expect(d.restartForUpdate(false)).toBe(false);
+        expect(fake.launched).toHaveLength(0);
+      } finally {
+        hold.resolve();
+      }
+      await d.runners.get(ORCH)!.whenIdle();
+      expect(fakes.inputs(ORCH)).toEqual(["one", "two"]);
+      await expect(d.host.restartDaemon()).rejects.toThrow('has not said "restart"');
+      expect(d.restartForUpdate(false)).toBe(true);
+      expect(d.restartForUpdate(false)).toBe(false);
+      await d.stopped;
+      expect(fake.launched).toEqual([{ cmd: daemonCommand(config.dir, true), dir: config.dir }]);
+      const { d: replacement } = await start(config, fakes);
+      expect(replacement.runners.get(ORCH)!.session).toBeDefined();
+    });
+
+    test("automatic restart defaults off and a failed launch keeps serving", async () => {
+      const fail = () => { throw new Error("launch failed"); };
+      const { d } = await start(workspace(), new FakeAgents({}), new FakeHerd(), { launch: fail });
+      expect(d.config.workspace.daemon.auto_update).toBe(false);
+      expect(d.restartForUpdate(false)).toBe(false);
+      d.config.workspace.daemon.auto_update = true;
+      expect(() => d.restartForUpdate(false)).toThrow("launch failed");
+      expect(d.idleForUpdate()).toBe(true);
+      expect(d.updateController.signal.aborted).toBe(false);
+      expect(d.restartForUpdate(true)).toBe(true);
+      await d.stopped;
+      expect(d.restartService).toBe(true);
+    });
+
     test("the daemon saves, stops its agents, releases the lock, and a replacement restores asks and tasks", async () => {
       const config = workspace();
       const fakes = new FakeAgents({
@@ -949,6 +991,7 @@ describe("daemon", () => {
     const first = await start(config, fakes);
     await first.d.host.taskStart({ project: "app", brief: "Fix it.", id: "app-9" });
     await until(() => first.d.host.snapshot().some((r) => Object.values(r.reviewers).some((x) => x.result)), "one reviewer reported");
+    expect(first.d.idleForUpdate()).toBe(false);
     const open = first.d.host.snapshot()[0]!;
     const unfinished = Object.entries(open.reviewers).filter(([, reviewer]) => !reviewer.result).map(([id]) => id);
     expect(unfinished).toHaveLength(3);

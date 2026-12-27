@@ -84,7 +84,8 @@ WantedBy=default.target
 }
 
 function daemonCommand(dir: string): string[] {
-  return selfCommand("daemon", dir);
+  // Only service definitions with the restart policy above advertise it to the daemon.
+  return selfCommand("daemon", dir, "--restart-on-failure");
 }
 
 function launchctl(args: string[]) {

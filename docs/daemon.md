@@ -312,6 +312,41 @@ Open views show `reconnecting` while the daemon is away and retry for up to 30 s
 the same agent again and show only transcript they have not shown. Text typed while the daemon was away is not sent.
 After 30 seconds the view restores the terminal and exits.
 
+### Automatic updates
+
+The workspace owner can authorize the daemon to install published releases and restart this workspace.
+Add this to `kmalu.toml` and start the daemon with the new configuration. The default is off.
+
+```toml
+[daemon]
+auto_update = true
+```
+
+On startup and every six hours, a standalone release build checks the latest stable GitHub release through
+`gh`. The daemon needs a working GitHub CLI login and write access to the binary's directory. Checks use
+the same cache as viewers and send no workspace data. Source and local development builds skip updates.
+The daemon downloads the exact tag for macOS arm64 or Linux x64 and checks GitHub's SHA-256 digest,
+size when present, executable format and version before replacing the file atomically.
+
+One installation serves all workspaces using that path. An opted-out daemon keeps running its current
+version, but new processes use the installed file. Each enabled daemon checks that file under a shared
+lock and waits independently for an idle workspace. It checks every 30 seconds while waiting for turns,
+reviews, tool calls, questions and queued agent inputs to finish. Saved backlog items can stay on the
+work queue. The replacement must pass `kmalu check` for the workspace. Automatic updates grant no
+permission to call `restart_daemon`.
+
+Ordinary daemons use the same detached replacement and state recovery as `kmalu restart`. Newly generated
+`kmalu service` definitions identify their restart-on-failure policy. A matching systemd user unit or
+launchd job restarts the daemon after it saves state and exits with code 75. Older recognized services,
+system units and mismatched service definitions keep serving and log that a manual service restart is
+needed. Regenerate the user unit or reinstall the LaunchAgent when idle to enable managed restarts.
+
+Check the daemon log (service stderr for managed daemons) for the installed version and confirmation from
+the new daemon's socket. Failures retry at the next six-hour check after a short backoff for lock contention.
+`.kmalu/auto-update-pending` records an unconfirmed restart. If the wrong version starts, it will skip
+another restart for that release. Check `kmalu status`, the installed `kmalu --version` and the log,
+then start the expected version manually if needed. Confirmation clears the file.
+
 ## Intake
 
 The daemon runs GitHub searches for the web page and the orchestrator. Each workspace lists them in kmalu.toml:

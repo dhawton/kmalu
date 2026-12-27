@@ -9,8 +9,8 @@ const assets: Readonly<Record<string, string>> = {
 };
 export const releaseAsset = assets[target];
 
-const CHECK_HOURS = 6;
-const calver = /^\d{4}\.(0[1-9]|1[0-2])\.(0|[1-9]\d*)$/;
+export const CHECK_HOURS = 6;
+export const calver = /^\d{4}\.(0[1-9]|1[0-2])\.(0|[1-9]\d*)$/;
 
 export function compareRelease(current: string, asset: string, data: unknown) {
   const release = data as { tag_name?: unknown; draft?: boolean; prerelease?: boolean; assets?: unknown };
@@ -22,12 +22,18 @@ export function compareRelease(current: string, asset: string, data: unknown) {
     throw new Error("expected a release version in YYYY.MM.MICRO format");
   }
   const latest = tag.slice(1);
+  const file = release.assets.find(a => a?.name === asset && a.state === "uploaded");
+  const supported = !!file;
+  return { latest, supported, available: newerThan(latest, current) && supported, asset, digest: file?.digest as unknown, size: file?.size as unknown };
+}
+
+export type Release = ReturnType<typeof compareRelease>;
+
+export function newerThan(latest: string, current: string) {
   // Year and month are fixed-width. MICRO can have any number of digits.
-  const newer = latest.slice(0, 7) === current.slice(0, 7)
+  return latest.slice(0, 7) === current.slice(0, 7)
     ? BigInt(latest.slice(8)) > BigInt(current.slice(8))
     : latest.slice(0, 7) > current.slice(0, 7);
-  const supported = release.assets.some(a => a?.name === asset && a.state === "uploaded");
-  return { latest, supported, available: newer && supported };
 }
 
 /** Only automatic checks opt into gh's on-disk cache, shared across viewer processes. */

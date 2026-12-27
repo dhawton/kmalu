@@ -1,48 +1,91 @@
-import { chmodSync, linkSync, mkdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, createReadStream, lstatSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { COMPILED } from "./self";
-import { compareRelease, fetchRelease, RELEASE_REPO, releaseAsset, target } from "./upgrade-check";
+import { holdLock } from "./bus/lock";
+import { COMPILED, installedExec } from "./self";
+import { calver, compareRelease, fetchRelease, newerThan, RELEASE_REPO, releaseAsset, target, type Release } from "./upgrade-check";
 import { getVersion } from "./version";
 
-function run(args: string[], operation: string): string {
-  const result = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" });
-  if (!result.success) {
-    const detail = result.stderr.toString().trim() || result.signalCode || `exit code ${result.exitCode}`;
-    throw new Error(`${operation} failed (${detail})`);
-  }
-  return result.stdout.toString().trim();
+/** Only fixed diagnostics reach the daemon log. Never echo subprocess output or its environment. */
+export class UpdateError extends Error {}
+export class InstallationBusy extends UpdateError {}
+
+async function probe(path: string, operation: string, signal?: AbortSignal) {
+  const proc = Bun.spawn([path, "--version"], {
+    cwd: "/", stdin: "ignore", stdout: "pipe", stderr: "ignore", signal, timeout: 10_000, killSignal: "SIGKILL",
+  });
+  const [code, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  if (code !== 0 || proc.signalCode) throw new UpdateError(`${operation} --version failed`);
+  const line = output.trim();
+  const match = /^kmalu (\S+) \(build (\S+), [\w.-]+\)$/.exec(line);
+  if (!match) throw new UpdateError(`${operation} returned an invalid version`);
+  return { line, version: match[1]!, build: match[2]! };
 }
 
-/** Download the release `tag`, check it runs, and put it at `installed`. Returns the new binary's `--version` line. */
-function install(installed: string, asset: string, tag: string): string {
-  // The directory also serializes updates to this path and holds the old binary for recovery.
-  const staging = join(dirname(installed), `.${basename(installed)}.update`);
-  mkdirSync(staging, { mode: 0o700 });
-  const candidate = join(staging, asset);
-  const backup = join(staging, "previous");
-  let keepBackup = false;
-  try {
-    run(["gh", "release", "download", tag, "--repo", RELEASE_REPO, "--pattern", asset, "--output", candidate], "release download");
-    chmodSync(candidate, 0o755);
-    const version = run([candidate, "--version"], "candidate --version");
+async function verify(path: string, release: Release, signal?: AbortSignal) {
+  const { size, digest, asset } = release;
+  if (size !== undefined && size !== lstatSync(path).size) throw new UpdateError("release asset size mismatch");
+  // Automatic updates require GitHub's SHA-256. Older assets without a digest remain installable by hand.
+  if (!signal && digest == null) return;
+  if (typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/i.test(digest)) throw new UpdateError("missing or unsupported release asset digest");
+  const hash = new Bun.CryptoHasher("sha256");
+  let header: Buffer | undefined;
+  for await (const chunk of createReadStream(path, { signal })) {
+    header ??= chunk;
+    hash.update(chunk);
+  }
+  if ("sha256:" + hash.digest("hex") !== digest.toLowerCase()) throw new UpdateError("release asset SHA-256 mismatch");
+  // Reject the wrong executable format even on hosts that can emulate a second architecture.
+  const native = header && header.length >= 20 && (
+    asset === "kmalu-darwin-arm64" ? header.readUInt32LE(0) === 0xfeedfacf && header.readUInt32LE(4) === 0x0100000c :
+    asset === "kmalu-linux-x64" && header.subarray(0, 6).toString("hex") === "7f454c460201" && header.readUInt16LE(18) === 62
+  );
+  if (!native) throw new UpdateError("release asset platform mismatch");
+}
 
-    linkSync(installed, backup);
-    unlinkSync(installed);
-    try {
-      // Publish the validated inode at the vacant path without clobbering another file.
-      linkSync(candidate, installed);
-    } catch (installError) {
-      try {
-        linkSync(backup, installed);
-      } catch (restoreError) {
-        keepBackup = true;
-        throw new Error(`installation failed (${installError}) and restoration failed (${restoreError}). Previous binary saved at ${backup}`);
-      }
-      throw new Error(`installation failed (${installError}). Previous binary restored`);
-    }
-    return version;
+/** Serialize manual and daemon updates across processes. The kernel releases this lock even after a crash. */
+export async function withInstallation<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const lock = holdLock(join(dirname(path), `.${basename(path)}.update.lock`));
+  if (!lock) throw new InstallationBusy("another installation is in progress");
+  try {
+    return await fn();
   } finally {
-    if (!keepBackup) rmSync(staging, { recursive: true, force: true });
+    lock.release();
+  }
+}
+
+/** Under withInstallation, check the file on disk again before downloading. A peer may have just updated it. */
+export async function install(path: string, release: Release, auto?: { signal: AbortSignal; preflight: (file: string) => Promise<void> }) {
+  const signal = auto?.signal;
+  const { latest, asset } = release;
+  const disk = await probe(path, "installed binary", signal);
+  if (auto && !/^\d+$/.test(disk.build)) throw new UpdateError("installed binary is a development build");
+  if (disk.version === latest) {
+    await verify(path, release, signal);
+    await auto?.preflight(path);
+    return { changed: false, line: disk.line };
+  }
+  if (calver.test(disk.version) ? !newerThan(latest, disk.version) : signal || disk.version !== "dev")
+    throw new UpdateError("installed version is newer or unknown");
+  const staging = mkdtempSync(join(dirname(path), `.${basename(path)}.update-`));
+  const candidate = join(staging, asset);
+  try {
+    const gh = Bun.spawn(["gh", "release", "download", `v${latest}`, "--repo", RELEASE_REPO, "--pattern", asset, "--output", candidate], {
+      cwd: "/", env: { ...process.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+      stdin: "ignore", stdout: "ignore", stderr: "ignore", signal, timeout: 120_000, killSignal: "SIGKILL",
+    });
+    if (await gh.exited !== 0 || gh.signalCode) throw new UpdateError("release download failed");
+    await verify(candidate, release, signal);
+    chmodSync(candidate, 0o755);
+    const result = await probe(candidate, "candidate", signal);
+    if (result.version !== latest) throw new UpdateError("candidate version does not match the release tag");
+    if (auto && !/^\d+$/.test(result.build)) throw new UpdateError("candidate is a development build");
+    await auto?.preflight(candidate);
+    signal?.throwIfAborted();
+    // Same filesystem, atomic publication. Failed rename leaves the running file in place.
+    renameSync(candidate, path);
+    return { changed: true, line: result.line };
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -81,36 +124,23 @@ export async function updateMain(cmd: "upgrade" | "update", args: string[], out:
   }
 
   const current = getVersion();
-  const installed = realpathSync(process.execPath);
+  const installed = installedExec();
   const fail = (detail: string) => {
     err(`kmalu ${cmd}: FAILED: ${detail}`);
-    if (!detail.includes("Previous binary saved")) err(`kmalu ${cmd}: nothing changed. kmalu ${current.version} is still installed.`);
+    err(`kmalu ${cmd}: nothing changed. kmalu ${current.version} is still installed.`);
     return 1;
   };
-  let latest: string;
   try {
     out(`kmalu ${cmd}: running ${current.version} (build ${current.build}, ${current.commit}). Checking the latest release...`);
-    const release = await fetchRelease();
-    const tag = (release as { tag_name?: unknown })?.tag_name;
-    if (current.version === "dev") {
-      // A local build has no release version to compare: install the latest release.
-      if (typeof tag !== "string") throw new Error("invalid GitHub release response");
-      latest = tag.slice(1);
-    } else {
-      const r = compareRelease(current.version, asset, release);
-      if (!r.supported) return fail(`release ${r.latest} has no ${asset} file`);
-      if (!r.available) {
-        out(`kmalu ${cmd}: already up to date (running ${current.version}, latest release ${r.latest}). Nothing to do.`);
-        return 0;
-      }
-      latest = r.latest;
+    const release = compareRelease(current.version === "dev" ? "0000.01.0" : current.version, asset, await fetchRelease());
+    const { latest } = release;
+    if (!release.supported) return fail(`release ${latest} has no ${asset} file`);
+    if (current.version !== "dev" && !release.available) {
+      out(`kmalu ${cmd}: already up to date (running ${current.version}, latest release ${latest}). Nothing to do.`);
+      return 0;
     }
-  } catch (error) {
-    return fail(reason(error));
-  }
-  try {
     out(`kmalu ${cmd}: downloading ${latest} (${asset})...`);
-    const version = install(installed, asset, `v${latest}`);
+    const { line: version } = await withInstallation(installed, () => install(installed, release));
     out(`kmalu ${cmd}: OK. Updated ${current.version} -> ${latest}. ${installed} now reports: ${version}`);
     out("Running daemons still use the old version. Restart each one when its agents are idle: kmalu restart <dir>");
     return 0;

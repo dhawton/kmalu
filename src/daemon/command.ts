@@ -1,6 +1,7 @@
 // `kmalu daemon`, `kmalu start`, `kmalu stop`, `kmalu restart`.
 import { join, resolve } from "node:path";
 import { ConfigError, loadConfig } from "../config";
+import { watchDaemonUpdates } from "./auto-update";
 import { Daemon, DaemonLockedError } from "./daemon";
 import { daemonCommand, launchDetached, REPLACEMENT_WAIT_MS, type Launcher } from "./launch";
 import { RealHerd } from "./herdr";
@@ -80,9 +81,15 @@ export async function daemonMain(args: string[], out: Print, err: Print, o: { wa
   process.on("SIGINT", stop);
   process.on("SIGHUP", () => {}); // a closed terminal does not stop the agents
   out(`kmalu daemon: running for ${dir} (pid ${process.pid}, socket ${daemon.socketPath})`);
+  watchDaemonUpdates(daemon, args.includes("--restart-on-failure"), async () => {
+    const session = await cliSession(dir);
+    session?.client.close();
+    return session?.pid === process.pid;
+  }, line => err(`kmalu update: ${line}`));
   await daemon.stopped;
   out("kmalu daemon: stopped");
-  return 0;
+  // Generated systemd and launchd services restart on failure and stay stopped after an ordinary exit.
+  return daemon.restartService ? 75 : 0;
 }
 
 /** Start the daemon in the background (its own process group, output in .kmalu/daemon.log). True when it answers. */

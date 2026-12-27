@@ -60,6 +60,11 @@ export const launchDetached: Launcher = (cmd, dir) => {
     const why = probe.stderr.toString().trim() || `exit code ${probe.exitCode}`;
     throw new Error(`the installed kmalu at ${exe} does not run (${why}). Reinstall it, then run: kmalu start ${dir}`);
   }
+  launchVerified(cmd, dir);
+};
+
+/** Automatic updates have already probed this binary asynchronously under the installation lock. */
+export const launchVerified: Launcher = (cmd, dir) => {
   const kd = join(dir, ".kmalu");
   mkdirSync(kd, { recursive: true, mode: 0o700 });
   const fd = openSync(join(kd, "daemon.log"), "a", 0o600);

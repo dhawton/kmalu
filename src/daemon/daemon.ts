@@ -21,7 +21,7 @@ import { ModelSummarizer } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
 import { AgentRunner, type RunnerHost } from "./agent";
-import { daemonCommand, launchDetached, serviceRestartCommand, type Launcher } from "./launch";
+import { daemonCommand, launchDetached, launchVerified, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
 import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
@@ -175,6 +175,8 @@ export class Daemon {
   private scriptTools: ScriptToolSpec[] = [];
   private stopping = false;
   private restarting = false;
+  readonly updateController = new AbortController();
+  restartService = false;
   /** The user's latest message to the orchestrator said "restart". Cleared by a restart. */
   restartApproved = false;
   private relay: RelayHandle | null = null;
@@ -490,6 +492,7 @@ export class Daemon {
   async stop(): Promise<void> {
     if (this.stopping) return this.stopped;
     this.stopping = true;
+    this.updateController.abort();
     this.grants.stop();
     for (const cancel of this.confirmations.values()) cancel();
     clearInterval(this.healthTimer);
@@ -515,6 +518,28 @@ export class Daemon {
       this.lock?.release();
       this.stoppedPromise.resolve();
     }
+  }
+
+  /** Saved backlog items can wait across a restart. In-memory inputs and active operations cannot. */
+  idleForUpdate(): boolean {
+    if (this.stopping || this.restarting || this.calls.size || this.permissions.size || this.confirmations.size ||
+        this.host.snapshot().length || this.bus.openAsks().length || this.bus.openQuestions().length) return false;
+    for (const r of this.runners.values()) {
+      if (r.busy || r.pending || this.bus.pendingCount(r.id) || this.bus.state(r.id) !== "idle") return false;
+    }
+    return true;
+  }
+
+  /** No await or delayed shutdown between the last idle check and closing admission to new work. */
+  restartForUpdate(service: boolean): boolean {
+    if (!this.config.workspace.daemon.auto_update || !this.idleForUpdate()) return false;
+    this.save();
+    if (!service) (this.opts.launch ?? launchVerified)(daemonCommand(this.config.dir, true), this.config.dir);
+    this.restartService = service;
+    this.restarting = true;
+    this.restartApproved = false;
+    void this.stop().catch(() => console.error("kmalu update: shutdown failed, check daemon state"));
+    return true;
   }
 
   /**
@@ -1189,6 +1214,10 @@ export class Daemon {
   }
 
   private onClient(c: Conn, m: ClientMessage, from?: { passkey: boolean }) {
+    if (this.stopping && this.restarting) {
+      c.send({ type: "error", re: m.type === "input" ? m.id ?? m.type : m.type, message: "daemon restarting, retry when reconnected" });
+      return;
+    }
     if (!c.state.kind) {
       if (m.type !== "hello") return this.refuse(c, "send hello first");
       if (Math.floor(m.v) !== PROTOCOL_VERSION) return this.refuse(c, `protocol version ${m.v} is not supported (daemon: ${PROTOCOL_VERSION})`);

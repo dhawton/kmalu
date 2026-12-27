@@ -23,6 +23,10 @@ hours, sharing the GitHub CLI cache across panes. When a newer binary is availab
 for this platform, the status line shows `Update available` if space permits.
 Checks never download binaries or send workspace data.
 
+To [enable automatic daemon updates](docs/daemon.md#automatic-updates) in a workspace,
+set `auto_update = true` under `[daemon]` in its `kmalu.toml`. The default is off.
+The binary can be shared. Each opted-in daemon waits for its own workspace to go idle.
+
 ## Web page
 
 The daemon also serves a web page on `http://localhost:3860`. Run `kmalu web` to open it (a one-time login link).
