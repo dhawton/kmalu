@@ -97,6 +97,7 @@ const diffBlock = (diff: string) =>
 export class DaemonHost implements Host {
   private reviews = new Map<string, ReviewRec>();
   private stopping = false;
+  private startingTasks = 0;
 
   constructor(private d: Daemon, private exec: Exec, private herd: Herd | null) {}
 
@@ -125,7 +126,22 @@ export class DaemonHost implements Host {
 
   // ---- tasks --------------------------------------------------------------------------------------------------------
 
+  get launchingTask() {
+    return this.startingTasks > 0;
+  }
+
   async taskStart(i: TaskStartInput): Promise<string> {
+    if (this.stopping || this.d.shuttingDown) return "Cannot start a task while the daemon is stopping.";
+    // The worktree and pane may exist before a runner is registered in the saved state.
+    this.startingTasks++;
+    try {
+      return await this.startWorker(i);
+    } finally {
+      this.startingTasks--;
+    }
+  }
+
+  private async startWorker(i: TaskStartInput): Promise<string> {
     const cfg = this.d.config.workspace.projects[i.project];
     if (!cfg) return `unknown project "${i.project}". Projects: ${Object.keys(this.d.config.workspace.projects).join(", ") || "(none)"}`;
     const id = (i.id ?? `${i.project.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${crypto.randomUUID().slice(0, 4)}`).toLowerCase();

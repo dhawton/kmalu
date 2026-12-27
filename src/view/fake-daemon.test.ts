@@ -268,6 +268,23 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text().split("rate-limited, now Sol").length).toBe(2);
   });
 
+  test("a multiline paste never submits an embedded command, including across chunk boundaries", async () => {
+    const d = fakeDaemon();
+    const { v, s } = await open(d, "orchestrator");
+    await until(() => s.text().includes("ready"));
+    v.key("\x1b[20");
+    v.key("0~/restart\n");
+    v.key("what does this do?\n\x1b[20");
+    v.key("1~");
+    v.key("\r");
+    v.key("/reload\nexample\n");
+    v.key("\r");
+    v.key("/restart\r");
+    const inputs = () => d.got.filter((m) => m.type === "input").map((m) => m.text);
+    await until(() => inputs().length >= 3);
+    expect(inputs()).toEqual(["/restart\nwhat does this do?", "/reload\nexample", "/restart"]);
+  });
+
   test("orchestrator commands go to the daemon as input even while working, except answers", async () => {
     const d = fakeDaemon();
     const { v, s } = await open(d, "orchestrator");

@@ -2,9 +2,12 @@
 
 Send a command by itself in the orchestrator chat in `kmalu view`, the signed-in web page or a paired phone.
 On a [grouped web page](web.md#grouped-pages), commands including `/restart` apply to the selected workspace.
+Each workspace must list the other in `web.group`. The raw protocol `restart` message remains CLI-only.
 The daemon replies only in the sending chat, even while the agent works. These replies stay out of the model's
 transcript. Commands are lowercase and take no arguments. Unknown commands, edits to queued input, worker messages
 and replies to questions follow their usual paths. In the terminal, answer an open question first.
+Terminals supporting bracketed paste keep pasted lines together until Enter. In the web page, use
+the question's reply field to answer it. The separate chat box still accepts commands.
 
 | Command | Result |
 | --- | --- |
@@ -23,7 +26,7 @@ future tasks. Running tasks keep their worktrees, access and model policy. Proje
 `[projects]` require a restart. A project with a changed model deny list, approval rule or per-project route stays
 as it was until restart. A new project that depends on a pending route or model definition also waits. Keep a
 project registered while tasks still need it. Chat restart checks for missing task projects before stopping.
-It also refuses to drop queued agent input. Wait for those messages to run before trying again.
+Wait for task launches and queued agent input to finish before sending `/restart`.
 Terminal and signed-in web commands need no extra passkey. Sending a command clears any earlier
 natural-language restart approval.
 

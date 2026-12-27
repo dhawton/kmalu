@@ -35,12 +35,35 @@ export class LineEditor {
   private index = 0;
   private draft = "";
   private pending = "";
+  private pasting = false;
+
+  private paste(text: string, out: InputAction[]) {
+    const clean = text.replace(/\r\n?/g, "\n").replace(/\t/g, " ").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "");
+    if (clean) this.insert(clean, out);
+  }
 
   feed(chunk: string): InputAction[] {
     const out: InputAction[] = [];
     const data = this.pending + chunk;
     this.pending = "";
+    // Plain multiline chunks from terminals without bracketed paste also stay in the editor.
+    if (!this.pasting && !data.includes("\x1b") && /[\r\n][^\r\n]/.test(data)) {
+      this.paste(data, out);
+      return out;
+    }
     for (let i = 0; i < data.length; i++) {
+      if (this.pasting) {
+        const end = "\x1b[201~";
+        const at = data.indexOf(end, i);
+        if (at < 0) {
+          this.pending = data.slice(i);
+          break;
+        }
+        this.paste(data.slice(i, at), out);
+        this.pasting = false;
+        i = at + end.length - 1;
+        continue;
+      }
       let key = data[i]!;
       if (key === "\x1b") {
         const rest = data.slice(i);
@@ -58,7 +81,8 @@ export class LineEditor {
         }
         key = seq[0].slice(1);
         i += key.length;
-        if (key === "[?2026;2$y") out.push({ kind: "sync" });
+        if (key === "[200~") this.pasting = true;
+        else if (key === "[?2026;2$y") out.push({ kind: "sync" });
         else if (key === "[5~" || key === "[6~") out.push({ kind: "scroll", direction: key === "[5~" ? -1 : 1 });
         else if (/^\[<6[45];\d+;\d+M$/.test(key)) out.push({ kind: "scroll", direction: key.startsWith("[<64") ? -1 : 1, wheel: true });
         else if (["[F", "OF", "[4~", "[8~"].includes(key)) {

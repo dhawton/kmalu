@@ -4,6 +4,7 @@ import { CHAIN_NAMES, loadConfig, type Config, type Route, type Workspace } from
 import { projectRepos } from "../intake";
 import { FileState, resolveChain, statePath, type RouterState } from "../router";
 import type { Exec } from "./host";
+import type { ProjectRepos } from "./protocol";
 
 /** Report setting names only. Neither TOML errors nor setting values belong in chat. */
 function differences(active: unknown, disk: unknown, path = ""): string[] {
@@ -40,7 +41,7 @@ export function retargetsApproval(approved: Set<string>, current: Workspace["pro
  * Stage every fallible step before publishing the registry. Task records already hold their own paths and
  * read-only flag. Routing and approvals consult live policy, so keep a project with policy changes intact.
  */
-export async function prepareReload(active: Config, exec: Exec, route: (project: string) => Route) {
+export async function prepareReload(active: Config, exec: Exec, route: (project: string) => Route, activeRepos: ProjectRepos[]) {
   const disk = await readChatConfig(active.dir);
 
   const routing = { ...active, workspace: { ...active.workspace, projects: disk.workspace.projects } };
@@ -67,6 +68,10 @@ export async function prepareReload(active: Config, exec: Exec, route: (project:
     `Active projects: ${Object.keys(projects).join(", ") || "(none)"}.`,
     pending.length ? `On disk only, restart required: ${pending.join(", ")}.` : "Configuration matches disk.",
   ].join(" ");
-  const repos = changed.length || reordered ? await projectRepos({ ...active, workspace }, exec, { strict: true }) : undefined;
+  if (!changed.length && !reordered) return { projects, result };
+  // A removed project's folder may already be gone. Retain its last known mappings until restart.
+  const registered = Object.fromEntries(Object.entries(projects).filter(([name]) => Object.hasOwn(disk.workspace.projects, name)));
+  const repos = await projectRepos({ ...active, workspace: { ...workspace, projects: registered } }, exec, { strict: true });
+  repos.push(...activeRepos.filter((p) => !Object.hasOwn(disk.workspace.projects, p.name)));
   return { projects, repos, result };
 }

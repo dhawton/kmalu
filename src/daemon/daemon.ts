@@ -216,6 +216,10 @@ export class Daemon {
     return this.stoppedPromise.promise;
   }
 
+  get shuttingDown() {
+    return this.stopping || this.restarting;
+  }
+
   // ---- start and stop ---------------------------------------------------------------------------------------------
 
   async start(): Promise<void> {
@@ -796,7 +800,7 @@ export class Daemon {
    * restart is refused (PhoneRefusal).
    */
   userInput(agent: string, text: string, id?: string, replace = false, source?: UserSource): Promise<string> | void {
-    if (this.stopping || this.restarting) throw new Error("Daemon restarting or stopping. Input was not sent.");
+    if (this.shuttingDown) throw new Error("Daemon restarting or stopping. Input was not sent.");
     const r = this.runners.get(agent);
     if (!r) throw new Error(`unknown agent ${agent}`);
     if (r.role === "orchestrator") {
@@ -833,7 +837,8 @@ export class Daemon {
         } catch {
           return "Cannot restart. Check kmalu.toml with kmalu check.";
         }
-        if (this.stopping || this.restarting) return "Daemon already stopping or restarting.";
+        if (this.shuttingDown) return "Daemon already stopping or restarting.";
+        if (this.host.launchingTask) return "Cannot restart while a task is starting. Retry after it starts.";
         if ([...this.runners.values()].some((r) => r.hasUnsavedInput)) {
           return "Cannot restart while an agent has queued input. Retry after the waiting messages run.";
         }
@@ -850,13 +855,13 @@ export class Daemon {
         this.reloading = true;
         let plan;
         try {
-          plan = await prepareReload(this.config, this.opts.exec ?? realExec, (name) => this.router.route(name));
+          plan = await prepareReload(this.config, this.opts.exec ?? realExec, (name) => this.router.route(name), this.intake.projects);
         } catch {
           return "Reload failed. Active configuration unchanged. Check kmalu.toml and project folders with kmalu check.";
         } finally {
           this.reloading = false;
         }
-        if (this.stopping || this.restarting) return "Daemon stopping. No changes applied.";
+        if (this.shuttingDown) return "Daemon stopping. No changes applied.";
         if (plan.repos) {
           // An approval may have arrived while repository discovery was in flight.
           if (retargetsApproval(this.approvedPrs, this.config.workspace.projects, plan.projects)) return pendingApproval;

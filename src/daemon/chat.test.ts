@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ORCH } from "../bus";
@@ -193,6 +193,45 @@ test("preflight checks prompts and the persisted route that a replacement would 
     expect(d.config.workspace.projects.other).toBeUndefined();
   }
   expect(launches).toEqual([]);
+});
+
+test("a removed project whose folder is gone does not prevent registering another one", async () => {
+  const { dir, d, write, chat } = await start();
+  renameSync(join(dir, "one"), join(dir, "gone"));
+  write(base + other);
+  const message = await chat("/reload");
+  expect(message).toContain("Active projects: other, app");
+  expect(message).toContain("restart required: projects.app");
+  expect(d.intake.projects.map((p) => p.name)).toEqual(["other", "app"]);
+});
+
+test("chat restart waits for task registration and blocks new launches during shutdown", async () => {
+  const opening = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<string>();
+  const { d, chat, launches } = await start({
+    herd: {
+      openPane: () => { opening.resolve(); return finish.promise; },
+      closePane: async () => {},
+    },
+  });
+  const task = { project: "app", id: "worker", brief: "Inspect." };
+  const launch = d.host.taskStart(task);
+  await opening.promise;
+  try {
+    expect(d.tasks.has("worker")).toBe(true);
+    expect(d.runners.has("worker")).toBe(false);
+    expect(await chat("/restart")).toContain("while a task is starting");
+    expect(launches).toEqual([]);
+  } finally {
+    finish.resolve("pane");
+  }
+  await launch;
+  await d.runners.get("worker")!.whenIdle();
+  await d.runners.get(ORCH)!.whenIdle();
+  expect(await chat("/restart")).toContain("Restarting");
+  expect(await d.host.taskStart({ ...task, id: "late" })).toContain("stopping");
+  expect(d.tasks.has("late")).toBe(false);
+  await d.stopped;
 });
 
 test("input is protected between dequeue and a slow backend start", async () => {
