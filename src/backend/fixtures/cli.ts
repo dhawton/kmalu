@@ -64,6 +64,7 @@ for await (const line of console) {
         assert.equal(permissions, undefined);
         assert.deepEqual({ ...sandbox, network: undefined }, {
           enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+          enableWeakerNetworkIsolation: true,
           filesystem: { allowWrite: [], denyWrite: JSON.parse(process.env.TEST_DENY_WRITE!) }, network: undefined,
         });
         for (const host of ["github.com", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])
@@ -83,6 +84,7 @@ for await (const line of console) {
         } else assert.equal(permissions, undefined);
         assert.deepEqual({ ...sandbox, network: undefined }, {
           enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+          enableWeakerNetworkIsolation: true,
           filesystem: { allowWrite: writable }, network: undefined,
         });
         for (const host of ["github.com", "registry.npmjs.org", "pypi.org", ...JSON.parse(process.env.TEST_HOSTS ?? "[]")])

@@ -149,6 +149,10 @@ is read-only too, unless `[orchestrator] access = "full"` (see below).
   worker could not commit. Codex workers run with full access (owner's decision, 21 Dec 2026).
 - A worktree's `.git` points into the repo's git common dir (`<repo>/.git`), outside the worktree. The daemon finds it
   with `git rev-parse --git-common-dir` and gives it to the fenced sandboxes as an extra writable folder.
+- Fenced Claude workers set the sandbox's `enableWeakerNetworkIsolation`. On macOS, Go tools such as `gh` check
+  TLS certificates through the system trust service, which the sandbox blocks otherwise ("x509: OSStatus -26276").
+  The host list still limits where workers connect. The trust service is a small extra path out of the sandbox.
+  Reviewers have no network and do not get it.
 - Claude in `claude -p` cannot ask anybody: a step that would prompt is denied. So fenced workers use `acceptEdits`
   (edit tools work in the worktree; sandboxed Bash runs without prompts) and `off` uses `bypassPermissions`. The
   sandbox has no documented "any host" setting, so a fenced worker reaches only the listed hosts.
