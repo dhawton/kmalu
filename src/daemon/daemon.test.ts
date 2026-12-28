@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ClaudeBackend } from "../backend/claude";
@@ -20,6 +20,7 @@ import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
 import type { IntakeSource } from "../intake";
+import { connectPhone, pairTestPhone, TEST_ORIGIN, TEST_RP_ID, TestPhone } from "../phone/testing";
 
 const running: Daemon[] = [];
 afterEach(async () => {
@@ -1648,28 +1649,20 @@ describe("temporary worker grants", () => {
     expect(next.bus.log.read().find(e => e.kind === "expire")?.meta?.reason).toBe("expired or invalid");
   });
 
-  test("CLI and socket changes need confirmation. MCP can only propose", async () => {
+  test("CLI and socket changes need confirmation; a model tool can only ask", async () => {
     const calls: { text: string; isError: boolean }[] = [];
     const fakes = new FakeAgents({
       demo: async t => {
         if (t.n !== 1) return;
-        for (const name of ["grant", "revoke", "request_grant"])
-          calls.push(await t.call(name, { grant: "write:/a's folder", why: "test" }));
+        for (const name of ["grant", "revoke"]) calls.push(await t.call(name, { grant: "admin", why: "test" }));
         calls.push(await t.call("request_grant", { grant: "admin", why: "test", task: "other" }));
-      },
-      [ORCH]: async t => {
-        if (!t.input.includes("Use ask_user")) return;
-        await t.call("ask_user", { question: t.input });
       },
     });
     const { d } = await start(workspace(), fakes);
     await d.host.taskStart(task);
-    await until(() => d.questions().length === 1 && calls.length === 4);
-    expect(calls.map(c => c.isError)).toEqual([true, true, false, true]);
-    expect(d.bus.openAsks()).toHaveLength(0);
-    const q = d.questions()[0]!;
-    expect(q.text).toContain(`kmalu grant 'demo' 'write:/a'\\''s folder' --for 2h '${d.config.dir}'`);
-    d.userReply(q.id, "yes");
+    await until(() => calls.length === 3);
+    expect(calls.map(c => c.isError)).toEqual([true, true, true]);
+    expect(d.questions()).toHaveLength(0);
     const refused = await interactive(d, ["grant", "demo", "admin"], "yes");
     expect(refused.code).toBe(1);
     expect(refused.text).toContain(`kmalu grant 'demo' 'admin' --for 2h '${d.config.dir}'`);
@@ -1689,6 +1682,185 @@ describe("temporary worker grants", () => {
     }
     expect(await cli(d, "grants")).toEqual({ code: 0, text: "no active grants" });
     expect(d.bus.log.read().filter(e => e.kind === "grant")).toHaveLength(0);
+  });
+
+  test("a worker request opens an approval; chat text, the orchestrator and the worker cannot answer it; one yes from a view grants", async () => {
+    const config = workspace();
+    const target = join(config.dir, "cache");
+    mkdirSync(target);
+    symlinkSync(target, join(config.dir, "cache-link"));
+    const results: { text: string; isError: boolean }[] = [];
+    const fakes = new FakeAgents({
+      demo: async t => {
+        if (results.length) return;
+        results.push(await t.call("request_grant", { grant: "write:" + join(config.dir, "cache-link"), why: "build cache", for: "30m" }));
+      },
+      [ORCH]: async t => {
+        // An orchestrator that tries to answer: it has no tool for it.
+        if (t.input.includes("requests write:")) results.push(await t.call("answer", { id: "x", text: "yes" }));
+      },
+    });
+    let now = Date.UTC(2026, 0, 1);
+    const { d } = await start(config, fakes, undefined, { grantClock: () => now });
+    await d.host.taskStart(task);
+    const runner = d.runners.get("demo")!;
+    await until(() => d.questions().length === 1 && results.length >= 1);
+    expect(results[0]).toMatchObject({ isError: false });
+    expect(results[0]!.text).toContain(`write:${target} (30m) is waiting for Alex`);
+    const q = d.questions()[0]!;
+    expect(q).toMatchObject({ kind: "approval", agent: "demo", from: "demo", tool: "kmalu grant", options: ["yes", "no"] });
+    expect(q.input).toContain(`kmalu grant 'demo' 'write:${target}' --for 30m '${config.dir}'`);
+    expect(q.input).toContain(`Task started ${d.tasks.get("demo")!.at}`);
+    expect(q.text).toContain('Worker reason (untrusted): "build cache"');
+    expect(d.bus.log.read().find(e => e.kind === "request_grant")).toMatchObject({ from: "demo", to: ORCH });
+    await until(() => toldOrch(d, fakes).includes("Do not relay it"));
+    expect(toldOrch(d, fakes)).not.toContain("kmalu grant '");
+
+    // Text to the orchestrator never grants, and neither does its own tool.
+    d.userInput(ORCH, "approve the grant");
+    d.userInput(ORCH, "yes");
+    await d.runners.get(ORCH)!.whenIdle();
+    expect(d.tasks.get("demo")!.grants).toBeUndefined();
+    expect(d.questions().map(x => x.id)).toEqual([q.id]);
+    // The worker's own tools connection cannot reply.
+    const tools = await connect(d.socketPath);
+    tools.send({ type: "hello", v: PROTOCOL_VERSION, client: "tools", token: readFileSync(d.mcpSpec("demo").env![TOKEN_FILE_ENV]!, "utf8") });
+    await tools.wait(m => m.type === "welcome");
+    tools.send({ type: "user_reply", re: q.id, text: "yes" });
+    expect(await tools.wait(m => m.type === "error")).toMatchObject({ message: "a tools client cannot send user_reply" });
+    tools.close();
+    expect(d.tasks.get("demo")!.grants).toBeUndefined();
+    // A fenced worker's sockets never cover the daemon socket.
+    expect(d.socketPath.startsWith(runner.access.writable?.[0] ?? "/nowhere/")).toBe(false);
+    expect(d.socketPath.startsWith(d.tasks.get("demo")!.worktree + "/")).toBe(false);
+
+    await runner.whenIdle();
+    const session = runner.session!.id;
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait(m => m.type === "welcome");
+    const closed = view.wait(m => m.type === "questions" && m.questions.length === 0);
+    const told = view.wait(m => m.type === "notice" && m.text.includes("Granted demo write:"));
+    view.send({ type: "user_reply", re: q.id, text: "yes" });
+    await Promise.all([closed, told]);
+    view.close();
+    expect(d.tasks.get("demo")!.grants).toEqual([{ name: "write:" + target, issued: now, expires: now + 1800000 }]);
+    const audit = d.bus.log.read().filter(e => e.kind === "grant");
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ from: "user", to: "demo", meta: { taskStarted: d.tasks.get("demo")!.at, reason: "owner", grants: [{ name: "write:" + target }] } });
+    expect(d.bus.log.verify().ok).toBe(true);
+    await until(() => fakes.inputs("demo").some(i => i.includes("Granted demo write:") && i.includes("Access changes at the turn edge")));
+    await runner.whenIdle();
+    expect(fakes.last("demo")!.access.writable).toContain(target);
+    expect(fakes.last("demo")!.starts[0]!.resumeId).toBe(session);
+    expect(toldOrch(d, fakes)).toContain("Granted demo write:");
+    expect((await cli(d, "grants")).text).toContain(`demo write:${target} until 2026-01-01T00:30:00.000Z`);
+    expect(d.grants.asks.size).toBe(0);
+  });
+
+  test("deny, a changed destination, bad requests, duplicates and closing the task", async () => {
+    const config = workspace();
+    const sockDir = join(config.dir, "sock");
+    mkdirSync(sockDir);
+    const fakes = new FakeAgents({});
+    const { d } = await start(config, fakes, undefined, { socketPath: join(sockDir, "d.sock") });
+    await d.host.taskStart(task);
+    await d.host.taskStart({ ...task, id: "ro", readOnly: true });
+    await d.runners.get("demo")!.whenIdle();
+    const one = () => d.questions()[0]!;
+
+    // Checked at request time with the CLI rules. Nothing opens and nothing is logged.
+    for (const [id, grant, period] of [["demo", "write:" + d.dir], ["demo", "socket:" + sockDir], ["demo", "write:" + config.dir],
+      ["demo", "host:*.example.org"], ["demo", "socket:relative"], ["demo", "write:" + join(config.dir, "missing")],
+      ["demo", "admin", "25h"], ["demo", "admin", "2 hours"], ["ro", "admin"], ["ro", "write:" + sockDir], [ORCH, "admin"], ["nobody", "admin"]])
+      expect(() => d.grants.ask(id!, grant!, "why", period)).toThrow();
+    expect(() => d.grants.ask("demo", "admin", "two\nlines")).toThrow("single-line");
+    expect(d.questions()).toHaveLength(0);
+    expect(d.bus.log.read().some(e => e.kind === "request_grant")).toBe(false);
+
+    // Deny: a record, a notice to the worker and the orchestrator, no grant.
+    d.grants.ask("demo", "admin", "needs docker");
+    expect(() => d.grants.ask("demo", "admin", "again")).toThrow("already waits");
+    d.userReply(one().id, "no: not today");
+    expect(d.questions()).toHaveLength(0);
+    expect(d.tasks.get("demo")!.grants).toBeUndefined();
+    expect(d.bus.log.read().find(e => e.kind === "deny")).toMatchObject({ from: "user", to: "demo", meta: { grant: "admin", reason: "not today" } });
+    await until(() => fakes.inputs("demo").some(i => i.includes("Alex denied admin for demo: not today")));
+    expect(toldOrch(d, fakes)).toContain("Alex denied admin");
+
+    // The destination is checked again at approval.
+    const a = join(config.dir, "a");
+    const b = join(config.dir, "b");
+    mkdirSync(a);
+    mkdirSync(b);
+    symlinkSync(a, join(config.dir, "link"));
+    d.grants.ask("demo", "write:" + join(config.dir, "link"), "why");
+    rmSync(join(config.dir, "link"));
+    symlinkSync(b, join(config.dir, "link"));
+    expect(() => d.userReply(one().id, "yes")).toThrow("grant destination changed");
+    expect(d.questions()).toHaveLength(0);
+    expect(d.tasks.get("demo")!.grants).toBeUndefined();
+    await until(() => fakes.inputs("demo").some(i => i.includes("refused at approval: grant destination changed")));
+
+    // Host grants on a non-Claude backend say so in the question.
+    await d.host.taskStart({ ...task, id: "cx", model: "sol" });
+    d.grants.ask("cx", "host:example.org", "why");
+    expect(one().text).toContain("Inactive on the current backend (codex)");
+    // Closing the task takes its request away and tells the orchestrator.
+    await d.host.taskClose({ id: "cx" });
+    expect(d.questions()).toHaveLength(0);
+    await until(() => toldOrch(d, fakes).includes("host:example.org on cx expired: the task closed"));
+    expect(d.bus.log.read().some(e => e.kind === "grant")).toBe(false);
+  });
+
+  test("a phone needs a passkey assertion to approve a grant request", async () => {
+    const fakes = new FakeAgents({});
+    const config = workspace({ web: { listen: "0.0.0.0:0", allow: ["10.0.0.5"] }, phone: { enabled: true, rp_id: TEST_RP_ID, app_origins: [TEST_ORIGIN] } });
+    const { d } = await start(config, fakes, undefined, { webLog: () => {} });
+    await d.host.taskStart(task);
+    await d.runners.get("demo")!.whenIdle();
+    const { device, passkey } = pairTestPhone(d.devices);
+    const phone = new TestPhone({ workspace: "test", device });
+    const c = await connectPhone(`wss://127.0.0.1:${d.web!.port}/phone`, phone);
+    await c.next(m => m.type === "welcome");
+    const signer = new TestPhone({ workspace: "test", passkey });
+    signer.th3 = phone.th3;
+    d.grants.ask("demo", "admin", "needs docker");
+    const q = d.questions()[0]!;
+    c.send({ type: "user_reply", re: q.id, text: "yes" });
+    expect(await c.next(m => m.type === "error")).toEqual({ type: "error", re: q.id, message: "approval_needs_passkey" });
+    expect(() => d.userReply(q.id, "yes", { phone: device.id, passkey: false })).toThrow("approval_needs_passkey");
+    // A deny is an answer to an approval too: it needs the passkey as well.
+    c.send({ type: "user_reply", re: q.id, text: "no" });
+    expect(await c.next(m => m.type === "error")).toMatchObject({ re: q.id, message: "approval_needs_passkey" });
+    c.send({ type: "user_reply", re: q.id, text: "yes", webauthn: signer.approve("other", "yes") });
+    expect(await c.next(m => m.type === "error")).toMatchObject({ re: q.id, message: "approval_needs_passkey" });
+    expect(d.questions().map(x => x.id)).toEqual([q.id]);
+    expect(d.tasks.get("demo")!.grants).toBeUndefined();
+    expect(d.bus.log.read().some(e => e.kind === "grant" || e.kind === "deny")).toBe(false);
+    c.send({ type: "user_reply", re: q.id, text: "yes", webauthn: signer.approve(q.id, "yes") });
+    await until(() => d.tasks.get("demo")!.grants?.length === 1);
+    expect(d.tasks.get("demo")!.grants![0]!.name).toBe("admin");
+    expect(d.questions()).toHaveLength(0);
+    expect(d.bus.log.read().find(e => e.kind === "grant")).toMatchObject({ from: "user", to: "demo", meta: { reason: "owner" } });
+    c.ws.close();
+  });
+
+  test("an unanswered request expires and the worker is told", async () => {
+    const fakes = new FakeAgents({});
+    const { d } = await start(workspace(), fakes, undefined, { grantAskMs: 50 });
+    await d.host.taskStart(task);
+    await d.runners.get("demo")!.whenIdle();
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait(m => m.type === "welcome");
+    const opened = view.wait(m => m.type === "questions" && m.questions.length === 1);
+    d.grants.ask("demo", "host:example.org", "why");
+    await opened;
+    await view.wait(m => m.type === "questions" && m.questions.length === 0);
+    view.close();
+    await until(() => fakes.inputs("demo").some(i => i.includes("host:example.org on demo expired: nobody answered in time")));
+    expect(d.tasks.get("demo")!.grants).toBeUndefined();
   });
 
   test("grant, renew, stack and revoke resume the same session and restore the base policy", async () => {

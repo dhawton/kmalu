@@ -44,6 +44,10 @@ export class FakeHost implements Host {
     this.rec("restartApproved", {});
     return this.restartOk;
   }
+  async requestGrant(i: { caller: string; grant: string; why: string; for?: string }) {
+    this.rec("requestGrant", i);
+    return "grant request open";
+  }
   async restartDaemon() {
     this.rec("restartDaemon", {});
     return "restarting";

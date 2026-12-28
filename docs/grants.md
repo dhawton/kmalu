@@ -6,9 +6,13 @@ The same applies to other processes with full account access. They can create a 
 change their environment, speak the local socket protocol or edit local state. The interactive
 check helps prevent accidental changes. It cannot prove who is at the keyboard.
 
+A grant starts in one of two ways. You run `kmalu grant` in a terminal (below). Or a worker asks
+with `request_grant`, and you approve its question in `kmalu view`, on the web page or on the
+phone (see "Worker requests").
+
 ## CLI
 
-Run these commands against a running daemon. The workspace defaults to the current folder.
+Use the CLI for grants you start yourself, and to list and revoke grants. Run these commands against a running daemon. The workspace defaults to the current folder.
 
 ```sh
 kmalu grant <task> <grant> [--for 2h] [dir]
@@ -62,12 +66,46 @@ kmalu revoke build-1 all
 
 ## Worker requests
 
-Only workers get `request_grant`. Supply `grant` and `why`. The daemon binds the request to
-the calling task and sends a message to the orchestrator. The orchestrator uses
-`ask_user` to show the proposed change, reason and exact shell-quoted command including the
-workspace. The peer message rate limit also applies to proposals. Models must never execute
-the command. A reply is conversational only. No kmalu model tool can approve, grant or
-revoke access.
+Only workers get `request_grant`. Supply `grant` and `why`, and optionally `for` (default `2h`,
+at most `24h`). The daemon binds the request to the calling task. It checks the grant at once
+with the CLI rules: the syntax, symlinks, the daemon folders, read-only tasks and the duration.
+A bad request fails at once and opens nothing. The peer message rate limit also applies to
+requests. One request per task and grant can wait at a time.
+
+A good request opens an approval question for you. It shows the task, its start time, the
+exact canonical grant, the duration, the backend scope and the worker's reason. A host or
+socket grant also says when it is inactive on the worker's current backend. The orchestrator
+gets a message that the request is open, and later the result. It has nothing to relay.
+
+- In `kmalu view`, press `y` to approve or `n` to deny.
+- On the web page, click **Allow** or **Deny**. **Reason…** sends a reason with a deny.
+- On the phone, each answer needs a fresh passkey assertion, like every approval (see
+  "Approvals need the passkey" in `phone.md`). Without one the daemon answers
+  `approval_needs_passkey` and does nothing.
+
+An approval applies the grant exactly like `kmalu grant`. The audit record, the task state,
+the notice to the worker and the turn-edge change are the same. The grant lasts from the moment
+you approve. The daemon resolves the destination again first. If it changed, the daemon refuses,
+shows you a notice and tells the worker. A deny writes a `deny` record to
+`.kmalu/messages.jsonl` and tells the worker and the orchestrator.
+
+Only a `user_reply` from a human client (a view, the CLI, the web page or a phone) to that exact
+question id answers it. No model tool can answer it. The orchestrator's `answer` and `ask_user`
+cannot, a bus message cannot, and text such as "approve the grant" typed to the orchestrator
+does not grant. A worker's tools connection cannot send `user_reply`.
+
+A request expires after one hour without an answer, and when its task closes or its worker goes
+away. The question then disappears from all clients. The worker and the orchestrator get a
+notice. Requests live in memory only: a daemon restart drops them, and the worker asks again.
+
+The threat model stays the same. Grants guard against worker mistakes. A fenced Claude worker
+cannot reach the daemon socket: its sandbox allows Unix sockets only in its worktree, its
+temporary folder and granted socket folders, and a grant may never cover the daemon socket
+folder. So it cannot answer its own question. A Codex worker on a writable task already runs
+with `danger-full-access`. It runs as your account and could reach the socket like any other
+local process. An OpenCode worker has open networking, which includes local sockets. A worker
+with `admin`, or a Claude worker with `sandbox = "off"`, is not fenced either. These workers can
+reach the socket. Grants never protected against them.
 
 ## Backend scope
 

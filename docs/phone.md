@@ -132,14 +132,16 @@ A device key opens a session. It never approves anything alone: each approval ne
 
 | What the phone sends | `id` | `text` |
 |---|---|---|
-| `user_reply` to an approval (`kind: "approval"`): a tool permission or an outward-action ask | the question id | the reply |
+| `user_reply` to an approval (`kind: "approval"`): a tool permission, an outward-action ask or a worker's grant request | the question id | the reply |
 | `user_reply` whose text approves something (below), to any question | the question id | the reply |
 | `input` to the orchestrator whose text approves something (below) | `"input"` | the text |
 | `grant_confirm` | the grant id | `""` |
 
 Text approves something when the daemon would count it as an approval: "lgtm 12" or "lgtm owner/repo#12" approves
 that PR for the `lgtm` tool. Questions that the outward-action guard asks (`guards.outward_actions = "ask"`) are
-approvals too, with `agent`, `tool` and `input`.
+approvals too, with `agent`, `tool` and `input`. So is a worker's grant request (`tool` is `kmalu grant`, see
+"Worker requests" in `grants.md`). Its `input` names the task, the exact grant, the duration, the scope and the
+worker's reason. "yes" grants it. "no" or "no: <reason>" denies it. Both need the passkey.
 
 Without a valid assertion the daemon answers `{ "type": "error", "re": "<id>", "message": "approval_needs_passkey" }`
 and does nothing. For `input`, `re` is the input's `id` (the phone always sends one). The app then asks for the

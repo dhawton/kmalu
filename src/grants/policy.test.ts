@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { active, duration, grantName, proposal, workerPolicy } from "./policy";
+import { active, duration, grantCommand, grantName, inactiveOn, plainReason, workerPolicy } from "./policy";
 
 test("durations default to 2h and never exceed 24h", () => {
   expect(duration()).toBe(7200000);
@@ -42,12 +42,16 @@ test("canonical folders, redirected paths, read-only restoration, unsafe saved d
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-test("a proposal shell-quotes both folder and workspace and rejects control characters", () => {
-  const msg = proposal("demo", "write:/a's $(cmd)", "why", "/app's space");
-  expect(msg.split("\n").at(-1)).toBe("kmalu grant 'demo' 'write:/a'\\''s $(cmd)' --for 2h '/app'\\''s space'");
-  expect(() => proposal("demo", "admin", "why", "/a\nb")).toThrow();
-  expect(() => proposal("demo", "admin", "why", "/a\u00a0b")).toThrow();
-  expect(() => proposal("demo", "admin", "why\u202e", "/app")).toThrow();
+test("a reason is one plain line and a grant command shell-quotes folder and workspace", () => {
+  expect(grantCommand("grant", "demo", "write:/a's $(cmd)", "/app's space"))
+    .toBe("kmalu grant 'demo' 'write:/a'\\''s $(cmd)' --for 2h '/app'\\''s space'");
+  expect(() => grantCommand("grant", "demo", "admin", "/a\nb")).toThrow();
+  expect(() => grantCommand("grant", "demo", "admin", "/a\u00a0b")).toThrow();
+  expect(plainReason(" needs the cache ")).toBe("needs the cache");
+  for (const bad of ["why\u202e", "two\nlines", " "]) expect(() => plainReason(bad)).toThrow();
+  expect(inactiveOn("host:x.org", "codex")).toContain("codex");
+  expect(inactiveOn("host:x.org", "claude")).toBeUndefined();
+  expect(inactiveOn("write:/x", "codex")).toBeUndefined();
 });
 
 test("policies compose without mutating base access or weakening a read-only task", () => {
