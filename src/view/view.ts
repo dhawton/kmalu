@@ -319,7 +319,8 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
           screen.scroll(a.direction, a.wheel);
           continue;
         }
-        if (a.kind !== "interrupt") screen.scroll(0);
+        // Typing keeps the scrollback position; sending or picking returns to the newest output.
+        if (a.kind === "submit" || a.kind === "pick") screen.scroll(0);
         if (a.kind === "submit") submit(a.text, a.id, a.replace);
         else if (a.kind === "pick") {
           const q = state.questions[0];
