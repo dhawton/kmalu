@@ -78,8 +78,8 @@ export interface Host {
   planSave(input: { text: string }): Promise<string>;
   /** Planning mode off: back to the orchestrator model from the next turn. `force` drops a plan that was never saved. */
   planDone(input: { force?: boolean }): Promise<string>;
-  /** `git fetch origin` in the caller's task worktree, run by the daemon (outside any worker sandbox). */
-  gitFetch(input: { caller: string }): Promise<string>;
+  /** Fetch origin and prepare the task branch for an offline rebase. */
+  gitFetch(input: { caller: string; target?: string }): Promise<string>;
   /** Push the caller's task branch (never another branch) and open its PR, or update the open one's title and body. */
   ship(input: ShipInput): Promise<string>;
   /** The GitHub intake as a short text table (kind, repo#number, title, flags). No bodies. */

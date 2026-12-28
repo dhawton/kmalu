@@ -60,3 +60,26 @@ folder with no worktree and no branch, and cannot fetch, ship or be reviewed. `r
 
 kmalu keeps state and logs in `<workspace>/.kmalu/` and the [worker Go cache](docs/daemon.md#go-in-fenced-workers)
 in `<workspace>/.kmalu-go-cache/`. Add both folders to the workspace's `.gitignore`.
+
+## Rebasing a fenced worker
+
+The daemon needs Git 2.45 or newer for `git_fetch`, including in full clones. Run this worker tool
+before `git rebase origin/main`. By default it prepares the task base.
+For another tracked branch, pass e.g. `{"target":"origin/release"}`. Use the reported commit if the ref
+could move before the rebase. This does not change the task's PR base.
+
+Worktrees share their parent clone's object store. The daemon fetches and prunes the configured origin,
+then checks changed file versions on both sides of the rebase with `git --no-lazy-fetch`.
+Full clones need just the initial fetch and have no commit cap. In partial clones the daemon requests
+missing trees and changed blobs from the promisor origin, leaving the clone filter, index, working
+files and worker permissions alone. Preparation covers up to 1,024 commits including boundaries in
+partial clones and requests up to 1,024 missing IDs in two batches. Only these explicit requests use
+`--refetch` to skip negotiation with bitmap servers. Subtrees come with their parent trees. Transferred
+bytes can be large, and large diffs can hit the 120-second command timeout during verification.
+As with shipping, the daemon trusts the shared Git configuration.
+
+If shallow history cuts through the range, the owner can deepen the relevant branches in the parent clone
+(for example, `git fetch --deepen=100 origin main topic` when both branches exist on origin), then retry.
+For object-store errors check the parent's permissions and any alternate object directories. A successful
+daemon check cannot establish that the worker's sandbox can read an external object store. Submodules
+and Git LFS content need separate access.
