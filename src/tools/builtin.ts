@@ -305,7 +305,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
       "git_fetch",
       "Fetch origin and prepare Git objects for an offline rebase onto the task base. For a different tracked branch pass target (e.g. origin/main).",
       z.object({ target: text.max(1024).optional() }),
-      (i) => host.gitFetch({ caller: agentId, ...i }),
+      (i) => host.gitFetch({ ...i, caller: agentId }),
     ),
     define(
       "ship",

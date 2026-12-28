@@ -37,8 +37,11 @@ function fixture(...options: string[]) {
   git(origin, "config", "uploadpack.allowFilter", "true");
   git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
   if (options.includes("--sparse")) {
-    mkdirSync(join(origin, "outside"));
-    for (let i = 0; i < 1100; i++) writeFileSync(join(origin, "outside", String(i)), String(i));
+    for (let i = 0; i < 1100; i++) {
+      const subdir = join(origin, "outside", String(i));
+      mkdirSync(subdir, { recursive: true });
+      writeFileSync(join(subdir, "file"), String(i));
+    }
     git(origin, "add", "outside");
   }
   const old = commit(origin, "a", "outside range");
@@ -75,8 +78,8 @@ test("a filtered fetch leaves blobs missing, including the merge base. Prepare b
   expect(git(wt, "show", "HEAD:b")).toBe("new");
 });
 
-test("shallow divergence requires owner action, while a shared shallow boundary is enough", async () => {
-  const { repo, wt, task, origin } = fixture("--depth=1", "--no-single-branch");
+test.each(["unfiltered", "blob:none"])("shallow %s clone requires owner action only when ancestry is missing", async filter => {
+  const { repo, wt, task, origin } = fixture("--depth=1", "--no-single-branch", ...(filter === "unfiltered" ? [] : ["--filter=blob:none"]));
   expect(await fetchForRebase(exec, task)).toContain("shallow history");
   expect(git(repo, "rev-parse", "--is-shallow-repository")).toBe("true");
   git(wt, "switch", "-qc", "kmalu/local", "main");
@@ -117,6 +120,7 @@ test("workers sharing a filtered clone serialize fetches and reuse verified obje
     if (!cmd.includes("fetch")) return exec(cmd, cwd);
     if (cmd.includes("--refetch")) {
       requests++;
+      expect(cmd).toContain("--no-auto-maintenance");
       expect(cmd.slice(cmd.indexOf("origin") + 1).sort()).toEqual([base, middle, tip].sort());
     }
     expect(++active).toBe(1);
@@ -143,18 +147,26 @@ test("failure to obtain objects cannot report success or leak Git diagnostics", 
   expect(await fetchForRebase(exec, task)).toContain("git fetch failed");
 });
 
-test("a tree filter needs a second scan for blobs. An explicit target overrides the task base", async () => {
-  const { task, repo, wt, origin, present, tip } = fixture("--filter=tree:0");
+test("a treeless clone with 1,100 unchanged directories rebases a deep path onto an explicit target", async () => {
+  const { task, repo, wt, origin, present, tip } = fixture("--filter=tree:0", "--sparse");
   mkdirSync(join(origin, "one/two/three/four"), { recursive: true });
   const deep = commit(origin, "one/two/three/four/five", "deep");
   git(origin, "branch", "release/current");
-  expect(await fetchForRebase(exec, { ...task, base: "origin/topic" }, "origin/release/current")).toContain("fetched origin");
+  const requests: string[][] = [];
+  const record: Exec = (cmd, cwd) => {
+    if (cmd.includes("--refetch")) requests.push(cmd.slice(cmd.indexOf("origin") + 1));
+    return exec(cmd, cwd);
+  };
+  expect(await fetchForRebase(record, { ...task, base: "origin/topic" }, "origin/release/current")).toContain("fetched origin");
+  expect(requests).toHaveLength(2);
+  expect(requests.flat().length).toBeLessThan(12);
   expect(present(tip)).toBe(true);
   expect(present(deep)).toBe(true);
   expect(git(repo, "config", "remote.origin.partialclonefilter")).toBe("tree:0");
   renameSync(origin, origin + "-offline");
   git(wt, "rebase", "origin/release/current");
-});
+  expect(git(wt, "show", "HEAD:one/two/three/four/five")).toBe("deep");
+}, 20_000);
 
 test("a missing local blob in a full clone is a storage error", async () => {
   const { repo, wt, task } = fixture();
@@ -176,12 +188,12 @@ test("full clones bypass the partial-clone cap even after 1,025 commits", async 
 
 test("unchanged, sparse paths do not consume the hydration budget", async () => {
   const { task, origin, present, tip } = fixture("--filter=blob:none", "--sparse");
-  const outside = git(origin, "rev-parse", "HEAD:outside/1");
+  const outside = git(origin, "rev-parse", "HEAD:outside/1/file");
   expect(present(outside)).toBe(false);
   expect(await fetchForRebase(exec, task)).toContain("fetched origin");
   expect(present(tip)).toBe(true);
   expect(present(outside)).toBe(false);
-});
+}, 20_000);
 
 test("a stale tracking ref outside the fetch refspec is not ready", async () => {
   const { task, repo } = fixture();

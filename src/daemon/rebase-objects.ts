@@ -104,7 +104,8 @@ export async function fetchForRebase(exec: Exec, task: Pick<TaskRec, "repo" | "b
       if (!missing.length) return;
       // Skip negotiation only for these explicit IDs. Bitmap servers can otherwise omit wanted objects
       // reachable from commits we already have. Include subtrees at any depth but only requested blobs.
-      const result = await git(...fetchArgs, "--no-tags", "--no-prune", "--refmap=", "--refetch", "--filter=blob:none", "origin", ...missing);
+      const result = await git(...fetchArgs, "--no-tags", "--no-prune", "--refmap=", "--no-auto-maintenance",
+        "--refetch", "--filter=blob:none", "origin", ...missing);
       if (result.code) return "origin could not supply missing objects. Ask the owner to check promisor access and object availability.";
       const verify = await scan(trees ? commits : missing);
       if (verify.code || verify.out.trim()) return storage;
