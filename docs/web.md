@@ -155,13 +155,15 @@ alone cannot log in. Delete the file and restart the daemon to end all sessions.
 
 ## Approvals
 
-A CLI tool call that waits for your yes or no (see "Permission prompts" in `daemon.md`) is an approval. Questions
-from agents and from Claude's own question tool stay questions.
+A CLI tool call that waits for your yes or no (see "Permission prompts" in `daemon.md`) is an approval. So is a
+worker's grant request (see "Worker requests" in `grants.md`): it shows as `kmalu grant` with the exact command, the
+scope and the worker's reason. Questions from agents and from Claude's own question tool stay questions.
 
 - **Needs me** on the Overview shows approvals first, apart from the questions. Each shows the agent, the tool and
   its input in a small code block. Long input is folded: click **Input** to open it.
 - **Allow** sends `user_reply` with "yes". **Deny** sends "no". **Reason…** opens a field: **Deny** then sends
   "no: <reason>", and the agent gets "The user said no: <reason>".
+- For a grant request, **Allow** grants it at once, like `kmalu grant`. Nothing else to type.
 - An agent's page shows its own approvals the same way.
 - The tab title starts with the count of open questions and approvals, for example `(2) kmalu · Overview`.
 

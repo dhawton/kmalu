@@ -72,6 +72,8 @@ export interface DaemonOptions {
   platform?: string;
   cgroup?: string;
   grantClock?: () => number;
+  /** How long a worker's grant request waits for the owner. Default 1 hour. */
+  grantAskMs?: number;
   /** Where the web page's log lines go. Default: stderr (the daemon log). */
   webLog?: (line: string) => void;
   /** How often a grouped page tries a peer workspace again. Default 10 s. */
@@ -207,7 +209,8 @@ export class Daemon {
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
-    this.grants = new Grants(this, opts.grantClock);
+    this.grants = new Grants(this, opts.grantClock, opts.grantAskMs);
+    this.grants.onAsks = () => this.pushQuestions();
     this.config = opts.config;
     this.dir = kmaluDir(opts.config);
     this.socketPath = opts.socketPath ?? join(this.dir, SOCKET_NAME);
@@ -999,6 +1002,20 @@ export class Daemon {
     if (this.shuttingDown) throw new Error("Daemon restarting or stopping. Reply was not sent.");
     if (source) this.checkPhoneText(text, this.isApproval(re), source);
     const answer = text.trim().toLowerCase();
+    const grant = this.grants.asks.get(re);
+    if (grant) {
+      // A worker's grant request: only this reply, from a human client, applies it. The orchestrator gets a notice.
+      this.metrics.questionAnswered(this.agentProject(grant.task.id), Date.now() - Date.parse(grant.at));
+      try {
+        this.notice(`kmalu: ${this.grants.answer(re, /^(1|yes|y)$/.test(answer), denyReason(text))}`);
+      } catch (e) {
+        this.notice(`kmalu: grant request refused: ${(e as Error).message}`);
+        throw e;
+      } finally {
+        this.pushQuestions();
+      }
+      return;
+    }
     const perm = this.permissions.get(re);
     const asked = perm ?? this.bus.openQuestions().find((q) => q.id === re);
     if (asked) this.metrics.questionAnswered(this.agentProject("agent" in asked ? asked.agent : asked.from), Date.now() - Date.parse(asked.at));
@@ -1240,6 +1257,11 @@ export class Daemon {
       ...[...this.permissions].map(([id, p]): OpenQuestion => ({
         id, from: p.agent, at: p.at, text: p.text, options: p.options,
         ...(p.approval ? { kind: "approval", agent: p.agent, tool: p.approval.tool, input: p.approval.input } : {}),
+      })),
+      // A worker's grant request. A phone needs its passkey to answer it, like any approval.
+      ...[...this.grants.asks.values()].map((a): OpenQuestion => ({
+        id: a.id, from: a.task.id, at: a.at, text: a.text, options: ["yes", "no"],
+        kind: "approval", agent: a.task.id, tool: "kmalu grant", input: a.input,
       })),
     ];
   }

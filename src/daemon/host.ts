@@ -469,6 +469,10 @@ export class DaemonHost implements Host {
     return this.d.restartApproved;
   }
 
+  async requestGrant(i: { caller: string; grant: string; why: string; for?: string }): Promise<string> {
+    return this.d.grants.ask(i.caller, i.grant, i.why, i.for);
+  }
+
   async restartDaemon(): Promise<string> {
     if (!this.d.restartApproved) throw new Error(`${this.d.owner} has not said "restart"`);
     this.d.restart();

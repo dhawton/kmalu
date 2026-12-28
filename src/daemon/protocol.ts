@@ -96,8 +96,8 @@ export interface OpenQuestion {
   /** Up to 3 options. Empty: free text answer. */
   options: string[];
   /**
-   * "approval" (a CLI tool permission or an outward-action ask): options are yes / no. Answer "yes" to allow, "no" or
-   * "no: <reason>" to deny. A phone needs its passkey to answer one. Absent: a question.
+   * "approval" (a CLI tool permission, an outward-action ask or a worker grant request): options are yes / no. Answer
+   * "yes" to allow, "no" or "no: <reason>" to deny. A phone needs its passkey to answer one. Absent: a question.
    */
   kind?: "question" | "approval";
   /** Approvals: the agent that waits, the tool and its input as text (capped at 4000 characters). */

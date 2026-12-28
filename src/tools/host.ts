@@ -92,6 +92,8 @@ export interface Host {
   queueList(input: { state?: QueueMoveInput["state"]; project?: string }): Promise<string>;
   /** The demand rows as a short text table. */
   demand(): Promise<string>;
+  /** A worker asks the owner for a grant. Opens an approval question. Never grants by itself. */
+  requestGrant(input: { caller: string; grant: string; why: string; for?: string }): Promise<string>;
 }
 
 export interface ShipInput {

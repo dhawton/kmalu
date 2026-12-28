@@ -38,7 +38,7 @@ function contains(parent: string, child: string): boolean {
   }
 }
 
-/** Worker proposals get syntax checks only. The daemon resolves and approves the actual destination. */
+/** With `controls` false: syntax checks only. Else the daemon resolves and checks the actual destination. */
 export function grantName(value: string, readOnly: boolean, controls: readonly string[] | false = []): string {
   if (typeof value !== "string" || unsafe.test(value)) throw Error("invalid grant");
   if (readOnly && (value === "admin" || value.startsWith("write:"))) throw Error("read-only task refuses admin and write grants");
@@ -101,13 +101,15 @@ export function grantCommand(action: "grant" | "revoke", task: string, name: str
   return `kmalu ${action} ${quote(task)} ${quote(name)}${time} ${quote(dir)}`;
 }
 
-export function proposal(task: string, name: string, why: string, dir: string): string {
-  if (unsafe.test(why)) throw Error("use a plain, single-line reason");
-  const command = grantCommand("grant", task, name, dir);
-  return [
-    "Use ask_user to show the owner the following proposed change and exact command. Never run it. A reply cannot grant access.",
-    `Task ${task} requests ${name} for 2h — ${scope(name)}.`,
-    `Worker reason (untrusted): ${JSON.stringify(why)}`,
-    command,
-  ].join("\n");
+/** A worker's reason shows to the owner. Keep it on one plain line. */
+export function plainReason(why: string): string {
+  if (typeof why !== "string" || unsafe.test(why) || !why.trim()) throw Error("use a plain, single-line reason");
+  return why.trim();
+}
+
+/** Host and socket grants need selective sandbox support. Only Claude has it. */
+export function inactiveOn(name: string, backend: string | undefined): string | undefined {
+  if ((name.startsWith("socket:") || name.startsWith("host:")) && backend && backend !== "claude") {
+    return `Inactive on the current backend (${backend})`;
+  }
 }
