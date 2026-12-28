@@ -281,7 +281,7 @@ export class Screen {
       const n = Math.max(0, this.total - this.seen);
       if (this.page > 1) {
         this.page--;
-        bottom.unshift(paint(clip(`Scrolled back · ${n} new line${n === 1 ? "" : "s"} below · End to resume`, w), "33", color));
+        bottom.unshift(paint(clip(`Scrolled back · ${n} new line${n === 1 ? "" : "s"} below · Ctrl-End to resume`, w), "33", color));
       }
     }
     const start = this.top ?? this.liveStart;

@@ -85,11 +85,10 @@ export class LineEditor {
         else if (key === "[?2026;2$y") out.push({ kind: "sync" });
         else if (key === "[5~" || key === "[6~") out.push({ kind: "scroll", direction: key === "[5~" ? -1 : 1 });
         else if (/^\[<6[45];\d+;\d+M$/.test(key)) out.push({ kind: "scroll", direction: key.startsWith("[<64") ? -1 : 1, wheel: true });
-        else if (["[F", "OF", "[4~", "[8~"].includes(key)) {
-          // End: the end of the line, and back to the newest output.
-          this.cursor = this.lineEnd();
-          out.push({ kind: "scroll", direction: 0 });
-        } else if (["[H", "OH", "[1~", "[7~"].includes(key)) this.move(this.lineStart(), out);
+        // Ctrl-End: back to the newest output. End only moves the cursor.
+        else if (["[1;5F", "[4;5~", "[8;5~", "[8^"].includes(key)) out.push({ kind: "scroll", direction: 0 });
+        else if (["[F", "OF", "[4~", "[8~"].includes(key)) this.move(this.lineEnd(), out);
+        else if (["[H", "OH", "[1~", "[7~"].includes(key)) this.move(this.lineStart(), out);
         else if (key === "[D" || key === "OD") this.move(this.step(-1), out);
         else if (key === "[C" || key === "OC") this.move(this.step(1), out);
         else if (/^\[1;[35]D$/.test(key)) this.move(this.wordLeft(), out);
