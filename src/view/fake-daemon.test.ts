@@ -210,6 +210,20 @@ describe("kmalu view against a fake daemon", () => {
     await until(() => s.text().includes("newest row"));
   });
 
+  test("a mouse drag selects and copies with OSC 52; a key press clears the highlight", async () => {
+    const d = fakeDaemon({ history: [{ ts: "t", type: "assistant", text: "hello world" }] });
+    const { v, s } = await open(d, "w1");
+    await until(() => s.text().includes("hello world"));
+    v.key("\x1b[<0;1;1M\x1b[<32;5;1M\x1b[<0;5;1m");
+    await until(() => s.text().includes("\x1b[7mhello\x1b[27m world"));
+    expect(s.text()).toContain(`\x1b]52;c;${Buffer.from("hello").toString("base64")}\x07`);
+    expect(s.text()).toContain("Copied 5 characters");
+    const mark = s.text().length;
+    v.key("x");
+    await until(() => s.text().slice(mark).includes("\x1b[1;1H\x1b[2Khello world"));
+    expect(d.got.some((m) => m.type === "input")).toBe(false);
+  });
+
   test("typing sends input; Ctrl-C sends interrupt; Ctrl-D leaves", async () => {
     const d = fakeDaemon();
     const { v, s } = await open(d, "w1");

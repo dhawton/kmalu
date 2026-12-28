@@ -65,8 +65,14 @@ Enter sends the text as a new input. The cursor is a steady block while the view
 terminal's own cursor shape back when it closes.
 
 The mouse wheel scrolls the view one line per step, and Page Up and Page Down move a page. Typing and Enter keep the
-scrollback position; Ctrl-End returns to the newest output. While the view has the mouse, hold Shift (Option in
-iTerm) to select text. `KMALU_MOUSE=0` gives the mouse back to the terminal.
+scrollback position; Ctrl-End returns to the newest output.
+
+A plain drag selects transcript text and shows it in reverse video. A double click selects a word, a triple click a
+whole line. Drag above or below the transcript to scroll while you select. When you let go, the view copies the text
+to the clipboard with OSC 52 and shows "Copied N characters" for two seconds. The copy has no styles or links, and a
+line that the view wrapped copies as one line. A click, a key press or a resize clears the selection. The terminal
+must allow OSC 52; in tmux, set `set-clipboard on`. Shift-drag (Option in iTerm) still gives the terminal's own
+selection. `KMALU_MOUSE=0` gives the mouse back to the terminal.
 
 ## Tools
 

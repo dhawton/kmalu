@@ -3,7 +3,25 @@ export type InputAction =
   | { kind: "submit"; text: string; id?: string; replace?: boolean }
   | { kind: "interrupt" | "quit" | "sync" | "edit" }
   | { kind: "scroll"; direction: number; wheel?: boolean }
+  /** The left mouse button: pressed, moved while held, or let go. `x` and `y` are the 1-based column and row. */
+  | { kind: "mouse"; type: MouseType; x: number; y: number }
   | { kind: "pick"; index: number };
+
+export type MouseType = "press" | "drag" | "release";
+
+/**
+ * An SGR mouse report ("[<b;x;yM", or "m" for a release) of the left button with no modifier. Other buttons and
+ * modifier keys give null. Bit 32 of `b` marks motion; with ?1002h the terminal reports motion only while a button
+ * is held, so "[<32;x;yM" is a left drag.
+ */
+export function mouseEvent(key: string): { type: MouseType; x: number; y: number } | null {
+  const m = /^\[<(\d+);(\d+);(\d+)([Mm])$/.exec(key);
+  if (!m) return null;
+  const [b, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // Some terminals report a release as button 3 ("no button").
+  const type = m[4] === "m" ? (b === 0 || b === 3 ? "release" : null) : b === 0 ? "press" : b === 32 ? "drag" : null;
+  return type && { type, x, y };
+}
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -85,6 +103,10 @@ export class LineEditor {
         else if (key === "[?2026;2$y") out.push({ kind: "sync" });
         else if (key === "[5~" || key === "[6~") out.push({ kind: "scroll", direction: key === "[5~" ? -1 : 1 });
         else if (/^\[<6[45];\d+;\d+M$/.test(key)) out.push({ kind: "scroll", direction: key.startsWith("[<64") ? -1 : 1, wheel: true });
+        else if (key.startsWith("[<")) {
+          const mouse = mouseEvent(key);
+          if (mouse) out.push({ kind: "mouse", ...mouse });
+        }
         // Ctrl-End: back to the newest output. End only moves the cursor.
         else if (["[1;5F", "[4;5~", "[8;5~", "[8^"].includes(key)) out.push({ kind: "scroll", direction: 0 });
         else if (["[F", "OF", "[4~", "[8~"].includes(key)) this.move(this.lineEnd(), out);

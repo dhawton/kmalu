@@ -50,7 +50,7 @@ describe("markdown", () => {
     expect(open.rows).toEqual(["\x1b[2m┌──────────┐\x1b[0m"]);
     const code = markdown("  **x** test", 12, false, open.fenced);
     expect(code.rows).toEqual(["│   **x**  │", "│ test     │"]);
-    expect(markdown("```", 12, false, code.fenced)).toEqual({ rows: ["└──────────┘"], fenced: false });
+    expect(markdown("```", 12, false, code.fenced)).toEqual({ rows: ["└──────────┘"], fenced: false, soft: [null] });
   });
 });
 
