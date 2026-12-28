@@ -315,6 +315,12 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
           screen.synced = true;
           continue;
         }
+        if (a.kind === "mouse") {
+          screen.pointer(a.type, a.x, a.y);
+          continue;
+        }
+        // A key press ends the selection. The wheel keeps it: it points at the text, not at the screen.
+        if (!(a.kind === "scroll" && a.wheel)) screen.unselect();
         if (a.kind === "scroll") {
           screen.scroll(a.direction, a.wheel);
           continue;

@@ -1,6 +1,8 @@
 import type { Header, Line, Question } from "./model";
-import { clean, clip, isTableRow, isTableSeparator, markdown, paint, table, wrap, type Links } from "./markdown";
+import { clean, clip, isTableRow, isTableSeparator, markdown, paint, table, wrap, type Links, type Soft } from "./markdown";
 import { headerLine, idleFrames, questionBox } from "./render";
+import { characters, highlight, ordered, osc52, selectedText, wordAt, type Point } from "./select";
+import type { MouseType } from "./input";
 
 const ESC = "\x1b[";
 // "queued" is a plain gray (not faint), so waiting input stands out from tool and bus lines.
@@ -71,10 +73,34 @@ export function diff(previous: string[], next: string[]): string {
   return changes;
 }
 
+/** Two presses this close (ms) on the same cell make a double (or triple) click. */
+const CLICK_MS = 500;
+
+interface Selection {
+  anchor: Point;
+  focus: Point;
+  /** False until the drag leaves the anchor cell: a plain click selects nothing. */
+  shown: boolean;
+}
+
 export class Screen {
   private panel!: Panel;
   private history: Line[] = [];
   private rows: string[] = [];
+  /** How each row of `rows` goes on from the row above it (soft wraps), for copying. */
+  private soft: Soft[] = [];
+  /** The rows after `rows` in the last frame (a growing table, the streaming answer), and their soft wraps. */
+  private tail: string[] = [];
+  private tailSoft: Soft[] = [];
+  /** The first transcript row on the screen in the last frame. */
+  private start = 0;
+  private selection: Selection | null = null;
+  /** The left button is down on the transcript. */
+  private dragging = false;
+  private lastPress = { at: 0, line: -1, col: -1, count: 0 };
+  /** A short message in the row above the status line ("Copied 12 characters"). */
+  private note: string | null = null;
+  private noteTimer?: ReturnType<typeof setTimeout>;
   private rendered = 0;
   private fenced = false;
   private width = 0;
@@ -99,8 +125,9 @@ export class Screen {
   synced = false;
 
   /**
-   * Mouse reporting is on by default, so the wheel scrolls one line per step. While it is on, the terminal sends
-   * clicks to kmalu: hold Shift (Option in iTerm) to select text. `KMALU_MOUSE=0` turns it off.
+   * Mouse reporting is on by default, so the wheel scrolls one line per step and a drag selects and copies text
+   * (see `pointer`). Shift-drag (Option in iTerm) still gives the terminal's own selection. `KMALU_MOUSE=0` turns
+   * it off.
    */
   private mouse = process.env.KMALU_MOUSE !== "0";
 
@@ -132,7 +159,7 @@ export class Screen {
       // initializing its alternate buffer while processing the mode change.
       this.entered = true;
       // `2 q`: a steady (not blinking) block cursor. close() sets the terminal's default back with `0 q`.
-      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}2 q${ESC}?2026$p${ESC}?2004h${this.mouse ? `${ESC}?1000h${ESC}?1006h` : ""}`);
+      this.out.write(`${ESC}?1049h${ESC}2J${ESC}H${ESC}2 q${ESC}?2026$p${ESC}?2004h${this.mouse ? `${ESC}?1000h${ESC}?1002h${ESC}?1006h` : ""}`);
     }
     this.schedule();
   }
@@ -179,8 +206,12 @@ export class Screen {
     if (w !== this.width) {
       this.width = w;
       this.rows = this.banner ? this.banner.trimEnd().split("\n").filter(l => Bun.stringWidth(l) <= w) : [];
+      this.soft = this.rows.map(() => null);
       this.rendered = 0;
       this.fenced = false;
+      // The rows are laid out again, so a selection no longer points at the same text.
+      this.selection = null;
+      this.dragging = false;
     }
     while (this.rendered < this.history.length) {
       const { text, style } = this.history[this.rendered]!;
@@ -189,7 +220,9 @@ export class Screen {
         // A table that runs to the end may get more rows: frame() draws it fresh until it ends.
         if (t === "open") break;
         if (t) {
-          this.rows.push(...table(this.history.slice(this.rendered, t).map(l => l.text), w, color, links));
+          const rows = table(this.history.slice(this.rendered, t).map(l => l.text), w, color, links);
+          this.rows.push(...rows);
+          this.soft.push(...rows.map(() => null));
           this.rendered = t;
           continue;
         }
@@ -198,11 +231,14 @@ export class Screen {
       if (style === "text") {
         const block = markdown(text, w, color, this.fenced, links);
         this.rows.push(...block.rows);
+        this.soft.push(...block.soft);
         this.fenced = block.fenced;
       } else {
         this.fenced = false;
-        const lines = style === "tool" ? [clip(clean(text).replaceAll("\n", " "), w)] : wrap(text, w, links);
+        const soft: Soft[] = [];
+        const lines = style === "tool" ? [clip(clean(text).replaceAll("\n", " "), w)] : wrap(text, w, links, soft);
         for (const line of lines) this.rows.push(paint(line, styles[style], color));
+        this.soft.push(...(style === "tool" ? [null] : soft));
       }
     }
   }
@@ -222,11 +258,14 @@ export class Screen {
   }
 
   /** History lines the cache held back (a table still growing), drawn for this frame only. */
-  private pending(w: number): string[] {
+  private pending(w: number): { rows: string[]; soft: Soft[] } {
     const lines = this.history.slice(this.rendered).map(l => l.text);
-    if (!lines.length) return [];
-    if (lines.length > 1 && isTableSeparator(lines[1]!)) return table(lines, w, this.out.color, this.links);
-    return lines.flatMap(l => markdown(l, w, this.out.color, false, this.links).rows);
+    if (lines.length > 1 && isTableSeparator(lines[1]!)) {
+      const rows = table(lines, w, this.out.color, this.links);
+      return { rows, soft: rows.map(() => null) };
+    }
+    const blocks = lines.map(l => markdown(l, w, this.out.color, false, this.links));
+    return { rows: blocks.flatMap(b => b.rows), soft: blocks.flatMap(b => b.soft) };
   }
 
   frame(): string[] {
@@ -237,7 +276,10 @@ export class Screen {
     const unread = Math.max(0, this.total - this.seen);
     const resized = w !== this.width;
     this.reflow(w);
-    const tail = [...this.pending(w), ...(partial ? markdown(partial, w, color, this.fenced, this.links).rows : [])];
+    const held = this.pending(w);
+    const streaming = partial ? markdown(partial, w, color, this.fenced, this.links) : { rows: [], soft: [] };
+    const tail = [...held.rows, ...streaming.rows];
+    const tailSoft = [...held.soft, ...streaming.soft];
     this.total = this.rows.length + tail.length;
     const count = question ? question.more + 1 : 0;
     const title = headerLine(header, w, count, reconnecting, this.idleFrame, this.panel.updateAvailable);
@@ -259,8 +301,9 @@ export class Screen {
     if (showHeader) {
       const status = paint(title, "0;94;49", color);
       const queue = this.panel.queue ? paint(clip(clean(this.panel.queue), w), "2", color) : null;
-      if (queue && spare >= 3) bottom.unshift("", status, queue, "");
-      else if (spare >= 2) bottom.unshift("", status, "");
+      const note = this.note ? paint(clip(this.note, w), "32", color) : "";
+      if (queue && spare >= 3) bottom.unshift(note, status, queue, "");
+      else if (spare >= 2) bottom.unshift(note, status, "");
       else bottom.unshift(status);
     }
     if (question && spare < 0) {
@@ -270,6 +313,7 @@ export class Screen {
       if (room === 1) box.push(hint);
       else if (room >= 2) bottom.unshift(hint);
       tail.push(...box);
+      tailSoft.push(...box.map(() => null));
       this.total += box.length;
     } else bottom.unshift(...box);
     this.page = h - bottom.length;
@@ -285,10 +329,123 @@ export class Screen {
       }
     }
     const start = this.top ?? this.liveStart;
+    this.start = start;
+    this.tail = tail;
+    this.tailSoft = tailSoft;
     const body = this.rows.slice(start, start + this.page);
     body.push(...tail.slice(Math.max(0, start - this.rows.length), Math.max(0, start + this.page - this.rows.length)));
+    if (this.selection?.shown) {
+      const [first, last] = ordered(this.selection.anchor, this.selection.focus);
+      body.forEach((row, i) => {
+        const line = start + i;
+        if (line >= first.line && line <= last.line) {
+          body[i] = highlight(row, line === first.line ? first.col : 0, line === last.line ? last.col : Infinity);
+        }
+      });
+    }
     while (body.length < this.page) body.push("");
     return [...body, ...bottom];
+  }
+
+  /** The transcript row `line` of the last frame, or "" past its end. */
+  private row(line: number): string {
+    return line < this.rows.length ? this.rows[line] ?? "" : this.tail[line - this.rows.length] ?? "";
+  }
+
+  private softAt(line: number): Soft {
+    return line < this.rows.length ? this.soft[line] ?? null : this.tailSoft[line - this.rows.length] ?? null;
+  }
+
+  /** Clear the selection (a key press does). */
+  unselect() {
+    if (!this.selection && !this.dragging) return;
+    this.selection = null;
+    this.dragging = false;
+    this.schedule();
+  }
+
+  /** The selected text, as it is copied. Empty with no selection. */
+  selected(): string {
+    const s = this.selection;
+    return s?.shown ? selectedText(s.anchor, s.focus, l => this.row(l), l => this.softAt(l)) : "";
+  }
+
+  /**
+   * A left button event at the 1-based column `x` and row `y`. A press on the transcript starts a selection there
+   * (a double click takes the word, a triple click the whole line), a drag extends it, and the release copies it
+   * with OSC 52. The selection points at transcript rows, not screen rows, so it stays on its text when the view
+   * scrolls. A drag below the transcript scrolls down one line per event; a drag up onto its first row scrolls up.
+   */
+  pointer(type: MouseType, x: number, y: number) {
+    if (!this.mouse || this.closed || !this.panel) return;
+    this.frame();
+    const col = Math.min(Math.max(0, x - 1), this.width - 1);
+    const row = y - 1;
+    if (type === "press") {
+      this.selection = null;
+      this.dragging = false;
+      if (row < 0 || row >= this.page) {
+        this.schedule();
+        return;
+      }
+      const at = { line: this.start + row, col };
+      const now = Date.now();
+      const last = this.lastPress;
+      const again = now - last.at <= CLICK_MS && last.line === at.line && Math.abs(last.col - col) <= 1;
+      const count = again ? (last.count % 3) + 1 : 1;
+      this.lastPress = { at: now, line: at.line, col, count };
+      this.dragging = true;
+      this.selection = { anchor: at, focus: at, shown: false };
+      if (count === 2) {
+        const word = wordAt(this.row(at.line), col);
+        if (word) this.selection = { anchor: { line: at.line, col: word[0] }, focus: { line: at.line, col: word[1] }, shown: true };
+      } else if (count === 3) {
+        // The whole line, with the rows it wraps onto.
+        let first = at.line;
+        let end = at.line;
+        while (first > 0 && this.softAt(first)) first--;
+        while (end + 1 < this.total && this.softAt(end + 1)) end++;
+        this.selection = { anchor: { line: first, col: 0 }, focus: { line: end, col: Infinity }, shown: true };
+      }
+    } else if (type === "drag") {
+      const s = this.selection;
+      if (!s || !this.dragging) return;
+      let r = row;
+      if (row >= this.page) {
+        this.scroll(1, true);
+        this.frame();
+        r = this.page - 1;
+      } else if (row <= 0 && s.anchor.line > this.start) {
+        // Only a drag that comes up from below scrolls, so a selection on the first row itself stays put.
+        this.scroll(-1, true);
+        this.frame();
+        r = 0;
+      }
+      r = Math.min(Math.max(0, r), this.page - 1);
+      s.focus = { line: this.start + r, col };
+      if (s.focus.line !== s.anchor.line || s.focus.col !== s.anchor.col) s.shown = true;
+    } else {
+      if (!this.dragging) return;
+      this.dragging = false;
+      const text = this.selected();
+      if (!text) this.selection = null;
+      else {
+        this.out.write(osc52(text));
+        const n = characters(text);
+        this.flash(`Copied ${n} character${n === 1 ? "" : "s"}`);
+      }
+    }
+    this.schedule();
+  }
+
+  /** Show `text` above the status line for two seconds. */
+  private flash(text: string) {
+    clearTimeout(this.noteTimer);
+    this.note = text;
+    this.noteTimer = setTimeout(() => {
+      this.note = null;
+      this.schedule();
+    }, 2000);
   }
 
   private draw() {
@@ -310,7 +467,8 @@ export class Screen {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.timer);
+    clearTimeout(this.noteTimer);
     this.stopIdle();
-    if (this.entered) this.out.write(`${ESC}?2004l${this.mouse ? `${ESC}?1006l${ESC}?1000l` : ""}${ESC}0m${ESC}0 q${ESC}?25h${ESC}?1049l`);
+    if (this.entered) this.out.write(`${ESC}?2004l${this.mouse ? `${ESC}?1006l${ESC}?1002l${ESC}?1000l` : ""}${ESC}0m${ESC}0 q${ESC}?25h${ESC}?1049l`);
   }
 }
