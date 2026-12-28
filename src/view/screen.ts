@@ -99,10 +99,10 @@ export class Screen {
   synced = false;
 
   /**
-   * Mouse reporting (wheel scrolling) is off by default: while it is on, the terminal sends clicks to kmalu and the
-   * user cannot select or copy text. `KMALU_MOUSE=1` turns it on.
+   * Mouse reporting is on by default, so the wheel scrolls one line per step. While it is on, the terminal sends
+   * clicks to kmalu: hold Shift (Option in iTerm) to select text. `KMALU_MOUSE=0` turns it off.
    */
-  private mouse = process.env.KMALU_MOUSE === "1";
+  private mouse = process.env.KMALU_MOUSE !== "0";
 
   constructor(private out: ScreenOut, private banner = "") {}
 
@@ -161,7 +161,7 @@ export class Screen {
     else {
       this.frame();
       const bottom = this.liveStart;
-      const next = (this.top ?? bottom) + direction * (wheel ? 3 : Math.max(1, this.page - 1));
+      const next = (this.top ?? bottom) + direction * (wheel ? 1 : Math.max(1, this.page - 1));
       if (this.top === null) this.seen = this.total;
       this.top = next >= bottom || !bottom ? null : Math.max(0, next);
     }

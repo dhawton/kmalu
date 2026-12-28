@@ -218,6 +218,20 @@ test("a two-row pane scrolls the question hint away, a single row keeps the answ
   screen.close();
 });
 
+test("one wheel step scrolls one line", () => {
+  const screen = new Screen({ columns: 80, rows: 24, color: false, write() {} });
+  screen.update(panel);
+  screen.print(Array.from({ length: 60 }, (_, i) => ({ style: "text", text: String(i) })));
+  expect(screen.frame()[0]).toBe("40");
+  screen.scroll(-1, true);
+  expect(screen.frame()[0]).toBe("39");
+  screen.scroll(-1, true);
+  expect(screen.frame()[0]).toBe("38");
+  screen.scroll(1, true);
+  expect(screen.frame()[0]).toBe("39");
+  screen.close();
+});
+
 test("page movement, frozen scrollback, incoming lines and return to live", () => {
   const out = { columns: 80, rows: 24, color: false, write() {} };
   const screen = new Screen(out);
@@ -344,7 +358,7 @@ test("first frame and resize repaint every row even after layout or an unchanged
   screen.close();
 });
 
-test("mouse reporting stays off unless KMALU_MOUSE=1, so text can be selected", () => {
+test("mouse reporting is on unless KMALU_MOUSE=0", () => {
   const run = (mouse?: string) => {
     const before = process.env.KMALU_MOUSE;
     if (mouse === undefined) delete process.env.KMALU_MOUSE;
@@ -360,10 +374,12 @@ test("mouse reporting stays off unless KMALU_MOUSE=1, so text can be selected", 
       else process.env.KMALU_MOUSE = before;
     }
   };
-  expect(run()).not.toContain("\x1b[?1000h");
-  expect(run()).not.toContain("\x1b[?1006h");
+  expect(run()).toContain("\x1b[?1000h");
+  expect(run()).toContain("\x1b[?1006h");
+  expect(run()).toContain("\x1b[?1000l");
   expect(run("1")).toContain("\x1b[?1000h");
-  expect(run("1")).toContain("\x1b[?1000l");
+  expect(run("0")).not.toContain("\x1b[?1000h");
+  expect(run("0")).not.toContain("\x1b[?1006h");
 });
 
 test("queued input is gray, not faint like tool lines", () => {
