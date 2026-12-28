@@ -190,7 +190,7 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text().slice(before)).not.toContain("workspace.-");
   });
 
-  test("typing restores live history after Page Up", async () => {
+  test("typing keeps the scrollback position; Enter returns to live history", async () => {
     const d = fakeDaemon({ history: [{ ts: "t", type: "assistant", text: "row\n".repeat(50) }] });
     const { v, s } = await open(d, "w1");
     await until(() => s.text().includes("row"));
@@ -199,9 +199,12 @@ describe("kmalu view against a fake daemon", () => {
     d.push({ type: "event", agent: "w1", event: { type: "text", text: "newest row\n" } });
     await until(() => s.text().includes("1 new line"));
     expect(s.text()).not.toContain("newest row");
+    const mark = s.text().length;
     v.key("x");
+    await until(() => s.text().slice(mark).includes("you> x"));
+    expect(s.text()).not.toContain("newest row");
+    v.key("\r");
     await until(() => s.text().includes("newest row"));
-    expect(s.text()).toContain("you> x");
   });
 
   test("typing sends input; Ctrl-C sends interrupt; Ctrl-D leaves", async () => {
