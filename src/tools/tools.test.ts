@@ -66,8 +66,14 @@ describe("tool sets", () => {
   });
 
   test("worker tools", async () => {
-    const { client } = await connect("worker", "w1");
+    const { client, call } = await connect("worker", "w1");
     expect(await names(client)).toEqual(["ask", "claim", "git_fetch", "greet", "inbox", "msg", "peers", "release", "report", "request_grant", "review_run", "ship"].sort());
+    await call("git_fetch");
+    await call("git_fetch", { target: "origin/release" });
+    expect(host.calls).toEqual([
+      { method: "gitFetch", input: { caller: "w1" } },
+      { method: "gitFetch", input: { caller: "w1", target: "origin/release" } },
+    ]);
   });
 
   test("reviewer tools: report only", async () => {

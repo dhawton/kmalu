@@ -68,7 +68,7 @@ export class FakeHost implements Host {
     this.rec("intakeList", i);
     return `intake ${i.project ?? "all"} ${i.kind ?? "all"}`;
   }
-  async gitFetch(i: { caller: string }) {
+  async gitFetch(i: { caller: string; target?: string }) {
     this.rec("gitFetch", i);
     return `fetched for ${i.caller}`;
   }

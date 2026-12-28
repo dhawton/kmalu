@@ -13,6 +13,7 @@ import { prFromUrl, queueTable } from "../queue/queue";
 import { demandTable } from "../metrics/metrics";
 import { attachWorkspaceFiles, listWorkspace, readWorkspaceFile, WorkspaceFileError } from "../tools/workspace-files";
 import type { Daemon } from "./daemon";
+import { fetchForRebase } from "./rebase-objects";
 import type { Herd } from "./herdr";
 
 export type Exec = (cmd: string[], cwd: string) => Promise<{ code: number; out: string; err: string }>;
@@ -367,7 +368,7 @@ export class DaemonHost implements Host {
 
   // ---- git for workers ----------------------------------------------------------------------------------------------
   // A fenced worker cannot reach the owner's git login (SSH agent, keychain). The daemon runs these few remote steps
-  // for it, in its own task worktree and only on its own branch.
+  // for its task branch. Fetch runs in the configured repo, ship in the task worktree.
 
   private workerTask(caller: string): TaskRec | string {
     const t = this.d.tasks.get(caller);
@@ -382,11 +383,10 @@ export class DaemonHost implements Host {
     return this.d.intake.list(i);
   }
 
-  async gitFetch(i: { caller: string }): Promise<string> {
+  async gitFetch(i: { caller: string; target?: string }): Promise<string> {
     const t = this.workerTask(i.caller);
     if (typeof t === "string") return t;
-    const r = await this.git(t.worktree, "fetch", "--prune", "origin");
-    return r.code === 0 ? `fetched origin${(r.err || r.out).trim() ? `\n${clip((r.err || r.out).trim())}` : " (up to date)"}` : `git fetch failed: ${clip((r.err || r.out).trim())}`;
+    return fetchForRebase(this.exec, t, i.target);
   }
 
   async ship(i: ShipInput): Promise<string> {

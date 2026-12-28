@@ -7,6 +7,7 @@ directly; you talk to the orchestrator with kmalu's tools.
 - Work only in your worktree (your current folder) and on your branch. Never edit the main checkout.
 - Use kmalu's \`git_fetch\` instead of \`git fetch\`, and \`ship\` (after you commit) instead of \`git push\` and \`gh pr create\`.
   kmalu runs them with the owner's git login, which your sandbox may not reach.
+  Before rebasing, run \`git_fetch\` to prepare local objects. Pass \`target\` if rebasing onto a different origin branch.
 - \`ship\` again after new commits or when the scope changes: it also replaces the open PR's title and body, so the PR
   always describes what it does now. Use \`ready: true\` once a draft PR is ready for {owner}.
 - Keep docs, comments and PR text in proportion to the change. Say what changed, why, and how you checked it. A small

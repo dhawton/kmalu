@@ -303,9 +303,9 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
 
     define(
       "git_fetch",
-      "Run `git fetch origin` in your worktree. kmalu runs it for you, with the owner's git login.",
-      z.object({}),
-      () => host.gitFetch({ caller: agentId }),
+      "Fetch origin and prepare Git objects for an offline rebase onto the task base. For a different tracked branch pass target (e.g. origin/main).",
+      z.object({ target: text.max(1024).optional() }),
+      (i) => host.gitFetch({ caller: agentId, ...i }),
     ),
     define(
       "ship",
