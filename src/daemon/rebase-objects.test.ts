@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,6 +36,11 @@ function fixture(...options: string[]) {
   git(dir, "init", "-q", "-b", "main", origin);
   git(origin, "config", "uploadpack.allowFilter", "true");
   git(origin, "config", "uploadpack.allowAnySHA1InWant", "true");
+  if (options.includes("--sparse")) {
+    mkdirSync(join(origin, "outside"));
+    for (let i = 0; i < 1100; i++) writeFileSync(join(origin, "outside", String(i)), String(i));
+    git(origin, "add", "outside");
+  }
   const old = commit(origin, "a", "outside range");
   const base = commit(origin, "a", "base\n1\n2\n3\nend\n");
   git(origin, "switch", "-qc", "topic");
@@ -134,9 +139,12 @@ test("failure to obtain objects cannot report success or leak Git diagnostics", 
 
 test("a tree filter needs a second scan for blobs. An explicit target overrides the task base", async () => {
   const { task, repo, wt, origin, present, tip } = fixture("--filter=tree:0");
+  mkdirSync(join(origin, "one/two/three/four"), { recursive: true });
+  const deep = commit(origin, "one/two/three/four/five", "deep");
   git(origin, "branch", "release/current");
   expect(await fetchForRebase(exec, { ...task, base: "origin/topic" }, "origin/release/current")).toContain("fetched origin");
   expect(present(tip)).toBe(true);
+  expect(present(deep)).toBe(true);
   expect(git(repo, "config", "remote.origin.partialclonefilter")).toBe("tree:0");
   renameSync(origin, origin + "-offline");
   git(wt, "rebase", "origin/release/current");
@@ -147,4 +155,48 @@ test("a missing local blob in a full clone is a storage error", async () => {
   const id = commit(wt, "local", "not on origin");
   rmSync(join(repo, ".git", "objects", id.slice(0, 2), id.slice(2)));
   expect(await fetchForRebase(exec, task)).toContain("object store");
+});
+
+test("full clones bypass the partial-clone cap even after 1,025 commits", async () => {
+  const { task, origin, repo } = fixture();
+  const parent = git(origin, "rev-parse", "HEAD");
+  const commits = Array.from({ length: 1025 }, (_, i) =>
+    `commit refs/heads/main\ncommitter t <t@example.com> ${1700000000 + i} +0000\ndata 0\n${i ? "" : `from ${parent}\n`}\n`);
+  const result = Bun.spawnSync(["git", "fast-import", "--quiet"], { cwd: origin, env, stdin: Buffer.from(commits.join("")) });
+  expect(result.success).toBe(true);
+  expect(await fetchForRebase(exec, task)).toContain("fetched origin");
+  expect(Number(git(repo, "rev-list", "--count", "main..origin/main"))).toBeGreaterThan(1024);
+});
+
+test("unchanged, sparse paths do not consume the hydration budget", async () => {
+  const { task, origin, present, tip } = fixture("--filter=blob:none", "--sparse");
+  const outside = git(origin, "rev-parse", "HEAD:outside/1");
+  expect(present(outside)).toBe(false);
+  expect(await fetchForRebase(exec, task)).toContain("fetched origin");
+  expect(present(tip)).toBe(true);
+  expect(present(outside)).toBe(false);
+});
+
+test("a stale tracking ref outside the fetch refspec is not ready", async () => {
+  const { task, repo } = fixture();
+  git(repo, "config", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/origin/topic");
+  expect(await fetchForRebase(exec, task)).toContain("target fetched by origin");
+  expect(await fetchForRebase(exec, task, "origin/topic")).toContain("fetched origin");
+});
+
+test("an unreadable version fails verification even when Git found every object", async () => {
+  const { task } = fixture("--filter=blob:none");
+  const unreadable: Exec = (cmd, cwd) => cmd.includes("--shortstat")
+    ? Promise.resolve({ code: 128, err: "fatal: unable to read blob", out: "" }) : exec(cmd, cwd);
+  expect(await fetchForRebase(unreadable, task)).toContain("object store");
+  expect(await fetchForRebase(exec, task)).toContain("fetched origin");
+});
+
+test("the partial-clone budget rejects a large change before fetching blobs", async () => {
+  const { task, origin, present, tip } = fixture("--filter=blob:none");
+  for (let i = 0; i < 1025; i++) writeFileSync(join(origin, String(i)), String(i));
+  git(origin, "add", ".");
+  git(origin, "commit", "-qm", "large change");
+  expect(await fetchForRebase(exec, task)).toContain("more than 1024 missing");
+  expect(present(tip)).toBe(false);
 });

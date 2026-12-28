@@ -67,12 +67,13 @@ Run the worker tool `git_fetch` before `git rebase origin/main`. By default it p
 For another tracked branch, pass e.g. `{"target":"origin/release"}`. Use the reported commit if the ref
 could move before the rebase. This does not change the task's PR base.
 
-Worktrees share their parent clone's object store. With Git 2.45 or newer the daemon fetches and prunes
-origin, then checks both sides of the rebase and their boundary snapshots with lazy fetching disabled.
-Full clones normally need just the initial fetch. In a partial clone the daemon requests missing trees
-and blobs from the configured promisor origin and checks again. It leaves the clone filter, index, working
-files and worker permissions alone. The check covers up to 1,024 commits including boundaries and up to
-1,024 missing objects in four requests. This bounds object counts, not bytes or Git LFS downloads.
+Worktrees share their parent clone's object store. The daemon fetches and prunes the configured origin,
+then checks changed file versions on both sides of the rebase with `git --no-lazy-fetch` (Git 2.45+).
+Full clones need just the initial fetch and have no commit cap. In partial clones the daemon requests
+missing trees and changed blobs from the promisor origin, leaving the clone filter, index, working
+files and worker permissions alone. Preparation covers up to 1,024 commits including boundaries in
+partial clones and requests up to 1,024 missing IDs in two batches. Subtrees come with their parent
+trees. Transferred bytes can be large. As with shipping, the daemon trusts the shared Git configuration.
 
 If shallow history cuts through the range, the owner can deepen the relevant branches in the parent clone
 (for example, `git fetch --deepen=100 origin main topic` when both branches exist on origin), then retry.
