@@ -67,6 +67,9 @@ export class ClaudeBackend extends CliBackend {
       ...(go ? { permissions: { allow: GO_COMMANDS } } : {}),
       sandbox: {
         enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: true,
+        // macOS: lets Go tools such as gh check TLS certificates through the system trust service. Without it they
+        // fail with "x509: OSStatus -26276". The host list still limits where they connect.
+        enableWeakerNetworkIsolation: true,
         filesystem: readOnly ? { allowWrite: [], denyWrite: real(opts.cwd) } : { allowWrite: writable },
         network: {
           allowedDomains: [...WORKER_HOSTS, ...(this.access.hosts ?? [])], allowLocalBinding: true,
