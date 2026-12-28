@@ -51,6 +51,8 @@ function fixture(...options: string[]) {
   git(repo, "worktree", "add", "-qb", "kmalu/test", wt, "origin/topic");
   const middle = commit(origin, "b", "intermediate");
   const tip = commit(origin, "b", "new");
+  // Reachability bitmaps let a server omit missing objects reachable from the client's commits.
+  if (options.some(arg => arg.startsWith("--filter="))) git(origin, "repack", "-adb");
   const present = (id: string) => Bun.spawnSync(["git", "--no-lazy-fetch", "cat-file", "-e", id], { cwd: wt, env }).success;
   return { repo, origin, wt, present, old, base, middle, tip, task: { repo, branch: "kmalu/test", base: "origin/main" } };
 }
@@ -97,6 +99,7 @@ test("full clone needs only the normal fetch and leaves dirty files and other br
   };
   expect(await fetchForRebase(record, task)).toContain("fetched origin");
   expect(calls.filter(c => c.includes("fetch"))).toHaveLength(1);
+  expect(calls.some(c => c.includes("--refetch"))).toBe(false);
   expect(git(wt, "status", "--porcelain")).toBe("M a");
   expect(git(repo, "rev-parse", "main")).toBe(before);
   expect(await fetchForRebase(exec, task, "origin/absent")).toContain("failed");
@@ -107,12 +110,15 @@ test("full clone needs only the normal fetch and leaves dirty files and other br
 });
 
 test("workers sharing a filtered clone serialize fetches and reuse verified objects", async () => {
-  const { repo, task, present, tip } = fixture("--filter=blob:none");
+  const { repo, task, present, base, middle, tip } = fixture("--filter=blob:none");
   git(repo, "worktree", "add", "-qb", "kmalu/second", join(dir, "second"), "main");
   let active = 0, requests = 0;
   const slow: Exec = async (cmd, cwd) => {
     if (!cmd.includes("fetch")) return exec(cmd, cwd);
-    if (cmd.includes("--refmap=")) requests++;
+    if (cmd.includes("--refetch")) {
+      requests++;
+      expect(cmd.slice(cmd.indexOf("origin") + 1).sort()).toEqual([base, middle, tip].sort());
+    }
     expect(++active).toBe(1);
     await Bun.sleep(10);
     active--;
