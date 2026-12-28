@@ -190,7 +190,7 @@ describe("kmalu view against a fake daemon", () => {
     expect(s.text().slice(before)).not.toContain("workspace.-");
   });
 
-  test("typing keeps the scrollback position; Enter returns to live history", async () => {
+  test("typing and Enter keep the scrollback position; Ctrl-End returns to live history", async () => {
     const d = fakeDaemon({ history: [{ ts: "t", type: "assistant", text: "row\n".repeat(50) }] });
     const { v, s } = await open(d, "w1");
     await until(() => s.text().includes("row"));
@@ -203,7 +203,10 @@ describe("kmalu view against a fake daemon", () => {
     v.key("x");
     await until(() => s.text().slice(mark).includes("you> x"));
     expect(s.text()).not.toContain("newest row");
-    v.key("\r");
+    v.key("\x1b[F\r");
+    await until(() => d.got.some((m) => m.type === "input" && m.text === "x"));
+    expect(s.text()).not.toContain("newest row");
+    v.key("\x1b[1;5F");
     await until(() => s.text().includes("newest row"));
   });
 

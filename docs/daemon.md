@@ -64,6 +64,10 @@ recalled input that still waits changes it in the queue (`input` with its `id` a
 Enter sends the text as a new input. The cursor is a steady block while the view is open; the view sets the
 terminal's own cursor shape back when it closes.
 
+The mouse wheel scrolls the view one line per step, and Page Up and Page Down move a page. Typing and Enter keep the
+scrollback position; Ctrl-End returns to the newest output. While the view has the mouse, hold Shift (Option in
+iTerm) to select text. `KMALU_MOUSE=0` gives the mouse back to the terminal.
+
 ## Tools
 
 Each backend starts `kmalu tools` as its MCP server, with `KMALU_SOCKET` and a per-agent `KMALU_TOKEN`. The relay

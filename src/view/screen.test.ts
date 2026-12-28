@@ -70,7 +70,7 @@ test("multiline editing, recall, drafts, split sequences and control keys", () =
   e.feed("\x1b[B");
   expect(e.text).toBe("draft");
   expect(e.feed("\x1b[5")).toEqual([]);
-  expect(e.feed("~\x1b[6~\x1b[F\x1b[<64;2;3M\x1b[?2026;2$y\x04")).toEqual([
+  expect(e.feed("~\x1b[6~\x1b[1;5F\x1b[<64;2;3M\x1b[?2026;2$y\x04")).toEqual([
     { kind: "scroll", direction: -1 }, { kind: "scroll", direction: 1 },
     { kind: "scroll", direction: 0 }, { kind: "scroll", direction: -1, wheel: true },
     { kind: "sync" }, { kind: "quit" },
@@ -329,7 +329,7 @@ for (const [columns, rows] of [[80, 24], [120, 40]] as const) {
     const scrolled = screen.frame();
     const boxStart = frame.findIndex(line => line.startsWith("+---"));
     expect(scrolled).toHaveLength(rows);
-    expect(scrolled[boxStart - 1]).toBe("Scrolled back · 0 new lines below · End to resume");
+    expect(scrolled[boxStart - 1]).toBe("Scrolled back · 0 new lines below · Ctrl-End to resume");
     expect(scrolled.slice(boxStart)).toEqual(frame.slice(boxStart));
     screen.close();
   });
