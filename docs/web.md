@@ -210,8 +210,11 @@ The shapes are in `src/daemon/protocol.ts`.
 ## Model usage
 
 **Usage** opens on the last 7 days, including today. You can also pick 14, 30 or 90 days.
+Pick **24 hours** to see each hour through the current one. The hours use the workspace's local time.
+When the clock goes back, the two hours with the same label share one bucket.
 The page refreshes every minute while open.
-Changes compare the range with the same number of days just before it, where the reports cover both.
+Changes compare the range with the one just before it, where the reports cover both.
+For **24 hours**, the page can compare after it has seen the full previous 24 hours in this tab.
 Workers count once per workspace, even if they worked on several projects or days.
 
 Open a row in **By model** to see where its tokens went. The page shows each use, each project and the
@@ -222,10 +225,10 @@ Pick a model under **Daily trends** or click **Show daily trends** in its row. T
 and groups them by use. **Clear** brings back all models. Worker counts and the rest of the page always
 cover all models.
 
-The lines show tokens in, out and combined. Hover or focus the chart and use the arrow keys to read a day.
+The lines show tokens in, out and combined. Hover or focus the chart and use the arrow keys to read a day or hour.
 Group estimated cost and **Daily values** by model, use, project or role. Open **Daily values** for exact
 token counts and cost. Input excludes cache reads and writes. Output includes reasoning.
-Each table has its own daily token and cost charts. Pick a name in the legend to highlight it in both
+Each table has its own hourly or daily token and cost charts. Pick a name in the legend to highlight it in both
 charts. Pick it again to clear the highlight. Click a table heading to sort. The worker charts show the
 first ten workers in that order and group the rest as **Other**.
 
@@ -235,8 +238,26 @@ Subscription usage is estimated at API prices. A model without a price shows **u
 
 The page asks for model usage with `{ type: "usage", days?: 7 | 14 | 30 | 90 }` and gets `{ type: "usage", usage }`:
 turns, tokens and estimated cost per day, model, use, role and project, workers per day, and totals by model
-and by day for each agent. See "Model usage" in `daemon.md`. `bun run mock:web` serves 90 days of invented usage.
-`{ type: "usage", hours: 24 }` asks for the last 24 hours, by hour.
+and by day for each agent. For hourly usage it sends `{ type: "usage", hours: 24 }`. The report has
+`unit: "hour"` and uses `YYYY-MM-DDTHH` keys in place of dates. See "Model usage" in `daemon.md`.
+
+## Workers
+
+**Workers** shows open runs and runs that closed in the last 30 days. The totals cover both lists.
+Each open card shows the last step, the branch and worktree, and tokens for up to 50 recent turns.
+**Live agent** opens the agent's page where you can send a message.
+
+Search closed runs by title, agent id or branch. Filter by project, role, model or outcome. Click a heading
+to sort within each day. **Limited data** means only usage records were available for the run.
+
+Open a title to see the brief, timing, models, tokens and estimated cost. Switch between **Per turn** and
+**Running total** for tokens. Dashed vertical lines mark model changes. Cost adds up priced turns only.
+The chat log is read-only. **Load older entries** adds earlier messages above the ones on screen.
+The list and open runs refresh every 30 seconds. Closed runs stay as loaded.
+
+The page asks for `workers`, then `worker` by run key for the turn data. It reads `worker_history` by the
+same key, with `before` set to the oldest time on screen for earlier entries. The key includes the start
+time, so two runs of the same agent have separate links. `bun run mock:web` serves sample runs and usage.
 
 ## Grouped pages
 

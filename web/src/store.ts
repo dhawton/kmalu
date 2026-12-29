@@ -1,8 +1,10 @@
 import { computed, markRaw, reactive, ref } from "vue";
 import type {
   AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, DemandRow, ForWorkspace, GroupMember,
-  IntakeItem, Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry, UsageReport,
+  IntakeItem, Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry, UsageReport, WorkerDetail, WorkersReport,
 } from "../../src/daemon/protocol";
+import { pastHours, type PastHour } from "./usage";
+import { sparkline } from "./workers";
 import { incomingItems, pullRequests } from "./flow";
 import { findAgent, modelName } from "../../src/view/adapter";
 
@@ -32,6 +34,19 @@ export interface Space {
   metrics?: Metrics;
   usage: Record<number, UsageReport>;
   usageError: string;
+  past: PastHour[];
+  workers?: WorkersReport;
+  workersError: string;
+  sparks: Record<string, { turns: number; points: string }>;
+  run?: {
+    key: string;
+    detail?: WorkerDetail;
+    error?: string;
+    chat?: TranscriptEntry[];
+    more?: boolean;
+    loading?: boolean;
+    chatError?: string;
+  };
   questions: Tagged<OpenQuestion>[];
   planning: PlanningStatus | null;
   /** The last refusal of plan_start or plan_done, shown next to the planning buttons. */
@@ -40,14 +55,16 @@ export interface Space {
   cooldowns: Cooldown[];
 }
 
-type Line = TranscriptEntry
+export type Line = TranscriptEntry
   | { ts: string; type: "warning"; message: string }
   | { ts: string; type: "info"; text: string };
 
 function emptySpace(name: string): Space {
   return {
     name, live: false, ready: false, refreshing: false, agents: [], projects: [], queue: [], intake: { items: [] },
-    metrics: undefined, usage: {}, usageError: "", questions: [], planning: null, planError: "", backends: [], cooldowns: [],
+    metrics: undefined, usage: {}, usageError: "", past: [],
+    workers: undefined, workersError: "", sparks: {}, run: undefined,
+    questions: [], planning: null, planError: "", backends: [], cooldowns: [],
   };
 }
 
@@ -110,6 +127,7 @@ function link(kind: string, name: string, workspace?: string) {
   return prefix + kind + "/" + encodeURIComponent(name);
 }
 export const agentUrl = (id: string, workspace?: string) => link("agent", id, workspace);
+export const workerUrl = (key: string, workspace?: string) => link("worker", key, workspace);
 export const projectUrl = (name: string, workspace?: string) => link("project", name, workspace);
 
 export const now = ref(Date.now());
@@ -135,7 +153,7 @@ let delay = 1000;
 let toastTimer: number;
 
 type Request = Extract<ClientMessage, { type: "status" | "subscribe" | "unsubscribe" | "interrupt" | "input" | "user_reply"
-  | "usage" | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
+  | "usage" | "workers" | "worker" | "worker_history" | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
 
 /** The workspace's daemon answers and the socket is open. */
 export function live(workspace = own.value) {
@@ -248,8 +266,51 @@ export function receive(message: ForWorkspace<DaemonMessage>) {
       break;
     case "usage":
       // Replies for different ranges can arrive out of order. Reports are immutable snapshots.
-      s.usage[message.usage.days.length] = markRaw(message.usage);
+      if (message.usage.unit === "hour" && s.usage[24]) {
+        s.past = markRaw(pastHours(s.past, s.usage[24], message.usage));
+      }
+      s.usage[message.usage.unit === "hour" ? 24 : message.usage.days.length] = markRaw(message.usage);
       break;
+    case "workers": {
+      s.workers = markRaw(message.workers);
+      s.workersError = "";
+      const open = new Set(s.workers.open.map(w => w.key));
+      for (const key of Object.keys(s.sparks)) if (!open.has(key)) delete s.sparks[key];
+      break;
+    }
+    case "worker": {
+      const { worker, turns } = message.worker;
+      if (s.run?.key === worker.key) {
+        s.run.detail = markRaw(message.worker);
+        s.run.error = "";
+      } else if (s.workers?.open.some(w => w.key === worker.key)) {
+        s.sparks[worker.key] = { turns: worker.turns, points: sparkline(turns) };
+      }
+      break;
+    }
+    case "worker_history": {
+      const run = s.run;
+      if (!run || run.key !== message.key) break;
+      run.loading = false;
+      run.chatError = "";
+      const entries = message.entries;
+      if (message.before) {
+        if (run.chat?.[0]?.ts !== message.before) break;
+        run.chat = markRaw([...entries, ...run.chat]);
+        run.more = message.more;
+      } else {
+        // Preserve older pages when the newest page overlaps them. A gap requires paging back again.
+        const first = entries[0]?.ts;
+        const overlap = first && run.chat?.findIndex(line => line.ts === first);
+        if (typeof overlap === "number" && overlap > 0) {
+          run.chat = markRaw([...run.chat!.slice(0, overlap), ...entries]);
+        } else {
+          run.chat = markRaw(entries);
+          run.more = message.more;
+        }
+      }
+      break;
+    }
     case "metrics": s.metrics = message.metrics; break;
     case "queue": s.queue = tag(message.items, workspace); break;
     case "intake": s.intake = { ...message.intake, items: tag(message.intake.items, workspace) }; break;
@@ -261,6 +322,18 @@ export function receive(message: ForWorkspace<DaemonMessage>) {
     case "questions": s.questions = tag(message.questions, workspace); break;
     case "notice": notify(message.text, message.at, workspace); break;
     case "error":
+      if (message.re === "workers") {
+        s.workersError = message.message;
+        break;
+      }
+      if (message.re === "worker" || message.re === "worker_history") {
+        if (s.run && message.re === "worker") s.run.error = message.message;
+        if (s.run && message.re === "worker_history") {
+          s.run.chatError = message.message;
+          s.run.loading = false;
+        }
+        break;
+      }
       if (message.re === "usage") {
         s.usageError = message.message;
         break;

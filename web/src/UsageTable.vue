@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { count, sorted, tokens, type Breakdown, type Column, type Summary } from "./usage";
+import { hourly, count, sorted, tokens, type Breakdown, type Column, type Summary } from "./usage";
 import Icon from "./Icon.vue";
 import UsageTrends from "./UsageTrends.vue";
 import UsageModelDetails from "./UsageModelDetails.vue";
@@ -8,7 +8,7 @@ import ProjectLink from "./ProjectLink.vue";
 import UsageEstimate from "./UsageEstimate.vue";
 import WorkspaceTag from "./WorkspaceTag.vue";
 
-const props = defineProps<{ title: string; label: "Model" | "Project" | "Worker"; rows: Breakdown[]; days: string[] }>();
+const props = defineProps<{ title: string; label: "Model" | "Project" | "Worker"; rows: Breakdown[]; days?: string[] }>();
 defineEmits<{ trends: [model: string] }>();
 const open = ref(new Set<string>());
 function toggle(name: string) {
@@ -57,7 +57,7 @@ function sort(key: Column) {
                   <Icon :name="open.has(row.name) ? 'down' : 'right'" class="sub" /><strong>{{ row.name }}</strong>
                 </button>
                 <template v-else>
-                  <strong>{{ row.name }}</strong>
+                  <i v-if="label === 'Model'" class="dot" :style="{ color: row.color }"></i> <strong>{{ row.name }}</strong>
                   <template v-if="label === 'Worker'">
                     <span class="sub"> / {{ row.project || 'Other' }}</span><WorkspaceTag :name="row.workspace!" />
                     <div class="dim small">{{ row.models?.join(", ") }}</div>
@@ -75,7 +75,7 @@ function sort(key: Column) {
               <td :colspan="Object.keys(columns).length">
                 <div class="between wrap">
                   <strong>{{ count(tokens(row)) }} tokens</strong>
-                  <button class="flex small mint" @click="$emit('trends', row.name)"><Icon name="chart" />Show daily trends</button>
+                  <button class="flex small mint" @click="$emit('trends', row.name)"><Icon name="chart" />Show {{ days && hourly(days) ? "hourly" : "daily" }} trends</button>
                 </div>
                 <UsageModelDetails :model="row" />
               </td>

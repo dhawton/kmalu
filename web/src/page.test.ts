@@ -202,3 +202,67 @@ test("Usage shows the requested range, loading, empty and unpriced turns", async
     delete store.spaces[workspace];
   }
 });
+
+test("Workers shows offline, loading, empty and limited data, with a read-only chat for a closed run", async () => {
+  vuePlugin();
+  const { h } = await import("vue");
+  const { default: Workers } = await import("./Workers.vue");
+  const { default: Worker } = await import("./Worker.vue");
+  const { mockWorkers, mockWorker } = await import("../dev/mock-workers");
+  const workspace = "personal";
+  const list = () => renderToString(h(Workers));
+  const runs = mockWorkers(workspace);
+  const key = runs.closed.find(w => !w.recorded && w.agent !== "old-2")!.key;
+  const detail = () => renderToString(h(Worker, { workspace, runKey: key }));
+  store.info = { workspace, profile: "test", machine: "laptop", version: "dev", workspaces: [] };
+  try {
+    receive({ type: "status", agents: [], questions: [] });
+    expect(await list()).toContain("Daemon offline");
+    store.live = space().live = true;
+    expect(await list()).toContain("Loading workers");
+    receive({ type: "workers", workers: { open: [], closed: [] } });
+    expect(await list()).toContain("No workers yet");
+    receive({ type: "workers", workers: runs });
+    const html = await list();
+    expect(html).toContain("limited data");
+    expect(html).toContain("#/agent/" + runs.open[0]!.agent);
+    expect(html).toContain("#/worker/" + encodeURIComponent(key));
+    space().run = { key };
+    receive({ type: "error", re: "worker", message: "Unknown worker" });
+    expect(await detail()).toContain("Unknown worker");
+    receive({ type: "worker", worker: mockWorker(workspace, key)! });
+    receive({ type: "worker_history", key, entries: [{ type: "assistant", ts: "2026-01-01", text: "**finished**" }], more: true });
+    const page = await detail();
+    expect(page).toContain("<strong>finished</strong>");
+    expect(page).toContain("Load older entries");
+    expect(page).not.toContain("<textarea");
+    expect(page).not.toContain("Live agent");
+    expect(page).toContain("Tokens by turn");
+    expect(page).toContain("at API prices");
+  } finally {
+    store.info = null;
+    store.live = false;
+    delete store.spaces[workspace];
+  }
+});
+
+test("hourly usage keeps daemon-local keys, per-agent buckets and accessible chart labels", async () => {
+  vuePlugin();
+  const { h } = await import("vue");
+  const { mockUsage } = await import("../dev/mock-usage");
+  const { dateLabel, sectionTrends, summarize, wider } = await import("./usage");
+  const { default: Chart } = await import("./UsageChart.vue");
+  const workspace = "hour-test";
+  const report = mockUsage({ hours: 24 }, new Date(2026, 11, 29, 12).getTime());
+  const data = summarize([{ workspace, report }], "model");
+  expect(wider(24)).toBeUndefined();
+  expect(dateLabel("2026-12-29T04")).toBe("Dec 29 04:00");
+  expect(sectionTrends(data.agents, report.days)?.days.map(d => d.day)).toEqual(report.days);
+  const html = await renderToString(h(Chart, { title: "Tokens", metric: "tokens", days: data.days, series: data.series }));
+  expect(html).toContain("Tokens by hour");
+  expect(html).toContain(">Now<");
+  expect(html).toContain("Dec 29 00:00");
+  receive({ type: "usage", workspace, usage: { ...report, days: report.days.slice(1) } });
+  expect(space(workspace).usage[24]?.days).toHaveLength(23);
+  delete store.spaces[workspace];
+});

@@ -151,6 +151,13 @@ const work = new Space("work", [
 
 const single = !!process.env.KMALU_MOCK_SINGLE;
 const spaces = new Map((single ? [personal] : [personal, work]).map(s => [s.name, s]));
+// Live agent links from Workers use the same ids and transcript as the run.
+for (const s of spaces.values()) {
+  for (const w of mockWorkers(s.name).open) {
+    if (w.live) s.agents.push({ id: w.agent, role: w.role, task: w.title, project: w.project,
+      branch: w.branch, worktree: w.worktree, ...w.live });
+  }
+}
 const member = (name: string, extra: Partial<GroupMember> = {}): GroupMember =>
   ({ name, machine, local: true, dir: "/home/demo/" + name, state: "online", online: true, grouped: true, ...extra });
 const workspaces = [member("personal", { own: true }), ...(single ? [] : [member("work"),
@@ -257,10 +264,12 @@ const server = Bun.serve({
           update({ type: "planning", planning: s.planning });
           publish({ type: "agents", agents: s.agents });
           break;
-        case "subscribe":
+        case "subscribe": {
           ws.data.agent = name + "/" + m.agent;
-          send({ type: "history", agent: m.agent, entries });
+          const run = mockWorkers(name).open.find(w => w.agent === m.agent);
+          send({ type: "history", agent: m.agent, entries: run ? mockWorkerHistory(name, run.key)?.entries ?? [] : entries });
           break;
+        }
         case "unsubscribe":
           ws.data.agent = "";
           break;
