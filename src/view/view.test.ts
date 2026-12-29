@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { LineEditor } from "./input";
 import { initialState, reduce } from "./model";
-import { headerLine, questionBox, wrap } from "./render";
+import { answerText, headerLine, questionBox, wrap } from "./render";
 
 describe("model", () => {
   test("text joins into whole lines and flushes before a tool line", () => {
@@ -80,18 +80,29 @@ describe("render", () => {
 });
 
 describe("input", () => {
-  test("digits pick only on an empty line", () => {
+  test("a digit, y and n are plain characters: nothing is sent before Enter", () => {
     const e = new LineEditor();
-    e.options = 3;
-    expect(e.feed("2")).toEqual([{ kind: "pick", index: 1 }]);
-    e.feed("x");
     expect(e.feed("2")).toEqual([{ kind: "edit" }]);
-    expect(e.feed("\r")).toEqual([{ kind: "submit", text: "x2", id: expect.any(String) }]);
+    for (const ch of " but x") e.feed(ch);
+    expect(e.feed("\r")).toEqual([{ kind: "submit", text: "2 but x", id: expect.any(String) }]);
+    expect(e.feed("y")).toEqual([{ kind: "edit" }]);
+    expect(e.feed("\r")).toEqual([{ kind: "submit", text: "y", id: expect.any(String) }]);
   });
-  test("y/n in approval mode, Ctrl-C and Ctrl-D", () => {
+  test("an answer: a number alone is that option, y and n are yes and no, other text goes as typed", () => {
+    const pick = { options: ["alpha: first", "beta"], approval: false };
+    expect(answerText(pick, "2")).toBe("beta");
+    expect(answerText(pick, " 1 ")).toBe("alpha: first");
+    expect(answerText(pick, "1 but keep the old name")).toBe("1 but keep the old name");
+    expect(answerText(pick, "3")).toBe("3");
+    expect(answerText(pick, "  ")).toBeNull();
+    const approval = { options: [], approval: true };
+    expect(answerText(approval, "Y")).toBe("yes");
+    expect(answerText(approval, "no")).toBe("no");
+    expect(answerText(approval, "maybe")).toBeNull();
+    expect(answerText({ options: [], approval: false }, "free text")).toBe("free text");
+  });
+  test("Ctrl-C and Ctrl-D", () => {
     const e = new LineEditor();
-    e.approval = true;
-    expect(e.feed("Y")).toEqual([{ kind: "submit", text: "yes" }]);
     expect(e.feed("\x03")).toEqual([{ kind: "interrupt" }]);
     expect(e.feed("\x04")).toEqual([{ kind: "quit" }]);
   });

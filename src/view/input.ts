@@ -4,8 +4,7 @@ export type InputAction =
   | { kind: "interrupt" | "quit" | "sync" | "edit" }
   | { kind: "scroll"; direction: number; wheel?: boolean }
   /** The left mouse button: pressed, moved while held, or let go. `x` and `y` are the 1-based column and row. */
-  | { kind: "mouse"; type: MouseType; x: number; y: number }
-  | { kind: "pick"; index: number };
+  | { kind: "mouse"; type: MouseType; x: number; y: number };
 
 export type MouseType = "press" | "drag" | "release";
 
@@ -44,8 +43,6 @@ export class LineEditor {
   text = "";
   /** Cursor position in `text` (a UTF-16 index on a grapheme boundary). */
   cursor = 0;
-  options = 0;
-  approval = false;
   /** True when the input with this id still waits in the agent's queue. Set by the view. */
   isQueued: (id: string) => boolean = () => false;
   private history: Entry[] = [];
@@ -126,11 +123,7 @@ export class LineEditor {
         out.push({ kind: "quit" });
         break;
       } else if (key === "\r" || key === "\n") out.push(this.submit());
-      else if (data.length === 1 && !this.text && this.approval && /[yYnN]/.test(key)) {
-        out.push({ kind: "submit", text: key.toLowerCase() === "y" ? "yes" : "no" });
-      } else if (data.length === 1 && !this.text && key >= "1" && key <= String(Math.min(this.options, 9))) {
-        out.push({ kind: "pick", index: Number(key) - 1 });
-      } else if (key === "\x7f" || key === "\b") this.cut(this.step(-1), this.cursor, out);
+      else if (key === "\x7f" || key === "\b") this.cut(this.step(-1), this.cursor, out);
       else if (key === "\x01") this.move(this.lineStart(), out);
       else if (key === "\x05") this.move(this.lineEnd(), out);
       else if (key === "\x02") this.move(this.step(-1), out);

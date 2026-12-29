@@ -254,12 +254,15 @@ gates ("Your organization requires approval for this tool"). kmalu starts the Cl
   The web page shows it under **Needs me** as an approval (see `web.md`).
 - In the open questions it has `kind: "approval"`, `agent`, `tool` and `input` (the input as text, up to 4000
   characters).
+- In the view, type `y` or `n` and then Enter: no answer goes out before Enter.
 - `y` lets the tool run with its input unchanged. `n` denies it, and the model gets "The user said no.". The answer
   "no: <reason>" denies it with a reason: the model gets "The user said no: <reason>".
 - The answer goes back to the waiting tool call. It is not a message to the orchestrator.
 - The tool's timeout does not run while the prompt waits. If the turn ends first (Ctrl-C), the prompt closes with a no.
 - Claude's own question tool (`AskUserQuestion`) is not an approval: each of its questions shows as a normal
   question with numbered options ("label: description"). Your picks go back to the tool as its `answers`.
+  In the view, type the number of an option and then Enter. A number alone is that option. Other text goes as you
+  typed it, so "1 but keep the old name" is a possible answer.
   When an option has a preview (the text that the option is about, such as a PR title and body), the question shows
   it under the option's number, up to 8000 characters.
 - Workers and reviewers do not get the flag. The phone does not show these prompts yet.

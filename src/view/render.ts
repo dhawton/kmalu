@@ -51,12 +51,12 @@ export function questionBox(q: Question, width: number, more = 0): string[] {
   const inner = width < 8 ? width : width - 4;
   const body: string[] = [...wrap(q.text, inner)];
   if (q.approval) {
-    body.push("", "y = yes, n = no");
+    body.push("", "Type y (yes) or n (no), then Enter.");
   } else if (q.options.length) {
     body.push("");
     const indent = inner >= 6 ? "   " : "";
     q.options.forEach((o, i) => body.push(...wrap(`${i + 1}) ${o}`, inner - indent.length).map((l, j) => (j ? indent + l : l))));
-    body.push("", `Press 1-${q.options.length}, or type your own answer and Enter.`);
+    body.push("", `Type 1-${q.options.length} or your own answer, then Enter.`);
   } else {
     body.push("", "Type your answer and Enter.");
   }
@@ -65,4 +65,15 @@ export function questionBox(q: Question, width: number, more = 0): string[] {
   if (width < 8) return rows;
   const bar = `+${"-".repeat(width - 2)}+`;
   return [bar, ...rows.map((l) => `| ${l + " ".repeat(inner - Bun.stringWidth(l))} |`), bar];
+}
+
+/**
+ * The answer that Enter sends for the typed `text`, or null when the text is no answer. A number alone is that
+ * option. For a yes/no approval, y and n are yes and no. All other text goes as typed, so "1 but ..." is possible.
+ */
+export function answerText(q: Pick<Question, "options" | "approval">, text: string): string | null {
+  const t = text.trim();
+  if (q.approval) return /^(y|yes)$/i.test(t) ? "yes" : /^(n|no)$/i.test(t) ? "no" : null;
+  if (!t) return null;
+  return /^[1-9]$/.test(t) && q.options[Number(t) - 1] !== undefined ? q.options[Number(t) - 1]! : text;
 }
