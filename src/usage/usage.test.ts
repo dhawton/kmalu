@@ -89,6 +89,20 @@ test("the report splits a model by what it was used for, and an agent by model",
   expect(buildReport([line()], 7, NOW).agents[0]!.work).toBe("");
 });
 
+test("agent days combine models, omit quiet days and keep projects and unpriced turns separate", () => {
+  const r = buildReport([
+    line({ t: at(2, 23) }),
+    line({ t: at(2, 0), model: "other", costUsd: undefined, costSource: "unknown" }),
+    line({ t: at(0, 0) }),
+    line({ t: at(0, 1), project: "beta" }),
+    line({ t: at(7) }),
+  ], 7, NOW);
+  expect(r.agents.find(a => a.project === "alpha")!.byDay).toEqual({
+    [r.days[4]!]: { turns: 2, input: 200, output: 100, cacheRead: 2000, cacheWrite: 20, costUsd: 0.01, unpricedTurns: 1 },
+    [r.days[6]!]: { turns: 1, input: 100, output: 50, cacheRead: 1000, cacheWrite: 10, costUsd: 0.01, unpricedTurns: 0 },
+  });
+});
+
 test("the log appends private lines, reads only new bytes and waits for a half-written line", () => {
   const file = join(dir, "usage.jsonl");
   const log = new UsageLog(file, () => NOW);

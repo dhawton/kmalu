@@ -347,6 +347,8 @@ export interface UsageAgent {
   models: string[];
   /** The same totals as below, per model id. */
   byModel: Record<string, UsageModelTotals>;
+  /** Totals by local day, only for days with turns. */
+  byDay: Record<string, UsageModelTotals>;
   turns: number;
   input: number;
   output: number;

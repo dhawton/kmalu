@@ -11,6 +11,7 @@ const agent: UsageAgent = {
   agent: "w1", role: "worker", work: "build", project: row.project, models: ["base"], first: row.day, last: row.day,
   input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0,
   byModel: { base: { input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0 } },
+  byDay: { [row.day]: { input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0 } },
 };
 function report(n: number, rows: UsageRow[], agents: UsageAgent[] = []): UsageReport {
   return { days: days.slice(-n), rows, agents, workersPerDay: { [row.day]: 1 }, generated: row.day };

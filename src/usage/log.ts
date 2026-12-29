@@ -46,6 +46,17 @@ const PREFIX = '{"t":"';
 /** The time of a line, without parsing it. */
 const timeOf = (line: string) => (line.startsWith(PREFIX) ? line.slice(PREFIX.length, PREFIX.length + 24) : "");
 
+function addTurn(parts: Record<string, UsageModelTotals>, key: string, l: UsageLine) {
+  const m = parts[key] ??= { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, unpricedTurns: 0 };
+  m.turns++;
+  m.input += l.input ?? 0;
+  m.output += l.output ?? 0;
+  m.cacheRead += l.cacheRead ?? 0;
+  m.cacheWrite += l.cacheWrite ?? 0;
+  if (l.costUsd !== undefined) m.costUsd += l.costUsd;
+  else m.unpricedTurns++;
+}
+
 /** Adds up the turns of the last `days` local days (today included) for the web page. */
 export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: number): UsageReport {
   const range = lastDays(now, days);
@@ -85,7 +96,7 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     const akey = l.agent + "\0" + l.project;
     let a = agents.get(akey);
     if (!a) {
-      a = { agent: l.agent, role: l.role, project: l.project, work: "", models: [], byModel: {}, turns: 0, input: 0, output: 0, cacheRead: 0,
+      a = { agent: l.agent, role: l.role, project: l.project, work: "", models: [], byModel: {}, byDay: {}, turns: 0, input: 0, output: 0, cacheRead: 0,
         cacheWrite: 0, costUsd: 0, unpricedTurns: 0, first: l.t, last: l.t };
       agents.set(akey, a);
     }
@@ -99,14 +110,8 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     if (l.t < a.first) a.first = l.t;
     if (l.t > a.last) a.last = l.t;
     if (work !== "summary" && (work || !a.work) && l.t >= a.last) a.work = work;
-    const m: UsageModelTotals = a.byModel[l.model] ??= { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, unpricedTurns: 0 };
-    m.turns++;
-    m.input += l.input ?? 0;
-    m.output += l.output ?? 0;
-    m.cacheRead += l.cacheRead ?? 0;
-    m.cacheWrite += l.cacheWrite ?? 0;
-    if (priced) m.costUsd += l.costUsd!;
-    else m.unpricedTurns++;
+    addTurn(a.byModel, l.model, l);
+    addTurn(a.byDay, day, l);
   }
   return {
     days: range,
