@@ -13,6 +13,7 @@ const USAGE = `usage:
   kmalu check [dir]                          validate <dir>/kmalu.toml (default: current folder)
   kmalu route <openrouter|opencode-go> [dir] set the open-weights route for the workspace in <dir>
   kmalu status [dir] [--json]              show daemon and routing status
+  kmalu commands [dir] [--since 7d]        count the shell commands the agents ran (from the transcripts)
   kmalu grant <task> <grant> [--for 2h] [dir] grant temporary access (interactive)
   kmalu grants [dir]                         list active grants and deadlines
   kmalu revoke <task> <grant|all> [dir]      withdraw access (interactive)
@@ -86,6 +87,10 @@ export async function main(argv: string[], out = console.log, err = console.erro
         }
         throw e;
       }
+    }
+    case "commands": {
+      const { commandsMain } = await import("./commands");
+      return commandsMain(rest, out, err);
     }
     case "status": {
       const { statusMain } = await import("./status");

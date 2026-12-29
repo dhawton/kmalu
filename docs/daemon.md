@@ -8,6 +8,7 @@ kmalu stop [dir]     stop the daemon and all agents
 kmalu restart [dir]  restart the daemon on the installed binary; agents, tasks, asks and reviews come back
 kmalu daemon [dir]   the daemon in the foreground (launchd runs this)
 kmalu status [dir]   live status from the daemon
+kmalu commands [dir] count the shell commands the agents ran (see "What the agents ran")
 kmalu web [dir]      open the web page the daemon serves (see web.md)
 kmalu plan start|done  start or end planning mode (see "Planning mode")
 ```
@@ -189,6 +190,28 @@ explicit socket grants. **Linux and WSL2 socket tests remain unsupported.** Clau
 The private listen/dial and denied sibling and Docker socket checks have not run on Linux.
 OpenCode keeps its macOS fence and open network even with `sandbox = "off"`. Codex, unfenced
 workers, read-only tasks and reviewers keep their existing environment and permissions.
+
+## What the agents ran
+
+Every tool call of every agent is in its transcript (`sessions/<agent>.jsonl`). `kmalu commands` reads the
+transcripts and counts the shell commands. It needs no daemon. Use it to see what a sandbox or an "ask first" rule
+must allow before you change one.
+
+```
+kmalu commands [dir] [--since 7d|12h|all] [--agent <id>] [--top 40] [--show <program>] [--json]
+```
+
+- The first table counts programs. Some keep their subcommand: `git push`, `gh pr create`, `aws s3 ls`,
+  `kubectl get`, `docker compose up`.
+- The second table counts host names found in the commands: URLs, and the target of `ssh` and `scp`.
+- `calls`: shell calls that start the program. `failed`: calls where the tool reported an error (a call with several
+  programs counts for each). `agents`: how many agents used it.
+- The default window is the last 7 days.
+- `--show aws` or `--show "git push"` lists the matching commands, oldest first. Text that looks like a key or
+  token is masked. The masking is a safety net, not a guarantee: the transcripts hold the full commands.
+
+The count is rough. kmalu does not parse a shell script in full: here-document bodies are skipped, `bash -c` is
+opened, and a program started by a script file or by another program is not seen.
 
 ## Orchestrator access
 
