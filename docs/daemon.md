@@ -72,7 +72,8 @@ scrollback position; Ctrl-End returns to the newest output.
 A plain drag selects transcript text and shows it in reverse video. A double click selects a word, a triple click a
 whole line. Drag above or below the transcript to scroll while you select. When you let go, the view copies the text
 to the clipboard with OSC 52 and shows "Copied N characters" for two seconds. The copy has no styles or links, and a
-line that the view wrapped copies as one line. A click, a key press or a resize clears the selection. The terminal
+line that the view wrapped copies as one line. A code block has a line above and below it and nothing beside its
+rows, so a selection holds the code alone and a long command copies as one line. A click, a key press or a resize clears the selection. The terminal
 must allow OSC 52; in tmux, set `set-clipboard on`. Shift-drag (Option in iTerm) still gives the terminal's own
 selection. `KMALU_MOUSE=0` gives the mouse back to the terminal.
 

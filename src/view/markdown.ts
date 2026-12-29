@@ -112,16 +112,13 @@ export function wrap(text: string, width: number, links?: Links, soft: Soft[] = 
 export function markdown(raw: string, width: number, color: boolean, fenced: boolean, links?: Links): { rows: string[]; fenced: boolean; soft: Soft[] } {
   const text = clean(raw);
   const hard = (rows: string[], fenced: boolean) => ({ rows, fenced, soft: rows.map(() => null) });
-  if (/^\s*```/.test(text)) {
-    const rule = width < 2 ? "─" : fenced ? "└" + "─".repeat(width - 2) + "┘" : "┌" + "─".repeat(width - 2) + "┐";
-    return hard([paint(rule, "2", color)], !fenced);
-  }
-  // Code rows copy row by row, with their box.
+  // A code block has a rule above and below, and nothing beside its rows: a selection (the view's or the terminal's)
+  // then holds the code alone, ready to paste.
+  if (/^\s*```/.test(text)) return hard([paint("─".repeat(Math.max(1, width)), "2", color)], !fenced);
   if (fenced) {
-    if (width < 6) return hard(wrap(text, width), fenced);
-    const rows = wrap(text, width - 4).map(line =>
-      paint("│ " + line + " ".repeat(width - 4 - Bun.stringWidth(line)) + " │", "2", color));
-    return hard(rows, fenced);
+    // A wrapped code row copies as one line, like a wrapped paragraph.
+    const soft: Soft[] = [];
+    return { rows: wrap(text, width, undefined, soft).map(line => paint(line, "33", color)), fenced, soft };
   }
   // Some streams concatenate assistant blocks without a delimiter. Recover
   // a Markdown block marker glued to sentence punctuation, even across deltas.
