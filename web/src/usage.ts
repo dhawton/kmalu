@@ -3,8 +3,13 @@ import type { UsageDays, UsageReport, UsageRow } from "../../src/daemon/protocol
 export const ranges: UsageDays[] = [7, 14, 30, 90];
 const palette = ["mint", "purple", "blue", "amber", "cyan", "red", "sub"];
 const color = (i: number) => palette[i] ? `var(--${palette[i]})` : `hsl(${i * 137.5} 60% 55%)`;
-export const groups = { model: "Model", project: "Project", role: "Role" };
+export const groups = { model: "Model", use: "Use", project: "Project", role: "Role" };
 export type Group = keyof typeof groups;
+const uses = new Map(Object.entries({
+  plan: "Plan", hard: "Hard", build: "Build", quick: "Quick", scan: "Scan", docs: "Docs", ui: "UI",
+  review: "Review", orchestrator: "Orchestrator", summary: "Summaries",
+}));
+const useLabel = (work: string) => work ? uses.get(work) ?? work : "Not recorded";
 export const wider = (days: UsageDays) => ranges.find(n => n >= days * 2);
 
 function totals() {
@@ -17,9 +22,10 @@ type Aggregate = ReturnType<typeof totals>;
 // The daemon reports reasoning and the cost source per row, but not per agent.
 type RowDetails = Pick<UsageRow, "reasoning" | "cliCostTurns">;
 export type Totals = Omit<Aggregate, keyof RowDetails> & Partial<RowDetails>;
-export type Breakdown = Totals & { name: string; workspace?: string; project?: string; models?: string[] };
-export type Column = "name" | "input" | "output" | "cacheRead" | "cacheWrite" | "turns" | "costUsd";
+export type Breakdown = Totals & { name: string; workspace?: string; project?: string; models?: string[]; use?: string };
+export type Column = "name" | "use" | "input" | "output" | "cacheRead" | "cacheWrite" | "turns" | "costUsd";
 export const tokens = (row: Totals) => row.input + row.output;
+const byTokens = (a: Breakdown, b: Breakdown) => tokens(b) - tokens(a);
 
 function add(to: Aggregate, row: UsageRow) {
   to.input += row.input;
@@ -71,9 +77,11 @@ function previous(sources: Source[]) {
   if (result.turns) return { ...result, workers };
 }
 
-export function summarize(sources: Source[], group: Group) {
+export function summarize(sources: Source[], group: Group, trendModel = "") {
   const total = totals();
-  const models = new Map<string, Bucket>();
+  const models = new Map<string, {
+    total: Bucket; uses: Map<string, Bucket>; projects: Map<string, Bucket>; agents: Breakdown[];
+  }>();
   const projects = new Map<string, Bucket>();
   const agents: Breakdown[] = [];
   const daily = new Map(sources[0]?.report.days.map(day =>
@@ -85,34 +93,60 @@ export function summarize(sources: Source[], group: Group) {
     const logins = new Set<string>();
     const apiKeys = new Set<string>();
     for (const row of report.rows) {
-      const day = daily.get(row.day)!;
       const project = workspace + "\0" + row.project;
-      const key = group === "project" ? project : row[group];
-      const label = row[group] || "Other";
-      const scope = group === "project" ? workspace : undefined;
       add(total, row);
-      add(day, row);
-      add(bucket(models, row.model, row.model), row);
       add(bucket(projects, project, row.project, workspace), row);
+      let model = models.get(row.model);
+      if (!model) {
+        model = { total: { ...totals(), name: row.model }, uses: new Map(), projects: new Map(), agents: [] };
+        models.set(row.model, model);
+      }
+      const work = row.work ?? "";
+      add(model.total, row);
+      add(bucket(model.uses, work, useLabel(work)), row);
+      add(bucket(model.projects, project, row.project || "Other", workspace), row);
+      (row.auth === "login" ? logins : apiKeys).add([row.role, row.project, row.model].join("\0"));
+
+      // Only token and cost trends can be filtered. Daily worker counts cover all models.
+      if (trendModel && row.model !== trendModel) continue;
+      const day = daily.get(row.day)!;
+      const key = group === "project" ? project : group === "use" ? work : row[group];
+      const label = group === "use" ? useLabel(work) : row[group] || "Other";
+      const scope = group === "project" ? workspace : undefined;
+      add(day, row);
       add(bucket(series, key, label, scope), row);
       add(bucket(day.parts, key, label, scope), row);
-      if (row.role === "worker") (row.auth === "login" ? logins : apiKeys).add(row.project + "\0" + row.model);
     }
-    const active = report.agents.filter(a => a.role === "worker");
-    workers += new Set(active.map(a => a.agent)).size;
-    for (const a of active) {
+    const active = new Set<string>();
+    for (const a of report.agents) {
       // The report has auth on rows only. A shared model with both kinds is ambiguous.
-      const login = a.models.some(model => {
-        const key = a.project + "\0" + model;
+      const login = (model: string) => {
+        const key = [a.role, a.project, model].join("\0");
         return logins.has(key) && !apiKeys.has(key);
-      });
-      agents.push({ ...a, name: a.agent, workspace, login });
+      };
+      const identity = { name: a.agent, workspace, project: a.project, use: useLabel(a.work) };
+      for (const [model, part] of Object.entries(a.byModel ?? {})) {
+        models.get(model)?.agents.push({ ...part, ...identity, login: login(model) });
+      }
+      if (a.role === "worker") {
+        active.add(a.agent);
+        agents.push({ ...a, ...identity, login: a.models.some(login) });
+      }
     }
+    workers += active.size;
   }
   const keys = [...series.keys()].sort((a, b) => tokens(series.get(b)!) - tokens(series.get(a)!));
   return {
     total: { ...total, workers }, previous: previous(sources),
-    models: [...models.values()], projects: [...projects.values()], agents,
+    models: [...models.values()].map(model => ({
+      ...model.total,
+      details: {
+        uses: [...model.uses.values()].sort(byTokens),
+        projects: [...model.projects.values()].sort(byTokens),
+        agents: model.agents.sort(byTokens).slice(0, 5),
+      },
+    })),
+    projects: [...projects.values()], agents,
     days: [...daily.values()], series: keys.map((key, i) => ({ key, color: color(i), ...series.get(key)! })),
   };
 }
@@ -146,7 +180,8 @@ export function change(value: number, old?: number) {
 export function sorted(rows: Breakdown[], column: Column, ascending: boolean) {
   return [...rows].sort((a, b) => {
     if (column === "costUsd" && unpriced(a) !== unpriced(b)) return unpriced(a) ? 1 : -1;
-    const delta = column === "name" ? a.name.localeCompare(b.name, "en", { numeric: true }) : a[column] - b[column];
+    const delta = column === "name" || column === "use"
+      ? (a[column] ?? "").localeCompare(b[column] ?? "", "en", { numeric: true }) : a[column] - b[column];
     return (ascending ? delta : -delta) || a.name.localeCompare(b.name);
   });
 }

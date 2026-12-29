@@ -76,3 +76,41 @@ test("cost sources count priced turns only and workers keep their own cache coun
   expect(summary.agents[0]).toMatchObject({ cacheRead: 50, cacheWrite: 10 });
   expect(costSource(summary.agents[0]!)).toBe("");
 });
+
+test("filtering trends by model keeps daily use, unpriced turns and quiet days without changing totals or workers", () => {
+  const sources = [{ workspace: "one", report: report(7, [
+    row, { ...row, model: "elsewhere", work: "ui", input: 700 },
+    { ...row, work: "summary", input: 10, output: 5, costUsd: 0, unpricedTurns: 2 },
+    { ...row, work: "", day: days[28]! },
+  ], [agent]) }];
+  const summary = summarize(sources, "use", "base");
+  expect(summary.total).toEqual(summarize(sources, "model").total);
+  expect(summary.models).toHaveLength(2);
+  expect(summary.series.map(s => s.name)).toEqual(["Build", "Not recorded", "Summaries"]);
+  expect(summary.days[0]).toMatchObject({ turns: 0, input: 0, output: 0 });
+  const last = summary.days.at(-1)!;
+  expect(last).toMatchObject({ input: 110, output: 25, costUsd: 0.1, turns: 4, unpricedTurns: 2, workers: 1 });
+  expect(tokens(last)).toBe(135);
+  expect(estimated(last.parts.get("summary")!)).toBe("unknown");
+  expect(summary.days.at(-2)!.parts.get("")?.name).toBe("Not recorded");
+  expect(summary.models[0]!.details.uses.map(tokens)).toEqual([120, 120, 15]);
+  expect(summarize(sources, "use").series[0]?.name).toBe("UI");
+});
+
+test("model details rank all roles on that model alone and keep same-named projects and agents separate", () => {
+  const mixed = { ...agent, models: ["other", "base"], input: 10100,
+    byModel: { ...agent.byModel, other: { ...agent.byModel.base!, input: 10000 } } };
+  const review = { ...agent, agent: "r1", role: "reviewer" as const, work: "review", output: 300,
+    byModel: { base: { ...agent.byModel.base!, output: 300 } } };
+  const data = report(7, [row, { ...row, role: "reviewer", work: "review", output: 300 },
+    { ...row, model: "other", input: 10000 }], [mixed, review]);
+  const summary = summarize(["one", "two"].map(workspace => ({ workspace, report: data })), "project", "other");
+  const model = summary.models[0]!;
+  expect(tokens(model)).toBe(1040);
+  expect(model.details.uses.map(r => [r.name, tokens(r)])).toEqual([["Review", 800], ["Build", 240]]);
+  expect(model.details.projects.map(r => [r.workspace, r.name, tokens(r)])).toEqual([["one", "app", 520], ["two", "app", 520]]);
+  expect(model.details.agents.map(r => [r.name, r.use, r.workspace, tokens(r)])).toEqual([
+    ["r1", "Review", "one", 400], ["r1", "Review", "two", 400], ["w1", "Build", "one", 120], ["w1", "Build", "two", 120],
+  ]);
+  expect(summary.agents.map(r => [r.name, r.use, tokens(r)])).toEqual([["w1", "Build", 10120], ["w1", "Build", 10120]]);
+});
