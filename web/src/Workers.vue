@@ -97,6 +97,11 @@ const groups = computed(() => closedDays(closed.value, filter, column.value, asc
               <a v-if="w.pr" class="link mint" :href="w.pr.url" target="_blank" rel="noopener noreferrer"><Icon name="pr" :size="14" />#{{ w.pr.number }}</a>
               <code>{{ w.worktree }}</code>
             </div>
+            <p v-if="w.live?.tasks?.total" class="task-line flex">
+              <strong class="counter" :aria-label="w.live.tasks.done + ' of ' + w.live.tasks.total + ' tasks done'">{{ w.live.tasks.done }}/{{ w.live.tasks.total }}</strong>
+              <span>{{ w.live.tasks.items.find(item => item.state === "doing")?.text
+                ?? (w.live.tasks.done === w.live.tasks.total ? "All tasks done" : "No task in progress") }}</span>
+            </p>
             <p class="doing flex"><Icon name="terminal" class="sub" :size="15" /><span :title="w.live?.doing">{{ w.live?.doing || w.live?.detail || "No recent activity" }}</span></p>
             <div class="between small sub">
               <div>

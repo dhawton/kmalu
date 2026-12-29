@@ -17,6 +17,20 @@ const online = computed(() => live(workspace));
 const run = computed(() => s.run?.key === runKey ? s.run : undefined);
 const detail = computed(() => run.value?.detail);
 const worker = computed(() => detail.value?.worker);
+const tasks = computed(() => detail.value?.tasks ?? worker.value?.live?.tasks);
+const expanded = ref(false);
+const folded = computed(() => {
+  const items = tasks.value?.items ?? [];
+  if (expanded.value || items.length <= 6) return items;
+  // Include the current task even if it is far down the list.
+  const current = items.findIndex(item => item.state === "doing");
+  return current < 6 ? items.slice(0, 6) : [...items.slice(0, 5), items[current]!];
+});
+const taskStates = {
+  done: { label: "Done", icon: "done", color: "green" },
+  doing: { label: "In progress", icon: "working", color: "blue" },
+  todo: { label: "To do", icon: "next", color: "sub" },
+} as const;
 const repo = computed(() => worker.value?.pr?.repo ?? agentRepo(worker.value, s.projects));
 const running = ref(false);
 const turns = computed(() => turnSeries(detail.value?.turns ?? [], running.value));
@@ -98,6 +112,22 @@ onUnmounted(() => { if (run.value) s.run = undefined; });
         <span>Subscription usage estimated at API prices</span>
         <span v-if="worker.unpricedTurns" class="amber">{{ count(worker.unpricedTurns) }} unpriced turns</span>
       </div>
+      <section v-if="tasks?.total">
+        <div class="sectionhead between">
+          <h2><Icon name="list" class="sub" />Tasks<span class="counter">{{ tasks.done }}/{{ tasks.total }}</span></h2>
+          <button v-if="tasks.total > 6" class="btn sm" :aria-expanded="expanded" @click="expanded = !expanded">
+            {{ expanded ? "Show fewer" : "Show all " + tasks.total }}
+          </button>
+        </div>
+        <ol class="panel task-list">
+          <li v-for="(item, i) in folded" :key="i" class="row flex">
+            <span class="flex small" :class="taskStates[item.state].color">
+              <Icon :name="taskStates[item.state].icon" />{{ taskStates[item.state].label }}
+            </span>
+            <span :class="{ sub: item.state === 'done' }">{{ item.text }}</span>
+          </li>
+        </ol>
+      </section>
       <section>
         <div class="sectionhead between wrap">
           <h2><Icon name="chart" class="sub" />Usage<span class="counter">{{ count(worker.turns) }} turns</span></h2>
