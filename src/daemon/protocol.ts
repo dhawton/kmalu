@@ -402,6 +402,8 @@ export interface WorkerRecord {
     pending: number;
     /** One line on its last step: the last tool call (name and a short input), or the start of its last text. */
     doing?: string;
+    /** The task list it keeps in its own tool. Absent: it keeps none. */
+    tasks?: WorkerTasks;
   };
   /** Model ids it used, most turns first. */
   models: string[];
@@ -415,6 +417,15 @@ export interface WorkerRecord {
   unpricedTurns: number;
   /** False: kmalu made this record from usage lines only, because the run started before kmalu kept worker records. */
   recorded: boolean;
+}
+
+/** The task list of a run, from the worker's own tool (docs/daemon.md, "Worker task lists"). Never empty. */
+export interface WorkerTasks {
+  items: { text: string; state: "todo" | "doing" | "done" }[];
+  done: number;
+  total: number;
+  /** ISO time of the list's last change. */
+  at: string;
 }
 
 /** The answer to `workers`: every run that is open or that closed in the last 30 days. */
@@ -450,6 +461,118 @@ export interface WorkerDetail {
   turns: WorkerTurn[];
   /** True when a chat log exists for the run (`worker_history` reads it). */
   transcript: boolean;
+  /** The run's last task list, also for a closed run. Absent: it kept none. */
+  tasks?: WorkerTasks;
+}
+
+// ---- insights (docs/daemon.md, "Limits and forecast", "Burn rate" and "Machine stats") -----------------------------
+
+/**
+ * ok: fine at the recent rate. tight: 85% or more at the reset. over: it reaches 100% before the reset (`runsOutAt`).
+ * exhausted: 100% used now (`resetsAt` says when it is back). unknown: too few recent readings, or the window has
+ * reset since the last reading.
+ */
+export type LimitRisk = "ok" | "tight" | "over" | "exhausted" | "unknown";
+
+/** One limit window of a subscription login. */
+export interface LimitWindow {
+  /** "5h", "week", "week (opus)", or the provider's own name. */
+  name: string;
+  /** Length of the window, when known. */
+  minutes?: number;
+  /** Used part at `readAt`, 0 to 100 (or more). */
+  usedPercent: number;
+  /** ISO time. In the past: the window has reset and no reading came since. */
+  resetsAt?: string;
+  /** ISO time of the last reading. */
+  readAt: string;
+  /** Percent that an even use would have reached now. */
+  pacePercent?: number;
+  /** Percent per hour, from the readings of the last 3 hours. */
+  percentPerHour?: number;
+  /** Percent at the reset at the recent rate. Can be over 100. */
+  projectedPercent?: number;
+  /** ISO time when it reaches 100% at the recent rate. Only with risk "over". */
+  runsOutAt?: string;
+  risk: LimitRisk;
+  /** The readings since the window began, oldest first, at most 200 (thinned out), `readAt` included. */
+  history: { t: string; usedPercent: number }[];
+}
+
+export interface LimitSubscription {
+  backend: BackendKind;
+  provider: string;
+  /** For people: "Claude", "Codex", "OpenCode Go". */
+  label: string;
+  /** Shortest window first. Empty: no reading yet, or no source (`note` says which). */
+  windows: LimitWindow[];
+  note?: string;
+}
+
+/** The answer to `limits`: every subscription login of the workspace. API keys have no limit window. */
+export interface LimitsReport {
+  subscriptions: LimitSubscription[];
+  /** ISO time the report was made. */
+  generated: string;
+}
+
+/** What one project or one worker run used in the last hour. */
+export interface BurnRow {
+  kind: "project" | "worker";
+  /** The project key ("" = no project), or the run's `WorkerRecord.key`. */
+  key: string;
+  /** For people: the project key, or the agent id. */
+  label: string;
+  /** Project key, "" = none. */
+  project: string;
+  turns: number;
+  /** All tokens: input, output, cache reads and cache writes. */
+  tokensPerHour: number;
+  /** Adds only the priced turns. Absent: no turn has a price. */
+  costPerHour?: number;
+  /** Turns with no known cost. */
+  unpricedTurns: number;
+  /** Its part of each limit window's recent rate, estimated. Absent: no window with a rate that it used. */
+  limits?: { backend: BackendKind; provider: string; window: string; percentPerHour: number }[];
+  /** Model ids, most turns first. */
+  models: string[];
+  /** ISO time of its last turn's end. */
+  last: string;
+}
+
+/** The answer to `burn`. Projects and workers show the same turns in two ways: do not add them up. */
+export interface BurnReport {
+  /** Projects first, then workers; most tokens first. */
+  rows: BurnRow[];
+  windowMinutes: 60;
+  /** ISO time the report was made. */
+  generated: string;
+}
+
+/** The computer that runs the daemon. */
+export interface MachineSample {
+  /** ISO time. In `history`: the start of the 5 minutes that it averages. */
+  t: string;
+  /** All cores together, 0 to 100. */
+  cpuPercent: number;
+  memPercent: number;
+  /** The disk that holds the workspace. */
+  diskPercent: number;
+  /** Load average of the last minute. */
+  load1?: number;
+  /** Power that the computer uses. Only where the system says it. */
+  watts?: number;
+  /** CPU temperature. Only where the system says it. */
+  celsius?: number;
+}
+
+/** The answer to `machine`. */
+export interface MachineReport {
+  host: { os: string; cores: number; memBytes: number; diskBytes: number };
+  /** Absent: no sample yet (just started), or the system gives none. */
+  now?: MachineSample;
+  /** The last 24 hours, one per 5 minutes, oldest first. Starts empty with the daemon. A time without samples is missing. */
+  history: MachineSample[];
 }
 
 export interface UsageReport {
@@ -528,6 +651,12 @@ export type ClientMessage =
    * `worker_history`.
    */
   | { type: "worker_history"; key: string; before?: string; limit?: number }
+  /** Limit windows of each subscription login, with a forecast. Web page only. Answered with `limits`. */
+  | { type: "limits" }
+  /** What used a model in the last 60 minutes. Web page only. Answered with `burn`. */
+  | { type: "burn" }
+  /** The daemon's computer, now and over 24 hours. Web page only. Answered with `machine`. */
+  | { type: "machine" }
   /** Add to the work queue (`addedBy: "user"`). Answered with `ok` and a `queue` push. Default source `{ kind: "asked" }`, state "queued". */
   | { type: "queue_add"; project: string; title: string; source?: QueueSource; state?: "queued" | "next" }
   /**
@@ -648,6 +777,12 @@ export type DaemonMessage =
   | { type: "worker"; worker: WorkerDetail }
   /** The answer to `worker_history`. `more`: older entries of the run exist. `before` repeats the request's. */
   | { type: "worker_history"; key: string; entries: TranscriptEntry[]; more: boolean; before?: string }
+  /** The answer to `limits`. */
+  | { type: "limits"; limits: LimitsReport }
+  /** The answer to `burn`. */
+  | { type: "burn"; burn: BurnReport }
+  /** The answer to `machine`. */
+  | { type: "machine"; machine: MachineReport }
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string; certificate?: WebCertificate; alternatives?: string[]; wildcard?: string }
   /** A pairing code for `phone_pair_code`. `host`: the LAN page as `<host>:<port>`. `url`: the QR payload. */

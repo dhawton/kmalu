@@ -6,6 +6,7 @@ import { maskSecrets } from "../session/redact";
 import { addTurn, type UsageLine } from "../usage/log";
 import { oneLine } from "../view/model";
 import { runKey, workerCutoff, type WorkerRun } from "./log";
+import { taskList } from "./tasks";
 
 /** A run with its turns and the time window of its chat log. */
 export interface RunView {
@@ -94,7 +95,9 @@ export function workersReport(views: RunView[], live: (run: WorkerRun) => Live |
   };
 }
 
-export function workerDetail(v: RunView, transcript: boolean, live?: Live): WorkerDetail {
+/** `entries`: the run's chat log. */
+export function workerDetail(v: RunView, entries: TranscriptEntry[], live?: Live): WorkerDetail {
+  const tasks = taskList(entries);
   return {
     worker: toRecord(v, live),
     ...(v.run.brief ? { brief: v.run.brief } : {}),
@@ -104,7 +107,8 @@ export function workerDetail(v: RunView, transcript: boolean, live?: Live): Work
       input: l.input ?? 0, output: l.output ?? 0, cacheRead: l.cacheRead ?? 0, cacheWrite: l.cacheWrite ?? 0,
       ...(l.costUsd !== undefined ? { costUsd: l.costUsd } : {}),
     })),
-    transcript,
+    transcript: entries.length > 0,
+    ...(tasks ? { tasks } : {}),
   };
 }
 

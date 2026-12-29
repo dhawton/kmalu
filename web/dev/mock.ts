@@ -8,6 +8,7 @@ import {
 } from "../../src/daemon/protocol";
 import { demandParts } from "../../src/metrics/metrics";
 import { usageRange } from "../../src/usage/log";
+import { mockBurn, mockLimits, mockMachine } from "./mock-insights";
 import { mockUsage } from "./mock-usage";
 import { mockWorker, mockWorkerHistory, mockWorkers } from "./mock-workers";
 
@@ -217,6 +218,15 @@ const server = Bun.serve({
           send({ type: "usage", usage: mockUsage(r.range) });
           break;
         }
+        case "limits":
+          send({ type: "limits", limits: mockLimits() });
+          break;
+        case "burn":
+          send({ type: "burn", burn: mockBurn(name) });
+          break;
+        case "machine":
+          send({ type: "machine", machine: mockMachine() });
+          break;
         case "workers":
           send({ type: "workers", workers: mockWorkers(name) });
           break;

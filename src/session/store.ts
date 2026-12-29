@@ -108,6 +108,27 @@ export class SessionStore {
       closeSync(fd);
     }
   }
+
+  /** Gives `line` each whole line from byte `offset` on. Returns the offset for the next call. No file: nothing. */
+  readLines(offset: number, line: (text: string) => void): number {
+    let fd: number;
+    try {
+      fd = openSync(this.path, "r");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return 0;
+      throw e;
+    }
+    try {
+      const buf = Buffer.alloc(Math.max(0, fstatSync(fd).size - offset));
+      const got = buf.subarray(0, buf.length ? readSync(fd, buf, 0, buf.length, offset) : 0);
+      // A line still being written stays for the next call.
+      const end = got.lastIndexOf(0x0a) + 1;
+      for (const text of got.subarray(0, end).toString("utf8").split("\n")) if (text) line(text);
+      return offset + end;
+    } finally {
+      closeSync(fd);
+    }
+  }
 }
 
 function parseEntries(text: string): Entry[] {

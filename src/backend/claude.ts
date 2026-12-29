@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
-import type { Health, ModelSpec, SessionOptions, TurnUsage } from "./types";
+import { windowName, type Health, type LimitReading, type ModelSpec, type SessionOptions, type TurnUsage } from "./types";
 
 /** The tools that edit files. A read-only worker does not get them. */
 const READ_ONLY_DENIED = ["Edit", "Write", "NotebookEdit"];
@@ -33,6 +33,8 @@ export class ClaudeBackend extends CliBackend {
   private cancelId?: string;
   private cancelled = false;
   private reset?: Date;
+  /** The limit windows of this turn's last `rate_limit_event`. */
+  private windows: LimitReading[] = [];
   private streamed = false;
   /** Open permission prompts: request id -> the tool input to allow unchanged. */
   private asks = new Map<string, unknown>();
@@ -120,6 +122,7 @@ export class ClaudeBackend extends CliBackend {
 
   protected async prompt(content: string) {
     this.asks.clear();
+    this.windows = [];
     this.error = this.cancelId = undefined;
     this.cancelled = this.streamed = false;
     this.wire.write({ type: "user", message: { role: "user", content } });
@@ -164,6 +167,8 @@ export class ClaudeBackend extends CliBackend {
         break;
       case "rate_limit_event": {
         const info = frame.rate_limit_info;
+        const windows = claudeLimits(info);
+        if (windows.length) this.windows = windows;
         if (info.status === "rejected") {
           this.reset = info.resetsAt ? new Date(info.resetsAt * 1000) : undefined;
           this.error = { type: "error", reason: "quota", message: "Claude usage limit reached",
@@ -205,6 +210,11 @@ export class ClaudeBackend extends CliBackend {
     }
   }
 
+  limits() {
+    return this.windows;
+  }
+
+  /** `claude auth status` says nothing about limits: those come only with a turn. */
   async health(): Promise<Health> {
     if (this.reset && this.reset.getTime() > Date.now()) return { ok: false, reason: "quota", resetsAt: this.reset };
     try {
@@ -216,6 +226,32 @@ export class ClaudeBackend extends CliBackend {
       return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
     }
   }
+}
+
+/** Claude's window names, with their length. */
+const WINDOWS: Record<string, { name: string; minutes: number }> = {
+  five_hour: { name: windowName(300), minutes: 300 },
+  seven_day: { name: windowName(10_080), minutes: 10_080 },
+  seven_day_opus: { name: "week (opus)", minutes: 10_080 },
+  seven_day_sonnet: { name: "week (sonnet)", minutes: 10_080 },
+};
+
+/**
+ * The limit windows in a `rate_limit_info`. `unifiedWindows` has, per window, `utilization` (0.01 is 1%) and `resetsAt`
+ * (Unix seconds). A rejected request names its window in `rateLimitType`: that one is used up.
+ */
+export function claudeLimits(info: any): LimitReading[] {
+  const reading = (type: string, usedPercent: number, reset: unknown): LimitReading => ({
+    ...(WINDOWS[type] ?? { name: type }), usedPercent, ...(typeof reset === "number" ? { resetsAt: new Date(reset * 1000).toISOString() } : {}),
+  });
+  const out = new Map<string, LimitReading>();
+  for (const [type, w] of Object.entries<any>(info?.unifiedWindows ?? {})) {
+    const used = count(w?.utilization);
+    if (used !== undefined) out.set(type, reading(type, Math.round(used * 1000) / 10, w.resetsAt));
+  }
+  const type = info?.rateLimitType;
+  if (info?.status === "rejected" && type in WINDOWS) out.set(type, reading(type, Math.max(100, out.get(type)?.usedPercent ?? 0), info.resetsAt));
+  return [...out.values()];
 }
 
 const count = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : undefined);

@@ -80,12 +80,31 @@ export type BackendEvent =
   | { type: "turn_end"; stopReason: "done" | "interrupted"; usage?: TurnUsage }
   | { type: "error"; reason: FailReason; message: string; retryAfterMs?: number; willRetry?: boolean };
 
+/** The used part of one limit window of a subscription login, as the provider gave it. */
+export interface LimitReading {
+  /** "5h", "week", "week (opus)", or the provider's own name. */
+  name: string;
+  minutes?: number;
+  usedPercent: number;
+  /** ISO time. */
+  resetsAt?: string;
+}
+
+/** The name of a window by its length: 300 is "5h", 10080 is "week". */
+export function windowName(minutes: number): string {
+  if (minutes === 10_080) return "week";
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}min`;
+}
+
 export interface Health {
   ok: boolean;
   reason?: FailReason;
   /** When the limit resets, if the backend says. */
   resetsAt?: Date;
   detail?: string;
+  /** The login's limit windows, if the check gives them (Codex). */
+  limits?: LimitReading[];
 }
 
 export interface Backend {
@@ -101,4 +120,6 @@ export interface Backend {
   /** Answer a "permission" event. Only backends that emit that event have it. */
   answerPermission?(id: string, allow: boolean, message?: string, input?: unknown): void;
   health(): Promise<Health>;
+  /** The limit windows that the CLI sent during the last turn. Only backends whose CLI sends them have it. */
+  limits?(): LimitReading[];
 }

@@ -3,6 +3,7 @@ import type { TranscriptEntry, WorkerDetail, WorkersReport } from "../../src/dae
 import type { UsageLine } from "../../src/usage/log";
 import { runKey, titleOf, type WorkerRun } from "../../src/workers/log";
 import { doing, historyPage, listRuns, runEntries, workerDetail, workersReport, type Live, type RunView } from "../../src/workers/report";
+import { taskList } from "../../src/workers/tasks";
 import { line, MODELS, random } from "./mock-usage";
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
@@ -18,6 +19,12 @@ const WORK = ["build", "hard", "ui", "quick", "docs", "scan"];
 const BRANCH = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24).replace(/-$/, "");
 
 interface MockData { runs: WorkerRun[]; lines: UsageLine[]; live: Map<string, Live>; now: number }
+
+/** Task lists: agent id -> the tool and how many of its items are done. "alpha-search" keeps none. */
+const LISTS: Record<string, ["TodoWrite" | "TaskCreate" | "update_plan", number]> = {
+  "alpha-export": ["TodoWrite", 2], "beta-calendar": ["update_plan", 3], "gamma-guide": ["TaskCreate", 5], "alpha-again": ["TodoWrite", 5],
+};
+const STEPS = ["Read the code and the open issue", "Write a failing test", "Make the change", "Update the docs", "Run all checks and open the PR"];
 
 /** A run whose chat log is gone. */
 const NO_LOG = /^old-2@/;
@@ -134,6 +141,20 @@ function chat(v: RunView): TranscriptEntry[] {
   const add = (e: TranscriptEntry extends infer T ? T extends unknown ? Omit<T, "ts"> : never : never) =>
     out.push({ ts: new Date(start + Math.floor(((end - start) * out.length) / COUNT)).toISOString(), ...e } as TranscriptEntry);
   add({ type: "user", text: v.run.brief ?? "[kmalu task]\nCheck the sample data and report." });
+  // The list grows done by done, in the shape of each tool.
+  const [tool, done] = LISTS[v.run.agent] ?? [];
+  const list = (n: number) => {
+    const status = (i: number, doing: string) => (i < n ? "completed" : i === n ? doing : "pending");
+    if (tool === "TodoWrite") add({ type: "tool_call", id: `list${n}`, name: tool, input: { todos: STEPS.map((s, i) => ({ content: s, status: status(i, "in_progress"), activeForm: s })) } });
+    if (tool === "update_plan") add({ type: "tool_call", id: `list${n}`, name: tool, input: { plan: STEPS.map((s, i) => ({ step: s, status: status(i, "inProgress") })) } });
+    if (tool === "TaskCreate") STEPS.forEach((s, i) => {
+      if (!n) {
+        add({ type: "tool_call", id: `new${i}`, name: tool, input: { subject: s, description: s } });
+        add({ type: "tool_result", id: `new${i}`, output: `Task #${i + 1} created successfully: ${s}` });
+      } else if (i < n) add({ type: "tool_call", id: `up${n}-${i}`, name: "TaskUpdate", input: { taskId: String(i + 1), status: "completed" } });
+    });
+  };
+  if (tool) for (const n of [0, done!]) list(n);
   const files = ["src/report/export.ts", "src/report/table.ts", "docs/export.md", "src/import/rows.ts"];
   for (let i = 0; out.length < COUNT - 3; i++) {
     const file = files[i % files.length]!;
@@ -167,8 +188,16 @@ const liveState = (v: RunView) => [...cache.values()].map((c) => c.data.live.get
 function liveOf(space: string, run: WorkerRun): Live | undefined {
   const { data, views } = load(space);
   const live = data.live.get(run.key);
-  const last = live && doing(chat(views.find((v) => v.run.key === run.key)!));
-  return live && { ...live, ...(last ? { doing: last } : {}) };
+  if (!live) return undefined;
+  const entries = chat(views.find((v) => v.run.key === run.key)!);
+  const last = doing(entries), tasks = taskList(entries);
+  return { ...live, ...(last ? { doing: last } : {}), ...(tasks ? { tasks } : {}) };
+}
+
+/** The runs and their usage lines, for the burn rows. */
+export function mockRuns(space: string) {
+  const { data, views } = load(space);
+  return { views, lines: data.lines };
 }
 
 export function mockWorkers(space: string): WorkersReport {
@@ -177,7 +206,7 @@ export function mockWorkers(space: string): WorkersReport {
 
 export function mockWorker(space: string, key: string): WorkerDetail | undefined {
   const v = load(space).views.find((x) => x.run.key === key);
-  return v && workerDetail(v, chat(v).length > 0, v.run.closed ? undefined : liveOf(space, v.run));
+  return v && workerDetail(v, chat(v), v.run.closed ? undefined : liveOf(space, v.run));
 }
 
 export function mockWorkerHistory(space: string, key: string, before?: string, limit?: number) {

@@ -101,7 +101,7 @@ describe("worker reports", () => {
 
   test("the detail has the brief, the turns oldest first and the totals per model", () => {
     const [v] = listRuns([recorded("w1", at(5), at(4))], [turn(at(5, 9), { model: "m2", costUsd: undefined }), turn(at(5, 1), { input: undefined })], NOW);
-    const d = workerDetail(v!, true);
+    const d = workerDetail(v!, [{ ts: at(5), type: "user", text: "go" }]);
     expect(d.brief).toBe("\nFix it\nmore");
     expect(d.turns).toEqual([
       { t: at(5, 1), model: "m1", work: "build", input: 0, output: 5, cacheRead: 100, cacheWrite: 1, costUsd: 0.5 },

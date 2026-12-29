@@ -9,8 +9,8 @@ import { isExpired, newDeviceId, type Devices, type Revoked } from "./devices";
 import { approvalChallenge, ecdsaVerify, ecPublicKey, fromB64u, PhoneSession, restartChallenge, type Check, type ErrReason, type H1, type SessionHost, type TlsIdentity, type Transport } from "./session";
 import { checkAssertion, type PasskeyPolicy } from "./webauthn";
 
-/** The web page's own: worker history (old briefs, chat logs and costs) stays on the computer. */
-const NOT_ON_PHONE = new Set(["workers", "worker", "worker_history"]);
+/** The web page's own: worker history (old briefs, chat logs and costs) and the insights stay on the computer. */
+const NOT_ON_PHONE = new Set(["workers", "worker", "worker_history", "limits", "burn", "machine"]);
 /** Message types a phone may send: the web page's set plus `history_before`. `grant_confirm` needs the passkey. */
 export const PHONE_ALLOWED = new Set([...[...WEB_ALLOWED].filter((t) => !NOT_ON_PHONE.has(t)), "history_before", "grant_confirm"]);
 
