@@ -1,7 +1,7 @@
-import { computed, reactive, ref } from "vue";
+import { computed, markRaw, reactive, ref } from "vue";
 import type {
   AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, DemandRow, ForWorkspace, GroupMember,
-  IntakeItem, Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry,
+  IntakeItem, Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry, UsageReport,
 } from "../../src/daemon/protocol";
 import { incomingItems, pullRequests } from "./flow";
 import { findAgent, modelName } from "../../src/view/adapter";
@@ -30,6 +30,8 @@ export interface Space {
   queue: Tagged<QueueItem>[];
   intake: { fetched?: string; error?: string; items: Tagged<IntakeItem>[] };
   metrics?: Metrics;
+  usage: Record<number, UsageReport>;
+  usageError: string;
   questions: Tagged<OpenQuestion>[];
   planning: PlanningStatus | null;
   /** The last refusal of plan_start or plan_done, shown next to the planning buttons. */
@@ -45,7 +47,7 @@ type Line = TranscriptEntry
 function emptySpace(name: string): Space {
   return {
     name, live: false, ready: false, refreshing: false, agents: [], projects: [], queue: [], intake: { items: [] },
-    metrics: undefined, questions: [], planning: null, planError: "", backends: [], cooldowns: [],
+    metrics: undefined, usage: {}, usageError: "", questions: [], planning: null, planError: "", backends: [], cooldowns: [],
   };
 }
 
@@ -133,7 +135,7 @@ let delay = 1000;
 let toastTimer: number;
 
 type Request = Extract<ClientMessage, { type: "status" | "subscribe" | "unsubscribe" | "interrupt" | "input" | "user_reply"
-  | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
+  | "usage" | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
 
 /** The workspace's daemon answers and the socket is open. */
 export function live(workspace = own.value) {
@@ -244,6 +246,10 @@ export function receive(message: ForWorkspace<DaemonMessage>) {
       s.planning = message.planning;
       s.planError = "";
       break;
+    case "usage":
+      // Replies for different ranges can arrive out of order. Reports are immutable snapshots.
+      s.usage[message.usage.days.length] = markRaw(message.usage);
+      break;
     case "metrics": s.metrics = message.metrics; break;
     case "queue": s.queue = tag(message.items, workspace); break;
     case "intake": s.intake = { ...message.intake, items: tag(message.intake.items, workspace) }; break;
@@ -255,6 +261,10 @@ export function receive(message: ForWorkspace<DaemonMessage>) {
     case "questions": s.questions = tag(message.questions, workspace); break;
     case "notice": notify(message.text, message.at, workspace); break;
     case "error":
+      if (message.re === "usage") {
+        s.usageError = message.message;
+        break;
+      }
       if (!message.re || message.re === "intake_refresh") s.refreshing = false;
       if (message.re === "plan_start" || message.re === "plan_done") s.planError = message.message;
       notify(message.message, new Date().toISOString(), workspace);

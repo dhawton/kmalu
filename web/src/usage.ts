@@ -1,0 +1,152 @@
+import type { UsageDays, UsageReport, UsageRow } from "../../src/daemon/protocol";
+
+export const ranges: UsageDays[] = [7, 14, 30, 90];
+const palette = ["mint", "purple", "blue", "amber", "cyan", "red", "sub"];
+const color = (i: number) => palette[i] ? `var(--${palette[i]})` : `hsl(${i * 137.5} 60% 55%)`;
+export const groups = { model: "Model", project: "Project", role: "Role" };
+export type Group = keyof typeof groups;
+export const wider = (days: UsageDays) => ranges.find(n => n >= days * 2);
+
+function totals() {
+  return {
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
+    turns: 0, costUsd: 0, unpricedTurns: 0, cliCostTurns: 0, login: false,
+  };
+}
+type Aggregate = ReturnType<typeof totals>;
+// The daemon reports reasoning and the cost source per row, but not per agent.
+type RowDetails = Pick<UsageRow, "reasoning" | "cliCostTurns">;
+export type Totals = Omit<Aggregate, keyof RowDetails> & Partial<RowDetails>;
+export type Breakdown = Totals & { name: string; workspace?: string; project?: string; models?: string[] };
+export type Column = "name" | "input" | "output" | "cacheRead" | "cacheWrite" | "turns" | "costUsd";
+export const tokens = (row: Totals) => row.input + row.output;
+
+function add(to: Aggregate, row: UsageRow) {
+  to.input += row.input;
+  to.output += row.output;
+  to.reasoning += row.reasoning;
+  to.cacheRead += row.cacheRead;
+  to.cacheWrite += row.cacheWrite;
+  to.turns += row.turns;
+  to.costUsd += row.costUsd;
+  to.cliCostTurns += row.cliCostTurns;
+  to.unpricedTurns += row.unpricedTurns;
+  to.login ||= row.auth === "login";
+}
+
+type Bucket = Breakdown & Aggregate;
+function bucket(map: Map<string, Bucket>, key: string, name: string, workspace?: string) {
+  let item = map.get(key);
+  if (!item) {
+    item = { ...totals(), name, workspace };
+    map.set(key, item);
+  }
+  return item;
+}
+
+export interface Source {
+  workspace: string;
+  report: UsageReport;
+  history?: UsageReport;
+}
+
+// The larger report ends today too. Take exactly the preceding window, even for 30 → 90.
+function previous(sources: Source[]) {
+  const result = totals();
+  let workers: number | undefined = 0;
+  for (const { report, history } of sources) {
+    const n = report.days.length;
+    if (!history || history.days.length < 2 * n || history.days.at(-1) !== report.days.at(-1)) return;
+    const days = new Set(history.days.slice(-2 * n, -n));
+    for (const row of history.rows) if (days.has(row.day)) add(result, row);
+    // Daily counts cannot be summed. Only subtract per-agent turns if the two windows cover the whole report.
+    if (history.days.length !== 2 * n) {
+      workers = undefined;
+    } else if (workers !== undefined) {
+      const current = new Map(report.agents.filter(a => a.role === "worker").map(a => [a.agent + "\0" + a.project, a.turns]));
+      workers += new Set(history.agents.filter(a => a.role === "worker" &&
+        a.turns > (current.get(a.agent + "\0" + a.project) ?? 0)).map(a => a.agent)).size;
+    }
+  }
+  if (result.turns) return { ...result, workers };
+}
+
+export function summarize(sources: Source[], group: Group) {
+  const total = totals();
+  const models = new Map<string, Bucket>();
+  const projects = new Map<string, Bucket>();
+  const agents: Breakdown[] = [];
+  const daily = new Map(sources[0]?.report.days.map(day =>
+    [day, { ...totals(), day, workers: 0, parts: new Map<string, Bucket>() }]));
+  const series = new Map<string, Bucket>();
+  let workers = 0;
+  for (const { workspace, report } of sources) {
+    for (const d of daily.values()) d.workers += report.workersPerDay[d.day] ?? 0;
+    const logins = new Set<string>();
+    const apiKeys = new Set<string>();
+    for (const row of report.rows) {
+      const day = daily.get(row.day)!;
+      const project = workspace + "\0" + row.project;
+      const key = group === "project" ? project : row[group];
+      const label = row[group] || "Other";
+      const scope = group === "project" ? workspace : undefined;
+      add(total, row);
+      add(day, row);
+      add(bucket(models, row.model, row.model), row);
+      add(bucket(projects, project, row.project, workspace), row);
+      add(bucket(series, key, label, scope), row);
+      add(bucket(day.parts, key, label, scope), row);
+      if (row.role === "worker") (row.auth === "login" ? logins : apiKeys).add(row.project + "\0" + row.model);
+    }
+    const active = report.agents.filter(a => a.role === "worker");
+    workers += new Set(active.map(a => a.agent)).size;
+    for (const a of active) {
+      // The report has auth on rows only. A shared model with both kinds is ambiguous.
+      const login = a.models.some(model => {
+        const key = a.project + "\0" + model;
+        return logins.has(key) && !apiKeys.has(key);
+      });
+      agents.push({ ...a, name: a.agent, workspace, login });
+    }
+  }
+  const keys = [...series.keys()].sort((a, b) => tokens(series.get(b)!) - tokens(series.get(a)!));
+  return {
+    total: { ...total, workers }, previous: previous(sources),
+    models: [...models.values()], projects: [...projects.values()], agents,
+    days: [...daily.values()], series: keys.map((key, i) => ({ key, color: color(i), ...series.get(key)! })),
+  };
+}
+
+export type Summary = ReturnType<typeof summarize>;
+export type Daily = Summary["days"][number];
+export const unpriced = (row: Totals) => row.turns > 0 && row.unpricedTurns === row.turns;
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const short = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+export const compact = (value: number) => short.format(value);
+export const count = (value: number) => value.toLocaleString("en-US");
+export const money = (value: number) => value > 0 && value < 0.01 ? "<$0.01" : usd.format(value);
+export const estimated = (row: Totals) => unpriced(row) ? "unknown" : money(row.costUsd);
+export function costSource(row: Totals) {
+  const cli = row.cliCostTurns;
+  if (cli === undefined || !row.turns || unpriced(row)) return "";
+  const fromRates = row.turns - row.unpricedTurns - cli;
+  if (!cli) return "From rates";
+  if (!fromRates) return "CLI reported";
+  return `${count(cli)} CLI · ${count(fromRates)} from rates`;
+}
+const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+export const dateLabel = (day: string) => date.format(new Date(day));
+const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero" });
+export function change(value: number, old?: number) {
+  if (old === undefined) return "";
+  if (!old) return value ? "New" : "0%";
+  return percent.format((value - old) / old);
+}
+
+export function sorted(rows: Breakdown[], column: Column, ascending: boolean) {
+  return [...rows].sort((a, b) => {
+    if (column === "costUsd" && unpriced(a) !== unpriced(b)) return unpriced(a) ? 1 : -1;
+    const delta = column === "name" ? a.name.localeCompare(b.name, "en", { numeric: true }) : a[column] - b[column];
+    return (ascending ? delta : -delta) || a.name.localeCompare(b.name);
+  });
+}

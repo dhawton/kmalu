@@ -209,6 +209,17 @@ The shapes are in `src/daemon/protocol.ts`.
 
 ## Model usage
 
+Open **Usage** and pick 7, 14, 30 or 90 days, including today. The page refreshes every minute while open.
+Changes compare the range with the same number of days just before it, where the reports cover both.
+Workers count once per workspace, even if they worked on several projects or days.
+
+Group the charts by model, project or role. Open **Daily values** for exact numbers. Click a table heading
+to sort. Input excludes cache reads and writes, which have their own columns. Output includes reasoning.
+
+Estimated cost includes only turns with a known price. The model and project tables show whether the CLI
+reported the cost or the daemon estimated it from rates. Mixed rows give the turn count for each source.
+Subscription usage is estimated at API prices. A model without a price shows **unknown**.
+
 The page asks for model usage with `{ type: "usage", days?: 7 | 14 | 30 | 90 }` and gets `{ type: "usage", usage }`:
 turns, tokens and estimated cost per day, model, role and project, workers per day, and one entry per agent. See
 "Model usage" in `daemon.md`. `bun run mock:web` serves 90 days of invented usage.

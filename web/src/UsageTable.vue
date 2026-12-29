@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { count, sorted, type Breakdown, type Column } from "./usage";
+import Icon from "./Icon.vue";
+import ProjectLink from "./ProjectLink.vue";
+import UsageEstimate from "./UsageEstimate.vue";
+import WorkspaceTag from "./WorkspaceTag.vue";
+
+const props = defineProps<{ title: string; label: "Model" | "Project" | "Worker"; rows: Breakdown[] }>();
+const columns = {
+  name: props.label, turns: "Turns", input: "Tokens in", output: "Tokens out",
+  cacheRead: "Cache read", cacheWrite: "Cache write", costUsd: "Estimated cost",
+};
+const column = ref<Column>("turns");
+const ascending = ref(false);
+const expanded = ref(false);
+const ordered = computed(() => sorted(props.rows, column.value, ascending.value));
+const limited = computed(() => props.label === "Worker" && ordered.value.length > 10 && !expanded.value);
+function sort(key: Column) {
+  ascending.value = column.value === key ? !ascending.value : key === "name";
+  column.value = key;
+}
+</script>
+
+<template>
+  <section>
+    <div class="sectionhead">
+      <h2><Icon class="sub" :name="label === 'Worker' ? 'people' : label === 'Project' ? 'layers' : 'star'" :size="19" />{{ title }}</h2>
+    </div>
+    <div v-if="!rows.length" class="panel empty">No workers in this range</div>
+    <div v-else class="panel tablewrap usage-table">
+      <table :aria-label="title">
+        <thead><tr>
+          <th v-for="(heading, key) in columns" :key="key" scope="col"
+            :aria-sort="column === key ? ascending ? 'ascending' : 'descending' : undefined">
+            <button @click="sort(key)">{{ heading }}<Icon v-if="column === key" :name="ascending ? 'up' : 'down'" :size="14" /></button>
+          </th>
+        </tr></thead>
+        <tbody>
+          <tr v-for="row in limited ? ordered.slice(0, 10) : ordered" :key="JSON.stringify([row.workspace, row.name, row.project])" class="tr">
+            <td>
+              <ProjectLink v-if="label === 'Project'" :name="row.name" :workspace="row.workspace!" labeled />
+              <template v-else>
+                <strong>{{ row.name }}</strong>
+                <template v-if="label === 'Worker'">
+                  <span class="sub"> / {{ row.project || 'Other' }}</span><WorkspaceTag :name="row.workspace!" />
+                  <div class="dim small">{{ row.models?.join(", ") }}</div>
+                </template>
+              </template>
+            </td>
+            <td v-for="key in (['turns', 'input', 'output', 'cacheRead', 'cacheWrite'] as const)" :key="key" :data-label="columns[key]">
+              {{ count(row[key]) }}
+              <div v-if="key === 'output' && row.reasoning" class="small dim">incl. {{ count(row.reasoning) }} reasoning</div>
+            </td>
+            <td :data-label="columns.costUsd"><UsageEstimate :row="row" show-source /></td>
+          </tr>
+        </tbody>
+      </table>
+      <button v-if="label === 'Worker' && rows.length > 10" class="btn ghost" @click="expanded = !expanded">
+        {{ limited ? 'Show all ' + count(rows.length) : 'Show top 10' }}
+      </button>
+    </div>
+  </section>
+</template>

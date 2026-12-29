@@ -147,3 +147,36 @@ test("planning follows status and pushes; a refused plan_done shows its reason a
   expect(space().planError).toBe("");
   expect(await render()).not.toContain("Planning:");
 });
+
+test("Usage shows the requested range, loading, empty and unpriced turns", async () => {
+  vuePlugin();
+  const { createSSRApp, h } = await import("vue");
+  const { default: Usage } = await import("./Usage.vue");
+  const { mockUsage } = await import("../dev/mock-usage");
+  const render = () => renderToString(createSSRApp({ render: () => h(Usage) }));
+  const workspace = "usage-test";
+  store.info = { workspace, profile: "test", machine: "laptop", version: "dev", workspaces: [] };
+  store.live = true;
+  try {
+    receive({ type: "status", agents: [], questions: [] });
+    expect(await render()).toContain("Loading usage");
+    const usage = mockUsage(14);
+    receive({ type: "usage", usage: { ...usage, rows: [], agents: [] } });
+    expect(await render()).toContain("No usage recorded");
+    receive({ type: "usage", usage });
+    receive({ type: "usage", usage: mockUsage(30) });
+    const html = await render();
+    expect(html).toContain("vs. previous 14 days");
+    expect(html).toContain("CLI reported · at API prices");
+    expect(html).toContain("From rates");
+    expect(html).toContain(" reasoning</div>");
+    expect(html).toContain("turns have no price");
+    expect(html).toContain("unknown");
+    expect(html).toContain("Top workers");
+    expect(html).toContain('aria-sort="descending"');
+  } finally {
+    store.info = null;
+    store.live = false;
+    delete store.spaces[workspace];
+  }
+});
