@@ -73,10 +73,21 @@ function vuePlugin() {
   });
 }
 
-test("Needs me shows approvals apart and first, with Allow and Deny; questions stay questions; the title counts both", async () => {
-  vuePlugin();
+async function renderOverview() {
   const { createSSRApp, h } = await import("vue");
   const { default: Overview } = await import("./Overview.vue");
+  // The flow board reads the screen width at setup.
+  const g = globalThis as { window?: unknown };
+  g.window = { matchMedia: () => ({ matches: false }) };
+  try {
+    return await renderToString(createSSRApp({ render: () => h(Overview) }));
+  } finally {
+    delete g.window;
+  }
+}
+
+test("Needs me shows approvals apart and first, with Allow and Deny; questions stay questions; the title counts both", async () => {
+  vuePlugin();
   const { approvals, asks, pageTitle } = await import("./store");
   store.info = { workspace: "demo", profile: "demo", machine: "laptop", version: "dev", workspaces: [] };
   receive({ type: "status", agents: [{ id: "orch", role: "orchestrator", state: "working", pending: 0 }], questions: [], planning: { topic: "Login flow", file: "plans/login.md", since: "2026-01-01T00:00:00Z" } });
@@ -92,15 +103,7 @@ test("Needs me shows approvals apart and first, with Allow and Deny; questions s
   expect(pageTitle("kmalu · Overview", space().questions.length)).toBe("(3) kmalu · Overview");
   expect(pageTitle("kmalu · Overview", 0)).toBe("kmalu · Overview");
 
-  // The flow board reads the screen width at setup.
-  const g = globalThis as { window?: unknown };
-  g.window = { matchMedia: () => ({ matches: false }) };
-  let html: string;
-  try {
-    html = await renderToString(createSSRApp({ render: () => h(Overview) }));
-  } finally {
-    delete g.window;
-  }
+  const html = await renderOverview();
   const needs = html.slice(html.indexOf("Needs me"));
   expect(needs.indexOf("Approval")).toBeLessThan(needs.indexOf("Skip or overwrite?"));
   expect(needs).toContain("Bash");
@@ -212,6 +215,15 @@ test("Workers shows offline, loading, empty and limited data, with a read-only c
   const workspace = "personal";
   const list = () => renderToString(h(Workers));
   const runs = mockWorkers(workspace);
+  const tasks = {
+    total: 3, done: 1, at: "2026-01-01",
+    items: [
+      { text: "Read the brief", state: "done" as const },
+      { text: "Check sample rows", state: "doing" as const },
+      { text: "Run tests", state: "todo" as const },
+    ],
+  };
+  runs.open[0]!.live!.tasks = tasks;
   const key = runs.closed.find(w => !w.recorded && w.agent !== "old-2")!.key;
   const detail = () => renderToString(h(Worker, { workspace, runKey: key }));
   store.info = { workspace, profile: "test", machine: "laptop", version: "dev", workspaces: [] };
@@ -225,15 +237,21 @@ test("Workers shows offline, loading, empty and limited data, with a read-only c
     receive({ type: "workers", workers: runs });
     const html = await list();
     expect(html).toContain("limited data");
+    expect(html).toContain("1/3");
+    expect(html).toContain("Check sample rows");
+    expect(html).not.toContain("Read the brief");
     expect(html).toContain("#/agent/" + runs.open[0]!.agent);
     expect(html).toContain("#/worker/" + encodeURIComponent(key));
     space().run = { key };
     receive({ type: "error", re: "worker", message: "Unknown worker" });
     expect(await detail()).toContain("Unknown worker");
-    receive({ type: "worker", worker: mockWorker(workspace, key)! });
+    receive({ type: "worker", worker: { ...mockWorker(workspace, key)!, tasks } });
     receive({ type: "worker_history", key, entries: [{ type: "assistant", ts: "2026-01-01", text: "**finished**" }], more: true });
     const page = await detail();
     expect(page).toContain("<strong>finished</strong>");
+    for (const text of ["Read the brief", "Check sample rows", "Run tests", "Done", "In progress", "To do"]) {
+      expect(page).toContain(text);
+    }
     expect(page).toContain("Load older entries");
     expect(page).not.toContain("<textarea");
     expect(page).not.toContain("Live agent");
@@ -265,4 +283,76 @@ test("hourly usage keeps daemon-local keys, per-agent buckets and accessible cha
   receive({ type: "usage", workspace, usage: { ...report, days: report.days.slice(1) } });
   expect(space(workspace).usage[24]?.days).toHaveLength(23);
   delete store.spaces[workspace];
+});
+
+test("Usage shows limits and hourly rates independently of the selected date range", async () => {
+  vuePlugin();
+  const { h } = await import("vue");
+  const { default: Usage } = await import("./Usage.vue");
+  const workspace = "reports";
+  const render = () => renderToString(h(Usage));
+  store.info = { workspace, profile: "test", machine: "laptop", version: "dev", workspaces: [] };
+  store.live = true;
+  try {
+    receive({ type: "status", agents: [], questions: [] });
+    expect(await render()).toContain("Loading limits");
+    const generated = new Date().toISOString();
+    receive({ type: "limits", limits: { generated, subscriptions: [] } });
+    receive({ type: "burn", burn: { generated, windowMinutes: 60, rows: [] } });
+    const empty = await render();
+    expect(empty).toContain("No subscription logins");
+    expect(empty).toContain("Nothing ran in the last hour");
+    receive({ type: "error", re: "limits", message: "Reading failed" });
+    expect(await render()).toContain("Reading failed");
+    receive({ type: "limits", limits: { generated, subscriptions: [
+      { backend: "claude", provider: "demo", label: "Demo", windows: [], note: "No quota source" },
+      { backend: "codex", provider: "demo", label: "Test", windows: [{
+        name: "week", minutes: 10080, usedPercent: 70, readAt: new Date(Date.now() - 7500_000).toISOString(),
+        resetsAt: new Date(Date.now() + 7200_000).toISOString(), pacePercent: 98, projectedPercent: 91,
+        risk: "tight", history: [],
+      }] },
+    ] } });
+    receive({ type: "burn", burn: { generated, windowMinutes: 60, rows: [
+      { kind: "worker", key: "w1", label: "w1", project: "demo", turns: 2, tokensPerHour: 1200, unpricedTurns: 2,
+        models: ["Base"], last: generated, limits: [{ backend: "codex", provider: "demo", window: "week", percentPerHour: 0.02 }] },
+    ] } });
+    const html = await render();
+    expect(html).not.toContain("Reading failed");
+    for (const text of ["No quota source", "70% used", "tight", "Projected 91%", "Reading 2h old", "1,200", "unknown", "Base", "Test week 0.02%", "#/worker/w1"]) {
+      expect(html).toContain(text);
+    }
+    const overview = await renderOverview();
+    expect(overview).toContain('href="#/usage"');
+    expect(overview).toContain("70% used");
+  } finally {
+    store.info = null;
+    store.live = false;
+    delete store.spaces[workspace];
+  }
+});
+
+test("Machine warns at 85% and shows optional sensors only when present", async () => {
+  vuePlugin();
+  const { h } = await import("vue");
+  const { default: Machine } = await import("./Machine.vue");
+  const workspace = "health-test";
+  const render = () => renderToString(h(Machine, { space: space(workspace) }));
+  const machine = {
+    host: { os: "linux", cores: 4, memBytes: 1024, diskBytes: 2048 },
+    now: { t: new Date().toISOString(), cpuPercent: 84, memPercent: 85, diskPercent: 52 }, history: [],
+  };
+  try {
+    receive({ type: "machine", workspace, machine: { ...machine, now: undefined } });
+    expect(await render()).toContain("No machine readings yet");
+    receive({ type: "machine", workspace, machine });
+    const html = await render();
+    expect(html.match(/High/g)).toHaveLength(1);
+    expect(html).toContain("Memory over the last 24 hours");
+    expect(html).not.toContain("°C");
+    receive({ type: "machine", workspace, machine: { ...machine, now: { ...machine.now, watts: 0, celsius: 40 } } });
+    expect(await render()).toContain("0 W");
+    expect(await render()).toContain("40 °C");
+  } finally {
+    delete store.spaces[workspace];
+  }
 });

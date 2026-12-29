@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { grouped, live, send, shown, store } from "./store";
 import { change, compact, count, dateLabel, estimated, groups, ranges, summarize, tokens, unpriced, wider, type Group, type Range } from "./usage";
+import UsageInsights from "./UsageInsights.vue";
 import Icon from "./Icon.vue";
 import UsageEstimate from "./UsageEstimate.vue";
 import UsageChart from "./UsageChart.vue";
@@ -78,13 +79,15 @@ const metrics = computed(() => {
 <template>
   <div id="usage">
     <div class="between wrap pagehead">
-      <div class="flex wrap usage-heading">
-        <h1>Usage</h1>
-        <div class="seg" role="group" aria-label="Date range">
-          <button v-for="n in ranges" :key="n" :aria-pressed="range === n" @click="range = n">{{ rangeLabel(n) }}</button>
-        </div>
-      </div>
+      <h1>Usage</h1>
       <WorkspaceFilter />
+    </div>
+    <UsageInsights v-if="shown.length && store.live" />
+    <div class="between wrap sectionhead usage-heading">
+      <h2><Icon class="sub" name="layers" :size="20" />Totals</h2>
+      <div class="seg" role="group" aria-label="Date range">
+        <button v-for="n in ranges" :key="n" :aria-pressed="range === n" @click="range = n">{{ rangeLabel(n) }}</button>
+      </div>
     </div>
     <p v-for="s in errors" :key="s.name" role="alert" class="note amber">{{ s.name }} · {{ s.usageError }}</p>
     <div v-if="!shown.length || !store.live" class="panel empty" role="status">Waiting for the workspace to come online…</div>

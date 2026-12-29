@@ -209,6 +209,20 @@ The shapes are in `src/daemon/protocol.ts`.
 
 ## Model usage
 
+**Limits** shows each subscription login. The solid bar shows how much you have used. The mark shows
+where you would be at an even pace. The stripes show how much more you may use by the reset at the
+recent rate. In the chart, the solid line shows readings, dots show even pace and dashes show the forecast.
+Hover over a chart or focus it and use the arrow keys to read a sample.
+
+**Tight** means the forecast reaches at least 85%. If the limit may run out, the page shows when.
+If it has run out, it shows the reset time. Readings older than 30 minutes show their age.
+The Overview links the most urgent limit to the top of Usage.
+
+**Burning now** lists the projects and workers that used a model in the last hour. It shows tokens
+(including cache reads and writes), estimated cost and models. Where a limit has a known rate, it also
+estimates how much of that limit each row uses per hour. Project totals include workers.
+The page asks for `limits` and `burn` every minute. The date range applies to **Totals** and the charts below.
+
 **Usage** opens on the last 7 days, including today. You can also pick 14, 30 or 90 days.
 Pick **24 hours** to see each hour through the current one. The hours use the workspace's local time.
 When the clock goes back, the two hours with the same label share one bucket.
@@ -245,6 +259,8 @@ and by day for each agent. For hourly usage it sends `{ type: "usage", hours: 24
 
 **Workers** shows open runs and runs that closed in the last 30 days. The totals cover both lists.
 Each open card shows the last step, the branch and worktree, and tokens for up to 50 recent turns.
+If the worker keeps a task list, the card shows the number done and the task in progress.
+Open the run to see the checklist. Pick **Show all** for a long list.
 **Live agent** opens the agent's page where you can send a message.
 
 Search closed runs by title, agent id or branch. Filter by project, role, model or outcome. Click a heading
@@ -258,6 +274,12 @@ The list and open runs refresh every 30 seconds. Closed runs stay as loaded.
 The page asks for `workers`, then `worker` by run key for the turn data. It reads `worker_history` by the
 same key, with `before` set to the oldest time on screen for earlier entries. The key includes the start
 time, so two runs of the same agent have separate links. `bun run mock:web` serves sample runs and usage.
+
+## Health
+
+**Machine** shows CPU, memory and disk use on the machine that runs the daemon. **High** means 85%
+or more. The charts cover the last 24 hours. Focus a chart and use the arrow keys to read a sample.
+Power and temperature appear when the machine reports them. The page asks for `machine` every minute.
 
 `{ type: "limits" }`, `{ type: "burn" }` and `{ type: "machine" }` ask for the limit forecast, the use of the last hour
 and the computer's stats. See "Limits and forecast", "Burn rate" and "Machine stats" in `daemon.md`. The mock server has

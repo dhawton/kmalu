@@ -1250,7 +1250,12 @@ pre.toolinput, .toolinput pre {
 .run-card { padding: 14px 17px 0; display: flex; flex-direction: column; gap: 7px; }
 .run-card h3 { margin-top: 4px; font-size: 16px; }
 .run-card .doing { margin-block: 0 3px; padding-top: 5px; font-size: 13px; }
-.doing span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.task-line { font-size: 13px; }
+.task-list { margin: 0; padding: 0; }
+.task-list li { padding: 9px 16px; }
+.task-list li > span:first-child { flex: 0 0 94px; }
+.task-line .counter { color: var(--mint); flex: none; }
+.task-line span, .doing span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .run-card .doing + div { margin-top: auto; }
 .spark { width: 100px; height: 30px; }
 .run-card > :last-child { border-top: 1px solid var(--hair); margin-top: 4px; padding-block: 10px; }
@@ -1310,4 +1315,58 @@ pre.toolinput, .toolinput pre {
   nav { gap: 4px; }
   .navlink .counter { display: none; }
   #usage .usage-heading .seg button { padding-inline: 4px; }
+}
+
+/* Limits, hourly rates and machine history */
+.limit-link { margin-bottom: 16px; padding: 10px 16px; overflow-wrap: anywhere; }
+.limit-link:hover { border-color: var(--mint); }
+.limit-link .link { margin-left: auto; }
+.limit-key { gap: 14px; }
+.limit-key span::before { content: ""; display: inline-block; width: 18px; margin: 0 6px 3px 0; border-top: 2px solid; }
+.limit-key span:nth-child(2)::before { border-top-style: dotted; }
+.limit-key span:last-child::before { border-top-style: dashed; }
+.limit-row { display: flex; flex-wrap: wrap; align-items: center; padding: 16px 20px; gap: 18px 24px; overflow-wrap: anywhere; }
+.limit-name { width: 130px; }
+.limit-name .wstag { margin: 4px 0 0; }
+.limit-window { display: flex; align-items: center; gap: 18px; flex: 1 1 380px; min-width: 0; }
+.limit-window + .limit-window { border-left: 1px solid var(--line); padding-left: 24px; }
+.limit-window .small { gap: 0 8px; }
+.meter { display: flex; position: relative; margin: 11px 0 8px; height: 9px; background: var(--line); border-radius: 4px; }
+.meter i { background: currentColor; }
+.meter i:first-child { border-radius: 4px; }
+.meter .extra { background: repeating-linear-gradient(115deg, transparent 0 3px, currentColor 3px 5px); }
+.meter b { position: absolute; width: 2px; margin-left: -1px; inset-block: -3px; background: var(--fg); box-shadow: 0 0 0 1px var(--surface); }
+.percent-chart { position: relative; height: 64px; border-block: 1px solid var(--line); }
+.limit-window .percent-chart { width: 30%; }
+.percent-chart svg { width: 100%; height: 100%; }
+.percent-chart svg > * { vector-effect: non-scaling-stroke; }
+.percent-chart .dot { position: absolute; transform: translate(-50%, -50%); }
+.percent-chart .usage-tip { top: auto; bottom: calc(100% + 6px); padding: 4px 8px; max-width: none; white-space: nowrap; color: var(--text); }
+.burn { margin-bottom: 25px; }
+.burn .panel { overflow: hidden; }
+.burn td { white-space: normal; overflow-wrap: anywhere; }
+.burn td:last-child { width: 21%; }
+.burn td .link { max-width: 100%; }
+.machine-stats .usage-charts { grid-template-columns: repeat(3, minmax(0, 1fr)); font-variant-numeric: tabular-nums; }
+.machine-stats strong { font-size: 21px; }
+.machine-stats .meter { height: 5px; margin: 8px 0 20px; }
+.machine-stats .percent-chart { height: 100px; margin-bottom: 6px; }
+@media (max-width: 1060px) {
+  .limit-name { width: 100%; display: flex; align-items: center; gap: 8px; }
+  .limit-name .wstag { margin: 0; }
+  .limit-window + .limit-window { border: none; padding: 0; }
+}
+@media (max-width: 800px) {
+  .limit-row { padding: 14px; gap: 14px; }
+  .limit-window { flex-basis: 100%; }
+  .limit-window + .limit-window { border-top: 1px solid var(--hair); padding-top: 14px; }
+  .burn .usage-table thead { display: none; }
+  .burn .usage-table td:last-child { width: auto; }
+  .burn-rates { grid-column: 1 / -1; grid-row: 3; }
+  .machine-stats .usage-charts { grid-template-columns: 1fr; gap: 20px; }
+  .machine-stats .usage-chart + .usage-chart { border: none; }
+}
+@media (max-width: 520px) {
+  .limit-window { display: block; }
+  .limit-window .percent-chart { width: 100%; margin-top: 12px; height: 48px; }
 }

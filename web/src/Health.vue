@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { onMounted } from "vue";
 import { age, grouped, send, shown, store } from "./store";
+import Machine from "./Machine.vue";
+import { useReports } from "./useReports";
 import Icon from "./Icon.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 
+useReports("machine");
 onMounted(() => { for (const s of shown.value) send({ type: "status" }, s.name); });
 </script>
 
@@ -15,6 +18,7 @@ onMounted(() => { for (const s of shown.value) send({ type: "status" }, s.name);
   <p class="sub">{{ store.info?.version }}</p>
   <template v-for="s in shown" :key="s.name">
     <h2 v-if="grouped" class="wshead">{{ s.name }}</h2>
+    <Machine :space="s" />
     <section>
       <div class="sectionhead"><h2><Icon class="sub" name="shield" :size="20" />Backend logins</h2></div>
       <div class="panel tablewrap">

@@ -1,7 +1,8 @@
 import { computed, markRaw, reactive, ref } from "vue";
 import type {
-  AgentEvent, AgentStatus, BackendHealth, ClientMessage, Cooldown, DaemonMessage, DemandRow, ForWorkspace, GroupMember,
-  IntakeItem, Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry, UsageReport, WorkerDetail, WorkersReport,
+  AgentEvent, AgentStatus, BackendHealth, BurnReport, ClientMessage, Cooldown, DaemonMessage, DemandRow, ForWorkspace, GroupMember,
+  IntakeItem, LimitsReport, MachineReport, Metrics, OpenQuestion, PlanningStatus, ProjectRepos, QueueItem, TranscriptEntry, UsageReport,
+  WorkerDetail, WorkersReport,
 } from "../../src/daemon/protocol";
 import { pastHours, type PastHour } from "./usage";
 import { sparkline } from "./workers";
@@ -34,6 +35,10 @@ export interface Space {
   metrics?: Metrics;
   usage: Record<number, UsageReport>;
   usageError: string;
+  limits?: LimitsReport;
+  burn?: BurnReport;
+  machine?: MachineReport;
+  reportErrors: Partial<Record<"limits" | "burn" | "machine", string>>;
   past: PastHour[];
   workers?: WorkersReport;
   workersError: string;
@@ -63,6 +68,7 @@ function emptySpace(name: string): Space {
   return {
     name, live: false, ready: false, refreshing: false, agents: [], projects: [], queue: [], intake: { items: [] },
     metrics: undefined, usage: {}, usageError: "", past: [],
+    limits: undefined, burn: undefined, machine: undefined, reportErrors: {},
     workers: undefined, workersError: "", sparks: {}, run: undefined,
     questions: [], planning: null, planError: "", backends: [], cooldowns: [],
   };
@@ -153,7 +159,8 @@ let delay = 1000;
 let toastTimer: number;
 
 type Request = Extract<ClientMessage, { type: "status" | "subscribe" | "unsubscribe" | "interrupt" | "input" | "user_reply"
-  | "usage" | "workers" | "worker" | "worker_history" | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
+  | "limits" | "burn" | "machine" | "usage" | "workers" | "worker" | "worker_history"
+  | "queue_add" | "queue_move" | "intake_refresh" | "plan_start" | "plan_done" }>;
 
 /** The workspace's daemon answers and the socket is open. */
 export function live(workspace = own.value) {
@@ -271,6 +278,18 @@ export function receive(message: ForWorkspace<DaemonMessage>) {
       }
       s.usage[message.usage.unit === "hour" ? 24 : message.usage.days.length] = markRaw(message.usage);
       break;
+    case "limits":
+      s.limits = markRaw(message.limits);
+      delete s.reportErrors.limits;
+      break;
+    case "burn":
+      s.burn = markRaw(message.burn);
+      delete s.reportErrors.burn;
+      break;
+    case "machine":
+      s.machine = markRaw(message.machine);
+      delete s.reportErrors.machine;
+      break;
     case "workers": {
       s.workers = markRaw(message.workers);
       s.workersError = "";
@@ -322,6 +341,10 @@ export function receive(message: ForWorkspace<DaemonMessage>) {
     case "questions": s.questions = tag(message.questions, workspace); break;
     case "notice": notify(message.text, message.at, workspace); break;
     case "error":
+      if (message.re === "limits" || message.re === "burn" || message.re === "machine") {
+        s.reportErrors[message.re] = message.message;
+        break;
+      }
       if (message.re === "workers") {
         s.workersError = message.message;
         break;

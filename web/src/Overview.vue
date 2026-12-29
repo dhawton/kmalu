@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, agentUrl, agents, approvals, asks, colors, demand, incoming, memberStates, members, questions, shown, stateName, store } from "./store";
+import { age, agentUrl, agents, approvals, asks, colors, demand, incoming, memberStates, members, now, questions, shown, stateName, store } from "./store";
+import { percent, riskColor, riskLabel, stale, urgentLimit } from "./insights";
+import { useReports } from "./useReports";
 import Agents from "./Agents.vue";
 import Approval from "./Approval.vue";
 import Demand from "./Demand.vue";
@@ -13,6 +15,8 @@ import Question from "./Question.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 import WorkspaceTag from "./WorkspaceTag.vue";
 
+useReports("limits");
+const urgent = computed(() => urgentLimit(shown.value));
 const cards = computed(() => members.value.map(m => {
   const s = store.spaces[m.name];
   const ready = m.online && !!s?.ready;
@@ -33,6 +37,15 @@ const count = computed(() => failed.value.length + questions.value.length);
     <h1>Overview</h1>
     <WorkspaceFilter />
   </div>
+  <a v-if="urgent" href="#/usage" class="panel limit-link flex wrap">
+    <Icon name="chart" class="sub" />
+    <strong>{{ urgent.label }} · {{ urgent.w.name }}</strong>
+    <WorkspaceTag :name="urgent.workspace" />
+    <span>{{ percent(urgent.w.usedPercent) }} used</span>
+    <span class="pill" :class="riskColor[urgent.w.risk]">{{ riskLabel(urgent.w) }}</span>
+    <span v-if="stale(urgent.w, now)" class="small amber">{{ age(urgent.w.readAt) }} old</span>
+    <span class="link mint">Limits<Icon name="right" /></span>
+  </a>
   <div class="workspaces">
     <a v-for="(workspace, i) in cards" :key="workspace.name" class="workspace" :class="{off: !workspace.ready}"
       :href="workspace.orch ? agentUrl(workspace.orch.id, workspace.name) : undefined">
