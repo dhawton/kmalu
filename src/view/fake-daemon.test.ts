@@ -324,14 +324,18 @@ describe("kmalu view against a fake daemon", () => {
     expect(d.got.at(-1)).toEqual({ type: "user_reply", re: "q", text: "/restart" });
   });
 
-  test("orchestrator: ask_user options 1/2/3 and free text go back as user_reply", async () => {
+  test("orchestrator: ask_user options 1/2/3 and free text go back as user_reply, only on Enter", async () => {
     const q: OpenQuestion = { id: "m1", from: "orch", at: "t", text: "Which way?", options: ["left", "right"] };
     const d = fakeDaemon({ questions: [q] });
     const { v, s } = await open(d, "orchestrator");
     await until(() => s.text().includes("1) left"));
     expect(s.text()).toContain("kmalu | orchestrator | Sol | ready | 1 open");
     expect(d.got.at(-1)).toMatchObject({ type: "subscribe", agent: "orch" });
+    // The number alone sends nothing: the answer waits for Enter.
     v.key("2");
+    await Bun.sleep(50);
+    expect(d.got.some((m) => m.type === "user_reply")).toBe(false);
+    v.key("\r");
     await until(() => d.got.some((m) => m.type === "user_reply"));
     expect(d.got.at(-1)).toEqual({ type: "user_reply", re: "m1", text: "right" });
 
@@ -340,14 +344,24 @@ describe("kmalu view against a fake daemon", () => {
     v.key("Ada\r");
     await until(() => d.got.filter((m) => m.type === "user_reply").length === 2);
     expect(d.got.at(-1)).toEqual({ type: "user_reply", re: "m2", text: "Ada" });
+
+    // A number with more text goes as typed.
+    d.push({ type: "questions", questions: [{ ...q, id: "m3" }] });
+    await until(() => s.text().split("1) left").length === 3);
+    v.key("1 but slowly\r");
+    await until(() => d.got.filter((m) => m.type === "user_reply").length === 3);
+    expect(d.got.at(-1)).toEqual({ type: "user_reply", re: "m3", text: "1 but slowly" });
   });
 
   test("outward-action approval is yes/no", async () => {
     const q: OpenQuestion = { id: "g1", from: "orch", at: "t", text: 'Allow the outward action "gh_comment"?', options: ["yes", "no"] };
     const d = fakeDaemon({ questions: [q] });
     const { v, s } = await open(d, "orch");
-    await until(() => s.text().includes("y = yes, n = no"));
+    await until(() => s.text().includes("Type y (yes) or n (no), then Enter."));
     v.key("y");
+    await Bun.sleep(50);
+    expect(d.got.some((m) => m.type === "user_reply")).toBe(false);
+    v.key("\r");
     await until(() => d.got.some((m) => m.type === "user_reply"));
     expect(d.got.at(-1)).toEqual({ type: "user_reply", re: "g1", text: "yes" });
   });

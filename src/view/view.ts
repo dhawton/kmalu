@@ -9,6 +9,7 @@ import { agentEvents, entryEvents, findAgent, headerEvent, isOrchestrator, quest
 import { agentRepo } from "./links";
 import { LineEditor } from "./input";
 import { initialState, oneLine, reduce, type ViewEvent, type ViewState } from "./model";
+import { answerText } from "./render";
 import { Screen, type ScreenOut } from "./screen";
 import { nextLine } from "../queue/queue";
 
@@ -88,8 +89,6 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
 
   const refresh = () => {
     const q = isOrchestrator(agentId) ? state.questions[0] : undefined;
-    editor.options = q && !q.approval ? q.options.length : 0;
-    editor.approval = !!q?.approval;
     screen.update({
       // Display the orchestrator identity even before the first status arrives.
       header: state.header.role === "?" && isOrchestrator(agentId)
@@ -283,12 +282,13 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
     }
     const q = isOrchestrator(agentId) ? state.questions[0] : undefined;
     if (q) {
-      if (q.approval && text !== "yes" && text !== "no") {
-        apply([{ kind: "notice", text: "answer y or n" }]);
+      const answer = answerText(q, text);
+      if (answer === null) {
+        apply([{ kind: "notice", text: q.approval ? "answer y or n, then Enter" : "type an answer, then Enter" }]);
         return;
       }
-      send({ type: "user_reply", re: q.id, text });
-      apply([{ kind: "answered", question: q.text, answer: text }, { kind: "question_closed", id: q.id }]);
+      send({ type: "user_reply", re: q.id, text: answer });
+      apply([{ kind: "answered", question: q.text, answer }, { kind: "question_closed", id: q.id }]);
       return;
     }
     send({ type: "input", agent: agentId, text, ...(id ? { id } : {}), ...(replace ? { replace } : {}) });
@@ -327,10 +327,7 @@ export async function startView(o: ViewOptions): Promise<RunningView | { error: 
         }
         // Typing and sending keep the scrollback position. Ctrl-End or the wheel returns to the newest output.
         if (a.kind === "submit") submit(a.text, a.id, a.replace);
-        else if (a.kind === "pick") {
-          const q = state.questions[0];
-          if (q) submit(q.options[a.index] ?? "");
-        } else if (a.kind === "interrupt") {
+        else if (a.kind === "interrupt") {
           if (reconnecting) {
             apply([{ kind: "notice", text: "reconnecting: the interrupt was not sent" }]);
             continue;

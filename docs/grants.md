@@ -77,7 +77,7 @@ exact canonical grant, the duration, the backend scope and the worker's reason. 
 socket grant also says when it is inactive on the worker's current backend. The orchestrator
 gets a message that the request is open, and later the result. It has nothing to relay.
 
-- In `kmalu view`, press `y` to approve or `n` to deny.
+- In `kmalu view`, type `y` to approve or `n` to deny, then Enter.
 - On the web page, click **Allow** or **Deny**. **Reason…** sends a reason with a deny.
 - On the phone, each answer needs a fresh passkey assertion, like every approval (see
   "Approvals need the passkey" in `phone.md`). Without one the daemon answers
