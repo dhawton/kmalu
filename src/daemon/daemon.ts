@@ -38,6 +38,8 @@ import { WEB_ALLOWED, WebServer } from "../web/server";
 import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
+import { UsageLog } from "../usage/log";
+import { turnCost } from "../usage/prices";
 import { Devices } from "../phone/devices";
 import { NAME, pairUrl, Pairing } from "../phone/pair";
 
@@ -206,6 +208,8 @@ export class Daemon {
   /** Open question ids already counted as asked. */
   private seenQuestions = new Set<string>();
   private metricsTimer?: ReturnType<typeof setInterval>;
+  /** Model usage per turn (`.kmalu/usage.jsonl`). */
+  usage!: UsageLog;
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
@@ -415,6 +419,12 @@ export class Daemon {
       log: (line) => console.error(line),
     });
     this.metrics.load();
+    this.usage = new UsageLog(join(this.dir, "usage.jsonl"), this.opts.metricsNow, (line) => console.error(line));
+    try {
+      this.usage.prune();
+    } catch (e) {
+      console.error(`kmalu daemon: usage log: ${(e as Error).message}`);
+    }
 
     const saved = this.loadState();
     if (!saved.agents.some((a) => a.id === ORCH)) {
@@ -714,6 +724,17 @@ export class Daemon {
       retry: this.opts.retry,
       askPermission: (r, e) => this.askPermission(r.id, e.tool, e.input, e.reason),
       dropPermissions: (id) => this.dropPermissions(id),
+      usage: (r, turn) => {
+        const { spec, usage } = turn;
+        const cost = turnCost(usage, spec.model, this.config.models.roster[spec.key]?.price);
+        this.usage.append({
+          t: new Date().toISOString(), agent: r.id, role: r.role, project: this.tasks.get(r.id)?.project ?? r.assignment.project ?? "",
+          backend: spec.backend, provider: spec.provider, key: spec.key, model: spec.model, auth: spec.auth.kind,
+          ...(usage ? { input: usage.inputTokens, output: usage.outputTokens, cacheRead: usage.cacheReadTokens,
+            cacheWrite: usage.cacheWriteTokens, reasoning: usage.reasoningTokens } : {}),
+          ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}), costSource: cost.source, ms: turn.ms, stop: turn.stop,
+        });
+      },
       summarizer: (r) => {
         const project = this.tasks.get(r.id)?.project ?? r.assignment.project;
         const key = project ?? "";
@@ -1398,6 +1419,9 @@ export class Daemon {
     switch (m.type) {
       case "status":
         return c.send(this.statusMessage());
+      case "usage":
+        if (m.days !== undefined && ![7, 14, 30, 90].includes(m.days)) return fail("days must be 7, 14, 30 or 90");
+        return c.send({ type: "usage", usage: this.usage.report(m.days) });
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);

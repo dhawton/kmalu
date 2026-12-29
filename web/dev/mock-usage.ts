@@ -1,24 +1,24 @@
-// Mock model usage for the web page: 90 days of invented turns, added up like the daemon's `usage` report.
+// Mock model usage for the web page: 90 days of invented turns, added up by the daemon's own `usage` report code.
 import type { AgentRole } from "../../src/bus/types";
 import type { BackendKind, Provider } from "../../src/backend/types";
-import type { UsageAgent, UsageAuth, UsageDays, UsageReport, UsageRow } from "../../src/daemon/protocol";
-import { lastDays, localDay } from "../../src/metrics/metrics";
+import type { UsageAuth, UsageDays, UsageReport } from "../../src/daemon/protocol";
+import { buildReport, type UsageLine } from "../../src/usage/log";
 
 interface MockModel {
   model: string; provider: Provider; backend: BackendKind; auth: UsageAuth;
-  /** USD per million tokens: input, output, cache read, cache write. Absent: unknown price. */
+  /** USD per million tokens: input, output, cache read, cache write (the built-in table; the OpenRouter one is invented). Absent: unknown price. */
   price?: [number, number, number, number];
   /** The CLI reports its own cost. */
   cliCost?: boolean;
 }
 
 const MODELS: MockModel[] = [
-  { model: "claude-opus-5-5", provider: "anthropic", backend: "claude", auth: "login", price: [5, 25, 0.5, 6.25], cliCost: true },
-  { model: "claude-sonnet-5-5", provider: "anthropic", backend: "claude", auth: "login", price: [3, 15, 0.3, 3.75], cliCost: true },
-  { model: "gpt-6.3-astra", provider: "openai", backend: "codex", auth: "login", price: [1.25, 10, 0.125, 0] },
-  { model: "gpt-6.2-sol", provider: "openai", backend: "codex", auth: "api_key", price: [1.25, 10, 0.125, 0] },
-  { model: "glm-5.3-flash", provider: "opencode-go", backend: "opencode", auth: "api_key" },
-  { model: "grok-4.7", provider: "openrouter", backend: "opencode", auth: "api_key", price: [3, 15, 0.75, 0], cliCost: true },
+  { model: "claude-opus-5-5", provider: "anthropic", backend: "claude", auth: "login", price: [4, 20, 0.2, 8], cliCost: true },
+  { model: "claude-sonnet-5-5", provider: "anthropic", backend: "claude", auth: "login", price: [2, 10, 0.1, 4], cliCost: true },
+  { model: "gpt-6.3-astra", provider: "openai", backend: "codex", auth: "login", price: [8, 40, 0.4, 0] },
+  { model: "gpt-6.2-sol", provider: "openai", backend: "codex", auth: "api_key", price: [2, 10, 0.1, 0] },
+  { model: "opencode-go/glm-5.3-flash", provider: "opencode-go", backend: "opencode", auth: "api_key" },
+  { model: "openrouter/deepseek/deepseek-v4.1-flash", provider: "openrouter", backend: "opencode", auth: "api_key", price: [0.3, 1.2, 0.03, 0], cliCost: true },
 ];
 
 const PROJECTS = ["alpha", "beta", "gamma"];
@@ -71,51 +71,19 @@ function makeTurns(now: number): MockTurn[] {
   return turns.sort((a, b) => a.at - b.at);
 }
 
-function cost(t: MockTurn): number | undefined {
+function line(t: MockTurn): UsageLine {
   const p = t.m.price;
-  if (!p) return undefined;
-  return (t.input * p[0] + t.output * p[1] + t.cacheRead * p[2] + t.cacheWrite * p[3]) / 1e6;
+  const costUsd = p && (t.input * p[0] + t.output * p[1] + t.cacheRead * p[2] + t.cacheWrite * p[3]) / 1e6;
+  return { t: new Date(t.at).toISOString(), agent: t.agent, role: t.role, project: t.project, backend: t.m.backend, provider: t.m.provider,
+    key: t.m.model, model: t.m.model, auth: t.m.auth, input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite,
+    reasoning: t.reasoning, ...(costUsd === undefined ? {} : { costUsd }), costSource: costUsd === undefined ? "unknown" : t.m.cliCost ? "cli" : "builtin",
+    ms: t.ms, stop: "done" };
 }
 
-let cached: MockTurn[] | undefined;
+let cached: UsageLine[] | undefined;
 
-/** The mock answer to `usage { days }`. */
+/** The mock answer to `usage { days }`, made by the daemon's own report code. */
 export function mockUsage(days: UsageDays = 30, now = Date.now()): UsageReport {
-  cached ??= makeTurns(now);
-  const range = lastDays(now, days);
-  const inRange = new Set(range);
-  const rows = new Map<string, UsageRow>();
-  const agents = new Map<string, UsageAgent & { counts: Map<string, number> }>();
-  const workers = new Map<string, Set<string>>(range.map(d => [d, new Set()]));
-  for (const t of cached) {
-    const day = localDay(t.at);
-    if (!inRange.has(day)) continue;
-    const c = cost(t);
-    const key = [day, t.m.model, t.m.backend, t.role, t.project, t.m.auth].join("\0");
-    const row = rows.get(key) ?? { day, model: t.m.model, provider: t.m.provider, backend: t.m.backend, role: t.role, project: t.project, auth: t.m.auth,
-      turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, unpricedTurns: 0, cliCostTurns: 0, ms: 0 };
-    rows.set(key, row);
-    row.turns++; row.input += t.input; row.output += t.output; row.cacheRead += t.cacheRead; row.cacheWrite += t.cacheWrite;
-    row.reasoning += t.reasoning; row.ms += t.ms;
-    if (c === undefined) row.unpricedTurns++;
-    else { row.costUsd += c; if (t.m.cliCost) row.cliCostTurns++; }
-    if (t.role === "worker") workers.get(day)!.add(t.agent);
-    const akey = t.agent + "\0" + t.project;
-    const iso = new Date(t.at).toISOString();
-    const a = agents.get(akey) ?? { agent: t.agent, role: t.role, project: t.project, models: [], turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
-      costUsd: 0, unpricedTurns: 0, first: iso, last: iso, counts: new Map<string, number>() };
-    agents.set(akey, a);
-    a.turns++; a.input += t.input; a.output += t.output; a.cacheRead += t.cacheRead; a.cacheWrite += t.cacheWrite; a.last = iso;
-    if (c === undefined) a.unpricedTurns++; else a.costUsd += c;
-    a.counts.set(t.m.model, (a.counts.get(t.m.model) ?? 0) + 1);
-  }
-  return {
-    days: range,
-    rows: [...rows.values()].sort((a, b) => a.day.localeCompare(b.day) || a.model.localeCompare(b.model)),
-    workersPerDay: Object.fromEntries([...workers].map(([d, s]) => [d, s.size])),
-    agents: [...agents.values()].sort((a, b) => b.last.localeCompare(a.last)).map(({ counts, ...a }) =>
-      ({ ...a, models: [...counts].sort((x, y) => y[1] - x[1]).map(([m]) => m) })),
-    pricesAsOf: "2026-12-29",
-    generated: new Date(now).toISOString(),
-  };
+  cached ??= makeTurns(now).map(line);
+  return buildReport(cached, days, now);
 }

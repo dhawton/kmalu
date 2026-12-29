@@ -25,6 +25,9 @@ let promptId = 0;
 let approvals = 0;
 const finish = (status = "completed") => notify("turn/completed", { turn: { status } });
 const update = (update: object) => notify("session/update", { sessionId, update });
+// Usage turns: shapes copied from real CLI output (docs/daemon.md, "Model usage"). Totals run over the session.
+let usageTurns = 0;
+const codexTotal = { totalTokens: 0, inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 };
 
 if (process.env.TEST_GRANT_CLI) {
   // A native tool invoking a shell should inherit the marker independently of MCP.
@@ -138,6 +141,17 @@ for await (const line of console) {
       send({ type: "result", is_error: false });
       continue;
     }
+    if (message.content === "usage") {
+      usageTurns++;
+      const tokens = { input_tokens: 2, output_tokens: 93, cache_read_input_tokens: 25450, cache_creation_input_tokens: 10678 };
+      send({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.0025 * usageTurns, stop_reason: "end_turn",
+        usage: { ...tokens, output_tokens_details: { thinking_tokens: 83 }, iterations: [
+          { input_tokens: 1, output_tokens: 40, cache_read_input_tokens: 12032, cache_creation_input_tokens: 5000, type: "message" },
+          { input_tokens: 1, output_tokens: 53, cache_read_input_tokens: 13418, cache_creation_input_tokens: 5678, type: "message" },
+        ] },
+        model_usage_since_last_result: { "claude-haiku-5-5": { inputTokens: 2, outputTokens: 93, costUSD: 0.0024368, costBasis: "list" } } });
+      continue;
+    }
     if (message.content === "ok") {
       send({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } });
       send({ type: "assistant", message: { content: [{ type: "tool_use", id: "1", name: "ping", input: {} }] } });
@@ -239,6 +253,16 @@ for await (const line of console) {
           notify("item/started", { item: { type, id: type } });
           send({ method: "item/" + type + "/requestApproval", params: { itemId: type }, id: type });
         }
+      } else if (text === "usage") {
+        // Two model requests in one turn: `last` is one request, `total` the whole thread.
+        for (const last of [
+          { totalTokens: 10528, inputTokens: 10523, cachedInputTokens: 9216, cacheWriteInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0 },
+          { totalTokens: 11040, inputTokens: 11000, cachedInputTokens: 10500, cacheWriteInputTokens: 0, outputTokens: 40, reasoningOutputTokens: 12 },
+        ]) {
+          for (const k of Object.keys(codexTotal) as (keyof typeof codexTotal)[]) codexTotal[k] += last[k];
+          notify("thread/tokenUsage/updated", { threadId: sessionId, turnId: "turn", tokenUsage: { total: { ...codexTotal }, last, modelContextWindow: 475000 } });
+        }
+        finish();
       } else if (text === "wait") notify("item/agentMessage/delta", { delta: "start" });
       else if (text === "crash") process.exit(1);
       else if (text === "flagged") {
@@ -320,6 +344,11 @@ for await (const line of console) {
           { kind: "allow_always", optionId: "always" }, { kind: "reject_once", optionId: "no" }, { kind: "allow_once", optionId: "yes" },
         ] } });
       } else if (text === "refusal") reply({ stopReason: "refusal" });
+      else if (text === "usage") {
+        usageTurns++;
+        update({ sessionUpdate: "usage_update", used: 602, size: 1000000, cost: { amount: process.env.TEST_GO_COST ? 0 : [0.002, 0.005][usageTurns - 1] ?? 0.005, currency: "USD" } });
+        reply({ stopReason: "end_turn", usage: { inputTokens: 586, outputTokens: 3, totalTokens: 1102, thoughtTokens: 13, cachedReadTokens: 500 }, _meta: {} });
+      }
       else if (text === "ok") {
         update({ sessionUpdate: "tool_call", toolCallId: "1", title: "execute", rawInput: {} });
         update({ sessionUpdate: "tool_call_update", toolCallId: "1", status: "completed", rawOutput: "pong" });

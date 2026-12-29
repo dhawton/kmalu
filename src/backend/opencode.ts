@@ -2,7 +2,7 @@ import { realpathSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
-import type { Health, ModelSpec, SessionOptions } from "./types";
+import type { Health, ModelSpec, SessionOptions, TurnUsage } from "./types";
 
 function canonical(path: string): string {
   if (existsSync(path)) return realpathSync(path);
@@ -56,6 +56,8 @@ function failure({ message, data, code }: any): Failure {
 }
 
 export class OpencodeBackend extends CliBackend {
+  /** The session's running cost in USD (from usage_update), when known. */
+  private cost?: number;
   constructor(spec: ModelSpec, private access: WorkerAccess = {}) {
     super(spec);
   }
@@ -114,11 +116,14 @@ export class OpencodeBackend extends CliBackend {
       sessionId: opts.resumeId, cwd: opts.cwd, mcpServers,
     });
     const sessionId = opts.resumeId ?? result.sessionId;
+    // usage_update carries the session's running cost. A new session starts at 0; a loaded one is not known yet.
+    this.cost = opts.resumeId ? undefined : 0;
     await wire.call("session/set_config_option", { sessionId, configId: "model", value: model });
     return sessionId;
   }
 
   private update(u: any) {
+    if (u.sessionUpdate === "usage_update" && u.cost?.currency === "USD" && typeof u.cost.amount === "number") this.cost = u.cost.amount;
     if (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text")
       this.emit({ type: "text", text: u.content.text });
     if (u.sessionUpdate === "tool_call")
@@ -128,12 +133,13 @@ export class OpencodeBackend extends CliBackend {
   }
 
   protected async prompt(text: string) {
+    const costStart = this.cost;
     try {
       const result = await this.wire.call("session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text }] });
       // ACP "refusal": the model would not answer this prompt. That is about the content, not the model or the region.
       if (result.stopReason === "refusal") this.emit({ type: "error", reason: "content_refused", message: "Prompt refused" });
       else this.emit({ type: "turn_end", stopReason: result.stopReason === "cancelled" ? "interrupted" : "done",
-        usage: result.usage && { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens } });
+        usage: opencodeUsage(result.usage, costStart, this.cost) });
     } catch (e) {
       this.emit(e instanceof RpcError ? failure(e.frame) : crash());
     }
@@ -157,4 +163,22 @@ export class OpencodeBackend extends CliBackend {
       return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
     }
   }
+}
+
+const tokens = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : undefined);
+
+/**
+ * The turn's usage from the ACP prompt result. OpenCode counts input without cache, and output without reasoning
+ * (`totalTokens` = input + output + thought + cache read + cache write). The cost is the change of the session's running
+ * cost (usage_update) over the turn; no change (OpenCode Go reports 0) means the cost is not known.
+ */
+export function opencodeUsage(u: any, costStart: number | undefined, costEnd: number | undefined): TurnUsage | undefined {
+  if (!u || typeof u !== "object") return undefined;
+  const thought = tokens(u.thoughtTokens) ?? 0;
+  const output = tokens(u.outputTokens);
+  return {
+    inputTokens: tokens(u.inputTokens), outputTokens: output === undefined ? undefined : output + thought,
+    cacheReadTokens: tokens(u.cachedReadTokens) ?? 0, cacheWriteTokens: tokens(u.cachedWriteTokens) ?? 0, reasoningTokens: thought,
+    costUsd: costStart !== undefined && costEnd !== undefined && costEnd > costStart ? costEnd - costStart : undefined,
+  };
 }

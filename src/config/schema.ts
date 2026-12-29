@@ -34,6 +34,13 @@ export const RosterEntrySchema = z
     /** Transcript size (estimated tokens) where kmalu summarizes the older turns. Default 60000. */
     summary_at_tokens: z.number().int().positive().optional(),
     limit: z.string().regex(/^[a-z_]+\.[a-z0-9_]+_per_\d+h$/, 'expected "<table>.<name>_per_<N>h"').optional(),
+    /** USD per million tokens, for the usage report's estimated cost. Goes before the built-in table. */
+    price: z.strictObject({
+      input: z.number().nonnegative(),
+      output: z.number().nonnegative(),
+      cache_read: z.number().nonnegative().optional(),
+      cache_write: z.number().nonnegative().optional(),
+    }).optional(),
   })
   .superRefine((e, ctx) => {
     const fixed = e.provider !== undefined || e.model !== undefined;

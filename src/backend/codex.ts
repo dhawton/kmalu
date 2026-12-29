@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
-import type { Health, ModelSpec, SessionOptions } from "./types";
+import type { Health, ModelSpec, SessionOptions, TurnUsage } from "./types";
 
 /**
  * OpenAI's safety filter refused the content, not the model or the account: the codexErrorInfo codes for that
@@ -36,7 +36,11 @@ export class CodexBackend extends CliBackend {
   private turnId?: string;
   private cancelling = false;
   private denied = new Set<string>();
-  private usage?: { inputTokens: number; outputTokens: number };
+  /** The thread's running token total, as last reported in this process. */
+  private total?: Breakdown;
+  /** The running total when the turn started, and the per-request numbers of this turn. */
+  private turnStart?: Breakdown;
+  private requests: Breakdown[] = [];
   private error?: Failure;
 
   constructor(
@@ -78,6 +82,7 @@ export class CodexBackend extends CliBackend {
 
   protected async open(opts: SessionOptions) {
     const wire = this.wire = this.launch(opts);
+    this.total = undefined;
     wire.onFrame = frame => this.handle(frame);
     await this.initialize(wire);
     const worker = opts.role === "worker";
@@ -114,7 +119,9 @@ export class CodexBackend extends CliBackend {
 
   protected async prompt(text: string) {
     this.turnId = undefined;
-    this.error = this.usage = undefined;
+    this.error = undefined;
+    this.turnStart = this.total;
+    this.requests = [];
     this.cancelling = false;
     this.denied.clear();
     try {
@@ -158,8 +165,8 @@ export class CodexBackend extends CliBackend {
     if (method === "turn/started" && !this.turnId) this.setTurn(p.turn.id);
     if (method === "item/agentMessage/delta") this.emit({ type: "text", text: p.delta });
     if (method === "thread/tokenUsage/updated") {
-      const last = p.tokenUsage.last;
-      this.usage = { inputTokens: last.inputTokens, outputTokens: last.outputTokens };
+      if (p.tokenUsage?.last) this.requests.push(p.tokenUsage.last);
+      if (p.tokenUsage?.total) this.total = p.tokenUsage.total;
     }
     if (method === "item/started" || method === "item/completed") {
       const item = p.item;
@@ -177,9 +184,10 @@ export class CodexBackend extends CliBackend {
       else this.error = failure(p.error);
     }
     if (method === "turn/completed") {
-      if (p.turn.status === "interrupted") this.emit({ type: "turn_end", stopReason: "interrupted" });
+      const usage = codexTurnUsage(this.turnStart, this.total, this.requests);
+      if (p.turn.status === "interrupted") this.emit({ type: "turn_end", stopReason: "interrupted", usage });
       else if (this.error || p.turn.error || p.turn.status === "failed") this.emit(this.error ?? failure(p.turn.error));
-      else this.emit({ type: "turn_end", stopReason: "done", usage: this.usage });
+      else this.emit({ type: "turn_end", stopReason: "done", usage });
     }
   }
 
@@ -207,4 +215,40 @@ export class CodexBackend extends CliBackend {
       await wire?.stop();
     }
   }
+}
+
+/** Codex's TokenUsageBreakdown. `inputTokens` has the cached input in it; `totalTokens` = input + output. */
+export interface Breakdown {
+  totalTokens: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteInputTokens?: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+}
+
+const num = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? n : 0);
+const KEYS = ["totalTokens", "inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens"] as const;
+
+/**
+ * The tokens of one turn from `thread/tokenUsage/updated`. `last` is one request and `total` the whole thread, so
+ * the turn is the total at its end minus the total at its start. Without a start total (the first turn of a resumed
+ * thread), or when the total went down, it is the sum of the turn's requests.
+ */
+export function codexTurnUsage(start: Breakdown | undefined, end: Breakdown | undefined, requests: Breakdown[]): TurnUsage | undefined {
+  if (!requests.length && !end) return undefined;
+  const sum = (list: Breakdown[]) => Object.fromEntries(KEYS.map((k) => [k, list.reduce((a, b) => a + num(b[k]), 0)])) as Record<(typeof KEYS)[number], number>;
+  let d = sum(requests);
+  if (end && start) {
+    const diff = Object.fromEntries(KEYS.map((k) => [k, num(end[k]) - num(start[k])])) as typeof d;
+    if (KEYS.every((k) => diff[k] >= 0)) d = diff;
+  } else if (end && !start && !requests.length) return undefined;
+  return {
+    inputTokens: Math.max(0, d.inputTokens - d.cachedInputTokens - d.cacheWriteInputTokens),
+    outputTokens: d.outputTokens,
+    cacheReadTokens: d.cachedInputTokens,
+    cacheWriteTokens: d.cacheWriteInputTokens,
+    reasoningTokens: d.reasoningOutputTokens,
+    maxPromptTokens: requests.length ? Math.max(...requests.map((r) => num(r.inputTokens))) : undefined,
+  };
 }

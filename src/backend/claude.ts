@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { childEnv, CliBackend, output, servers, Wire, WORKER_HOSTS, type Failure, type WorkerAccess } from "./process";
-import type { Health, ModelSpec, SessionOptions } from "./types";
+import type { Health, ModelSpec, SessionOptions, TurnUsage } from "./types";
 
 /** The tools that edit files. A read-only worker does not get them. */
 const READ_ONLY_DENIED = ["Edit", "Write", "NotebookEdit"];
@@ -198,12 +198,10 @@ export class ClaudeBackend extends CliBackend {
         this.streamed = false;
         break;
       case "result":
-        if (this.cancelled && frame.is_error) this.emit({ type: "turn_end", stopReason: "interrupted" });
+        if (this.cancelled && frame.is_error) this.emit({ type: "turn_end", stopReason: "interrupted", usage: claudeUsage(frame) });
         else if (this.error) this.emit(this.error);
         else if (frame.is_error) this.emit({ type: "error", reason: "other", message: output(frame.errors ?? frame.result) });
-        else this.emit({ type: "turn_end", stopReason: "done", usage: frame.usage && {
-          inputTokens: frame.usage.input_tokens, outputTokens: frame.usage.output_tokens,
-        } });
+        else this.emit({ type: "turn_end", stopReason: "done", usage: claudeUsage(frame) });
     }
   }
 
@@ -218,4 +216,27 @@ export class ClaudeBackend extends CliBackend {
       return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
     }
   }
+}
+
+const count = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : undefined);
+
+/**
+ * The turn's usage from Claude's `result` frame. `usage` covers this turn only. `total_cost_usd` adds up the whole
+ * process, so the turn's cost comes from `model_usage_since_last_result` (per model, this turn only).
+ */
+export function claudeUsage(frame: any): TurnUsage | undefined {
+  const u = frame?.usage;
+  if (!u || typeof u !== "object") return undefined;
+  const prompts = Array.isArray(u.iterations)
+    ? u.iterations.map((i: any) => (count(i.input_tokens) ?? 0) + (count(i.cache_read_input_tokens) ?? 0) + (count(i.cache_creation_input_tokens) ?? 0))
+    : [];
+  const models = frame.model_usage_since_last_result;
+  const costs = models && typeof models === "object" ? Object.values(models).map((m: any) => count(m?.costUSD)) : [];
+  return {
+    inputTokens: count(u.input_tokens), outputTokens: count(u.output_tokens),
+    cacheReadTokens: count(u.cache_read_input_tokens), cacheWriteTokens: count(u.cache_creation_input_tokens),
+    reasoningTokens: count(u.output_tokens_details?.thinking_tokens),
+    maxPromptTokens: prompts.length ? Math.max(...prompts) : undefined,
+    costUsd: costs.length && costs.every((c) => c !== undefined) ? costs.reduce((a, b) => a! + b!, 0) : undefined,
+  };
 }
