@@ -2,7 +2,7 @@
 // for the web page. A line never holds prompt text or tool input.
 import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, openSync, readSync, renameSync, writeFileSync } from "node:fs";
 import type { BackendKind, Provider, Role } from "../backend/types";
-import type { UsageAgent, UsageAuth, UsageDays, UsageReport, UsageRow } from "../daemon/protocol";
+import type { UsageAgent, UsageAuth, UsageDays, UsageModelTotals, UsageReport, UsageRow } from "../daemon/protocol";
 import { lastDays, localDay } from "../metrics/metrics";
 import { PRICES_AS_OF, type CostSource } from "./prices";
 
@@ -18,6 +18,8 @@ export interface UsageLine {
   t: string;
   agent: string;
   role: Role;
+  /** What the model was used for (UsageRow.work). Absent in lines from an older kmalu. */
+  work?: string;
   /** Project key, "" = none. */
   project: string;
   backend: BackendKind;
@@ -49,7 +51,7 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
   const range = lastDays(now, days);
   const inRange = new Set(range);
   const rows = new Map<string, UsageRow>();
-  const agents = new Map<string, UsageAgent & { counts: Map<string, number> }>();
+  const agents = new Map<string, UsageAgent>();
   const workers = new Map<string, Set<string>>(range.map((d) => [d, new Set()]));
   let builtin = false;
   for (const l of lines) {
@@ -59,10 +61,11 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     if (!inRange.has(day)) continue;
     const priced = l.costUsd !== undefined;
     if (l.costSource === "builtin") builtin = true;
-    const key = [day, l.model, l.provider, l.backend, l.role, l.project, l.auth].join("\0");
+    const work = l.work ?? "";
+    const key = [day, l.model, l.provider, l.backend, l.role, work, l.project, l.auth].join("\0");
     let row = rows.get(key);
     if (!row) {
-      row = { day, model: l.model, provider: l.provider, backend: l.backend, role: l.role, project: l.project, auth: l.auth,
+      row = { day, model: l.model, provider: l.provider, backend: l.backend, role: l.role, work, project: l.project, auth: l.auth,
         turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, unpricedTurns: 0, cliCostTurns: 0, ms: 0 };
       rows.set(key, row);
     }
@@ -82,8 +85,8 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     const akey = l.agent + "\0" + l.project;
     let a = agents.get(akey);
     if (!a) {
-      a = { agent: l.agent, role: l.role, project: l.project, models: [], turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
-        costUsd: 0, unpricedTurns: 0, first: l.t, last: l.t, counts: new Map() };
+      a = { agent: l.agent, role: l.role, project: l.project, work: "", models: [], byModel: {}, turns: 0, input: 0, output: 0, cacheRead: 0,
+        cacheWrite: 0, costUsd: 0, unpricedTurns: 0, first: l.t, last: l.t };
       agents.set(akey, a);
     }
     a.turns++;
@@ -95,7 +98,15 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     else a.unpricedTurns++;
     if (l.t < a.first) a.first = l.t;
     if (l.t > a.last) a.last = l.t;
-    a.counts.set(l.model, (a.counts.get(l.model) ?? 0) + 1);
+    if (work !== "summary" && (work || !a.work) && l.t >= a.last) a.work = work;
+    const m: UsageModelTotals = a.byModel[l.model] ??= { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, unpricedTurns: 0 };
+    m.turns++;
+    m.input += l.input ?? 0;
+    m.output += l.output ?? 0;
+    m.cacheRead += l.cacheRead ?? 0;
+    m.cacheWrite += l.cacheWrite ?? 0;
+    if (priced) m.costUsd += l.costUsd!;
+    else m.unpricedTurns++;
   }
   return {
     days: range,
@@ -103,7 +114,7 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     workersPerDay: Object.fromEntries([...workers].map(([d, s]) => [d, s.size])),
     agents: [...agents.values()]
       .sort((a, b) => b.last.localeCompare(a.last))
-      .map(({ counts, ...a }) => ({ ...a, models: [...counts].sort((x, y) => y[1] - x[1]).map(([m]) => m) })),
+      .map((a) => ({ ...a, models: Object.entries(a.byModel).sort((x, y) => y[1].turns - x[1].turns).map(([m]) => m) })),
     ...(builtin ? { pricesAsOf: PRICES_AS_OF } : {}),
     generated: new Date(now).toISOString(),
   };

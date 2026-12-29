@@ -4,12 +4,13 @@ import { change, costSource, estimated, money, sorted, summarize, tokens, wider 
 
 const days = Array.from({ length: 30 }, (_, i) => "2026-06-" + String(i + 1).padStart(2, "0"));
 const row: UsageRow = {
-  day: days[29]!, model: "base", provider: "openai", backend: "codex", role: "worker", project: "app", auth: "login",
+  day: days[29]!, model: "base", provider: "openai", backend: "codex", role: "worker", work: "build", project: "app", auth: "login",
   turns: 2, input: 100, output: 20, cacheRead: 50, cacheWrite: 10, reasoning: 5, costUsd: 0.1, unpricedTurns: 0, cliCostTurns: 0, ms: 500,
 };
 const agent: UsageAgent = {
-  agent: "w1", role: "worker", project: row.project, models: ["base"], first: row.day, last: row.day,
+  agent: "w1", role: "worker", work: "build", project: row.project, models: ["base"], first: row.day, last: row.day,
   input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0,
+  byModel: { base: { input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0 } },
 };
 function report(n: number, rows: UsageRow[], agents: UsageAgent[] = []): UsageReport {
   return { days: days.slice(-n), rows, agents, workersPerDay: { [row.day]: 1 }, generated: row.day };

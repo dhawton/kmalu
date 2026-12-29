@@ -481,9 +481,14 @@ not find, leaves the item in `review`. Without `[[intake]]` blocks this runs onl
 The daemon writes one line per finished turn to `.kmalu/usage.jsonl` (mode 0600, append only). The web page shows
 trends from it.
 
-A line has: the time, agent id, role, project, backend, provider, roster key, model id, auth (`login` or `api_key`),
-the token counts, the cost in USD when known, where the cost came from, the turn's length in ms and its stop reason
-(`done`, `interrupted`, `error`). It never has prompt text, model text or tool input.
+A line has: the time, agent id, role, work, project, backend, provider, roster key, model id, auth (`login` or
+`api_key`), the token counts, the cost in USD when known, where the cost came from, the turn's length in ms and its
+stop reason (`done`, `interrupted`, `error`). It never has prompt text, model text or tool input.
+
+`work` says what the model was used for. It is the agent's chain: a work type (`plan`, `hard`, `build`, `quick`,
+`scan`, `docs`, `ui`), `review` or `orchestrator`. A transcript summary is a model call too: it gets its own line with
+`work: "summary"`, under the agent whose transcript it shortens. The report keeps `work` on each row, and gives each
+agent's totals per model, so the page can show what a model is used on. A line from an older kmalu has no `work`.
 
 Tokens, as each CLI reports them for one whole turn (checked against real runs):
 

@@ -31,8 +31,17 @@ function random(seed: number) {
   };
 }
 
+/** What each mock model is mostly used for, so the page has a pattern to show. */
+const WORK: Record<string, string[]> = {
+  "claude-opus-5-5": ["hard", "plan", "build"],
+  "claude-sonnet-5-5": ["build", "build", "quick", "docs"],
+  "gpt-6.3-astra": ["ui", "ui", "hard", "build"],
+  "gpt-6.2-sol": ["build", "quick", "scan"],
+};
+const OTHER_WORK = ["quick", "scan", "docs"];
+
 interface MockTurn {
-  at: number; agent: string; role: AgentRole; project: string; m: MockModel;
+  at: number; agent: string; role: AgentRole; work: string; project: string; m: MockModel;
   input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; ms: number;
 }
 
@@ -46,13 +55,15 @@ function makeTurns(now: number): MockTurn[] {
     const weekend = day.getDay() === 0 || day.getDay() === 6;
     // Usage grows over the 90 days; weekends are quiet.
     const workers = Math.round((weekend ? 0.5 : 2) + (89 - back) / 25 + rnd() * 2);
-    const agents: { agent: string; role: AgentRole; project: string; m: MockModel }[] = [
-      { agent: "orch", role: "orchestrator", project: "", m: MODELS[0]! },
+    const agents: { agent: string; role: AgentRole; work: string; project: string; m: MockModel }[] = [
+      { agent: "orch", role: "orchestrator", work: "orchestrator", project: "", m: MODELS[0]! },
     ];
     for (let i = 0; i < workers; i++) {
       const m = back > 45 && i % 3 === 2 ? MODELS[4]! : MODELS[Math.floor(rnd() * MODELS.length)]!;
-      agents.push({ agent: "w" + (++workerId % 9 + 1), role: "worker", project: PROJECTS[Math.floor(rnd() * PROJECTS.length)]!, m });
-      if (rnd() < 0.4) agents.push({ agent: "r" + (workerId % 4 + 1), role: "reviewer", project: agents.at(-1)!.project, m: MODELS[1]! });
+      const kinds = WORK[m.model] ?? OTHER_WORK;
+      agents.push({ agent: "w" + (++workerId % 9 + 1), role: "worker", work: kinds[Math.floor(rnd() * kinds.length)]!,
+        project: PROJECTS[Math.floor(rnd() * PROJECTS.length)]!, m });
+      if (rnd() < 0.4) agents.push({ agent: "r" + (workerId % 4 + 1), role: "reviewer", work: "review", project: agents.at(-1)!.project, m: MODELS[1]! });
     }
     for (const a of agents) {
       const count = a.role === "orchestrator" ? 6 + Math.floor(rnd() * 12) : 3 + Math.floor(rnd() * 20);
@@ -74,7 +85,7 @@ function makeTurns(now: number): MockTurn[] {
 function line(t: MockTurn): UsageLine {
   const p = t.m.price;
   const costUsd = p && (t.input * p[0] + t.output * p[1] + t.cacheRead * p[2] + t.cacheWrite * p[3]) / 1e6;
-  return { t: new Date(t.at).toISOString(), agent: t.agent, role: t.role, project: t.project, backend: t.m.backend, provider: t.m.provider,
+  return { t: new Date(t.at).toISOString(), agent: t.agent, role: t.role, work: t.work, project: t.project, backend: t.m.backend, provider: t.m.provider,
     key: t.m.model, model: t.m.model, auth: t.m.auth, input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite,
     reasoning: t.reasoning, ...(costUsd === undefined ? {} : { costUsd }), costSource: costUsd === undefined ? "unknown" : t.m.cliCost ? "cli" : "builtin",
     ms: t.ms, stop: "done" };

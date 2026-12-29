@@ -7,7 +7,7 @@ import { ClaudeBackend } from "../backend/claude";
 import { CodexBackend } from "../backend/codex";
 import { OpencodeBackend } from "../backend/opencode";
 import type { WorkerAccess } from "../backend/process";
-import type { Backend, McpServerSpec, ModelSpec, Role } from "../backend/types";
+import type { Backend, McpServerSpec, ModelSpec, Role, TurnUsage } from "../backend/types";
 import { Grants } from "../grants/service";
 import { Bus, BusError, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
@@ -724,23 +724,24 @@ export class Daemon {
       retry: this.opts.retry,
       askPermission: (r, e) => this.askPermission(r.id, e.tool, e.input, e.reason),
       dropPermissions: (id) => this.dropPermissions(id),
-      usage: (r, turn) => {
-        const { spec, usage } = turn;
-        const cost = turnCost(usage, spec.model, this.config.models.roster[spec.key]?.price);
-        this.usage.append({
-          t: new Date().toISOString(), agent: r.id, role: r.role, project: this.tasks.get(r.id)?.project ?? r.assignment.project ?? "",
-          backend: spec.backend, provider: spec.provider, key: spec.key, model: spec.model, auth: spec.auth.kind,
-          ...(usage ? { input: usage.inputTokens, output: usage.outputTokens, cacheRead: usage.cacheReadTokens,
-            cacheWrite: usage.cacheWriteTokens, reasoning: usage.reasoningTokens } : {}),
-          ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}), costSource: cost.source, ms: turn.ms, stop: turn.stop,
-        });
-      },
+      usage: (r, turn) => this.logUsage({ agent: r.id, role: r.role, work: r.assignment.chain,
+        project: this.tasks.get(r.id)?.project ?? r.assignment.project ?? "" }, turn),
       summarizer: (r) => {
         const project = this.tasks.get(r.id)?.project ?? r.assignment.project;
         const key = project ?? "";
         let s = this.summarizers.get(key);
         if (!s) {
-          s = new ModelSummarizer({ config: this.config, makeBackend: (spec) => (this.opts.backend ?? defaultBackend)(spec, "reviewer"), project, retry: this.opts.retry });
+          s = new ModelSummarizer({
+            config: this.config, makeBackend: (spec) => (this.opts.backend ?? defaultBackend)(spec, "reviewer"), project, retry: this.opts.retry,
+            // A summary is a model call too: it goes to the usage log under the agent whose transcript it shortens.
+            onUsage: (agent, turn) => {
+              try {
+                this.logUsage({ agent, role: this.runners.get(agent)?.role ?? "worker", work: "summary", project: key }, turn);
+              } catch (e) {
+                console.error(`kmalu daemon: usage log: ${(e as Error).message}`);
+              }
+            },
+          });
           this.summarizers.set(key, s);
         }
         return s;
@@ -763,6 +764,22 @@ export class Daemon {
 
   private get tokenDir() {
     return join(this.dir, "tokens");
+  }
+
+  /** One line in the usage log for a finished model turn. */
+  private logUsage(
+    who: { agent: string; role: Role; work: string; project: string },
+    turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number },
+  ) {
+    const { spec, usage } = turn;
+    const cost = turnCost(usage, spec.model, this.config.models.roster[spec.key]?.price);
+    this.usage.append({
+      t: new Date().toISOString(), ...who,
+      backend: spec.backend, provider: spec.provider, key: spec.key, model: spec.model, auth: spec.auth.kind,
+      ...(usage ? { input: usage.inputTokens, output: usage.outputTokens, cacheRead: usage.cacheReadTokens,
+        cacheWrite: usage.cacheWriteTokens, reasoning: usage.reasoningTokens } : {}),
+      ...(cost.costUsd !== undefined ? { costUsd: cost.costUsd } : {}), costSource: cost.source, ms: turn.ms, stop: turn.stop,
+    });
   }
 
   private tokenFile(agentId: string) {
