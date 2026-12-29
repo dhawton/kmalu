@@ -453,7 +453,13 @@ export interface WorkerDetail {
 }
 
 export interface UsageReport {
-  /** The local days of the range, oldest first. The last one is today. */
+  /** What one bucket of `days` is: a local day, or a local hour (the answer to `hours: 24`). */
+  unit: "day" | "hour";
+  /**
+   * The buckets of the range, oldest first. Unit "day": local days (YYYY-MM-DD), the last one is today. Unit "hour": the
+   * last 24 local hours (YYYY-MM-DDTHH), the last one is the current hour. `rows[].day`, `workersPerDay` and
+   * `agents[].byDay` use the same keys. When the clock goes back, two real hours share one key: then 23 keys.
+   */
   days: string[];
   /** Sorted by day, then model. Only rows with turns. */
   rows: UsageRow[];
@@ -507,8 +513,11 @@ export type ClientMessage =
   | { type: "web_login" }
   /** Run the intake searches now. Answered with `ok`; an `intake` push follows when the poll ends. */
   | { type: "intake_refresh" }
-  /** Model usage of the last `days` local days (default 30), today included. Answered with `usage`. */
-  | { type: "usage"; days?: UsageDays }
+  /**
+   * Model usage of the last `days` local days (default 30), today included, or of the last 24 hours by hour (`hours`,
+   * not with `days`). Answered with `usage`.
+   */
+  | { type: "usage"; days?: UsageDays; hours?: 24 }
   /** Worker history: the open runs and the runs that closed in the last 30 days. Answered with `workers`. */
   | { type: "workers" }
   /** One run by its `WorkerRecord.key`. Answered with `worker`, or `error` for an unknown key. */

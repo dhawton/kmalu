@@ -1,10 +1,10 @@
 // Mock model usage for the web page: 90 days of invented turns, added up by the daemon's own `usage` report code.
 import type { AgentRole } from "../../src/bus/types";
 import type { BackendKind, Provider } from "../../src/backend/types";
-import type { UsageAuth, UsageDays, UsageReport } from "../../src/daemon/protocol";
-import { buildReport, type UsageLine } from "../../src/usage/log";
+import type { UsageAuth, UsageReport } from "../../src/daemon/protocol";
+import { buildReport, type UsageLine, type UsageRange } from "../../src/usage/log";
 
-interface MockModel {
+export interface MockModel {
   model: string; provider: Provider; backend: BackendKind; auth: UsageAuth;
   /** USD per million tokens: input, output, cache read, cache write (the built-in table; the OpenRouter one is invented). Absent: unknown price. */
   price?: [number, number, number, number];
@@ -12,7 +12,7 @@ interface MockModel {
   cliCost?: boolean;
 }
 
-const MODELS: MockModel[] = [
+export const MODELS: MockModel[] = [
   { model: "claude-opus-5-5", provider: "anthropic", backend: "claude", auth: "login", price: [4, 20, 0.2, 8], cliCost: true },
   { model: "claude-sonnet-5-5", provider: "anthropic", backend: "claude", auth: "login", price: [2, 10, 0.1, 4], cliCost: true },
   { model: "gpt-6.3-astra", provider: "openai", backend: "codex", auth: "login", price: [8, 40, 0.4, 0] },
@@ -24,7 +24,7 @@ const MODELS: MockModel[] = [
 const PROJECTS = ["alpha", "beta", "gamma"];
 
 /** A small seeded random, so every run shows the same data. */
-function random(seed: number) {
+export function random(seed: number) {
   return () => {
     seed = (seed * 1664525 + 1013904223) % 4294967296;
     return seed / 4294967296;
@@ -40,7 +40,7 @@ const WORK: Record<string, string[]> = {
 };
 const OTHER_WORK = ["quick", "scan", "docs"];
 
-interface MockTurn {
+export interface MockTurn {
   at: number; agent: string; role: AgentRole; work: string; project: string; m: MockModel;
   input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number; ms: number;
 }
@@ -82,7 +82,33 @@ function makeTurns(now: number): MockTurn[] {
   return turns.sort((a, b) => a.at - b.at);
 }
 
-function line(t: MockTurn): UsageLine {
+/** Turns per hour of the day: a quiet night, a busy afternoon. */
+const HOURS = [1, 0, 0, 0, 0, 0, 0, 2, 5, 9, 12, 11, 6, 13, 18, 20, 19, 15, 9, 5, 4, 6, 4, 2];
+
+/** The last 24 hours, for the hour view. The current hour is as full as the clock says. */
+function makeDay(now: number): MockTurn[] {
+  const rnd = random(7);
+  const turns: MockTurn[] = [];
+  const agents = [
+    { agent: "orch", role: "orchestrator" as const, work: "orchestrator", project: "", m: MODELS[0]! },
+    ...[1, 2, 3, 4, 5].map((n) => ({ agent: `w${n}`, role: "worker" as const, work: ["build", "hard", "ui", "quick", "docs"][n - 1]!,
+      project: PROJECTS[n % 3]!, m: MODELS[n]! })),
+    { agent: "r1", role: "reviewer" as const, work: "review", project: "alpha", m: MODELS[1]! },
+  ];
+  for (let at = now - 24 * 3_600_000; at < now; at += 60_000) {
+    if (rnd() > HOURS[new Date(at).getHours()]! / 60) continue;
+    // In the evening only the orchestrator and the first two workers go on.
+    const hour = new Date(at).getHours();
+    const a = agents[Math.floor(rnd() * (hour >= 9 && hour < 18 ? agents.length : 3))]!;
+    const output = Math.floor(400 + rnd() * 12_000);
+    turns.push({ at, ...a, input: Math.floor(500 + rnd() * 15_000), output, cacheRead: Math.floor(20_000 + rnd() * 400_000),
+      cacheWrite: a.m.backend === "claude" ? Math.floor(rnd() * 30_000) : 0, reasoning: a.m.backend === "codex" ? Math.floor(output * rnd() * 0.6) : 0,
+      ms: Math.floor(8_000 + rnd() * 240_000) });
+  }
+  return turns;
+}
+
+export function line(t: MockTurn): UsageLine {
   const p = t.m.price;
   const costUsd = p && (t.input * p[0] + t.output * p[1] + t.cacheRead * p[2] + t.cacheWrite * p[3]) / 1e6;
   return { t: new Date(t.at).toISOString(), agent: t.agent, role: t.role, work: t.work, project: t.project, backend: t.m.backend, provider: t.m.provider,
@@ -93,8 +119,9 @@ function line(t: MockTurn): UsageLine {
 
 let cached: UsageLine[] | undefined;
 
-/** The mock answer to `usage { days }`, made by the daemon's own report code. */
-export function mockUsage(days: UsageDays = 30, now = Date.now()): UsageReport {
+/** The mock answer to `usage`, made by the daemon's own report code. */
+export function mockUsage(range: UsageRange = 30, now = Date.now()): UsageReport {
+  if (typeof range === "object") return buildReport(makeDay(now).map(line), range, now);
   cached ??= makeTurns(now).map(line);
-  return buildReport(cached, days, now);
+  return buildReport(cached, range, now);
 }

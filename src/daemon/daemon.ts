@@ -38,7 +38,7 @@ import { WEB_ALLOWED, WebServer } from "../web/server";
 import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
-import { UsageLog } from "../usage/log";
+import { UsageLog, usageRange } from "../usage/log";
 import { turnCost } from "../usage/prices";
 import { Devices } from "../phone/devices";
 import { NAME, pairUrl, Pairing } from "../phone/pair";
@@ -1436,9 +1436,11 @@ export class Daemon {
     switch (m.type) {
       case "status":
         return c.send(this.statusMessage());
-      case "usage":
-        if (m.days !== undefined && ![7, 14, 30, 90].includes(m.days)) return fail("days must be 7, 14, 30 or 90");
-        return c.send({ type: "usage", usage: this.usage.report(m.days) });
+      case "usage": {
+        const r = usageRange(m);
+        if ("error" in r) return fail(r.error);
+        return c.send({ type: "usage", usage: this.usage.report(r.range) });
+      }
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);
         const r = this.runners.get(agent);

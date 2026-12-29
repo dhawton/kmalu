@@ -46,7 +46,7 @@ const PREFIX = '{"t":"';
 /** The time of a line, without parsing it. */
 const timeOf = (line: string) => (line.startsWith(PREFIX) ? line.slice(PREFIX.length, PREFIX.length + 24) : "");
 
-function addTurn(parts: Record<string, UsageModelTotals>, key: string, l: UsageLine) {
+export function addTurn(parts: Record<string, UsageModelTotals>, key: string, l: UsageLine) {
   const m = parts[key] ??= { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, unpricedTurns: 0 };
   m.turns++;
   m.input += l.input ?? 0;
@@ -57,9 +57,43 @@ function addTurn(parts: Record<string, UsageModelTotals>, key: string, l: UsageL
   else m.unpricedTurns++;
 }
 
-/** Adds up the turns of the last `days` local days (today included) for the web page. */
-export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: number): UsageReport {
-  const range = lastDays(now, days);
+/** What a report covers: local days, or the last 24 hours by hour. */
+export type UsageRange = UsageDays | { hours: 24 };
+
+/** The range of a `usage` request, or a text on what is wrong with it. */
+export function usageRange(m: { days?: unknown; hours?: unknown }): { range: UsageRange } | { error: string } {
+  if (m.hours !== undefined) {
+    if (m.hours !== 24) return { error: "hours must be 24" };
+    if (m.days !== undefined) return { error: "give days or hours, not both" };
+    return { range: { hours: 24 } };
+  }
+  if (m.days !== undefined && !(USAGE_DAYS as readonly unknown[]).includes(m.days)) return { error: "days must be 7, 14, 30 or 90" };
+  return { range: (m.days as UsageDays | undefined) ?? 30 };
+}
+
+const HOUR = 3_600_000;
+
+/** The local hour of a time, as YYYY-MM-DDTHH. */
+export function localHour(ms: number): string {
+  return `${localDay(ms)}T${String(new Date(ms).getHours()).padStart(2, "0")}`;
+}
+
+/**
+ * The local hours ending with the hour of `ms`, oldest first, and when the first one starts. The steps are real hours:
+ * when the clock goes forward the missing hour is not there, and when it goes back the two equal hours are one key.
+ */
+export function lastHours(ms: number, count: number): { hours: string[]; from: number } {
+  const d = new Date(ms);
+  const start = ms - (d.getMinutes() * 60_000 + d.getSeconds() * 1000 + d.getMilliseconds());
+  const from = start - (count - 1) * HOUR;
+  return { hours: [...new Set(Array.from({ length: count }, (_, i) => localHour(from + i * HOUR)))], from };
+}
+
+/** Adds up the turns of the range (today or the current hour included) for the web page. */
+export function buildReport(lines: Iterable<UsageLine>, by: UsageRange, now: number): UsageReport {
+  const hourly = typeof by === "object" ? lastHours(now, by.hours) : undefined;
+  const range = hourly?.hours ?? lastDays(now, by as UsageDays);
+  const bucket = hourly ? localHour : localDay;
   const inRange = new Set(range);
   const rows = new Map<string, UsageRow>();
   const agents = new Map<string, UsageAgent>();
@@ -68,7 +102,9 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
   for (const l of lines) {
     const ms = Date.parse(l.t);
     if (!Number.isFinite(ms)) continue;
-    const day = localDay(ms);
+    // The real start too: when the clock goes back, an hour before the range can have the name of its first hour.
+    if (hourly && ms < hourly.from) continue;
+    const day = bucket(ms);
     if (!inRange.has(day)) continue;
     const priced = l.costUsd !== undefined;
     if (l.costSource === "builtin") builtin = true;
@@ -114,6 +150,7 @@ export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: nu
     addTurn(a.byDay, day, l);
   }
   return {
+    unit: hourly ? "hour" : "day",
     days: range,
     rows: [...rows.values()].sort((a, b) => a.day.localeCompare(b.day) || a.model.localeCompare(b.model)),
     workersPerDay: Object.fromEntries([...workers].map(([d, s]) => [d, s.size])),
@@ -166,9 +203,14 @@ export class UsageLog {
     if (fresh) chmodSync(this.file, 0o600);
   }
 
-  report(days: UsageDays = 30): UsageReport {
+  report(range: UsageRange = 30): UsageReport {
+    return buildReport(this.lines(), range, this.now());
+  }
+
+  /** The turns kept (the last KEEP_DAYS days), in the order of the file. */
+  lines(): readonly UsageLine[] {
     this.refresh();
-    return buildReport(this.turns, days, this.now());
+    return this.turns;
   }
 
   private readAll(): string {

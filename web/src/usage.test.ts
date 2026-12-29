@@ -14,7 +14,7 @@ const agent: UsageAgent = {
   byDay: { [row.day]: { input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0 } },
 };
 function report(n: number, rows: UsageRow[], agents: UsageAgent[] = []): UsageReport {
-  return { days: days.slice(-n), rows, agents, workersPerDay: { [row.day]: 1 }, generated: row.day };
+  return { unit: "day", days: days.slice(-n), rows, agents, workersPerDay: { [row.day]: 1 }, generated: row.day };
 }
 
 test("daily stacks keep quiet days and separate workspaces, exclude caches and count reasoning once", () => {
