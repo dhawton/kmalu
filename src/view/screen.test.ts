@@ -41,16 +41,19 @@ describe("markdown", () => {
     expect(format("Checking.- Done")).toEqual(["Checking.", "• Done"]);
     expect(format("Version 1.2. Ready")).toEqual(["Version 1.2. Ready"]);
     expect(format("`test.- literal`")).toEqual(["test.- literal"]);
-    expect(markdown("test.- literal", 20, false, true).rows).toEqual(["│ test.- literal   │"]);
+    expect(markdown("test.- literal", 20, false, true).rows).toEqual(["test.- literal"]);
   });
 
-  test("fenced blocks preserve literal markup, dim borders and wrap", () => {
+  test("fenced blocks preserve literal markup, have dim rules and no side borders, and wrap", () => {
     const open = markdown("```ts", 12, true, false);
     expect(open.fenced).toBe(true);
-    expect(open.rows).toEqual(["\x1b[2m┌──────────┐\x1b[0m"]);
-    const code = markdown("  **x** test", 12, false, open.fenced);
-    expect(code.rows).toEqual(["│   **x**  │", "│ test     │"]);
-    expect(markdown("```", 12, false, code.fenced)).toEqual({ rows: ["└──────────┘"], fenced: false, soft: [null] });
+    expect(open.rows).toEqual(["\x1b[2m────────────\x1b[0m"]);
+    const code = markdown("  **x** test", 8, false, open.fenced);
+    // No box and no padding: the rows hold the code alone. The wrapped row joins the row above when copied.
+    expect(code.rows).toEqual(["  **x**", "test"]);
+    expect(code.soft).toEqual([null, { join: " ", skip: 0 }]);
+    expect(markdown("gh repo list", 40, true, true).rows).toEqual(["\x1b[33mgh repo list\x1b[0m"]);
+    expect(markdown("```", 12, false, code.fenced)).toEqual({ rows: ["────────────"], fenced: false, soft: [null] });
   });
 });
 
@@ -469,7 +472,7 @@ describe("tables", () => {
       expect(shown).toContain("│ b-2 │ a much longer note that wraps │");
       expect(shown).toContain("Done.");
       screen.print([text("```"), text(lines[0]!), text(lines[1]!), text("```")]);
-      expect(screen.frame().join("\n")).toContain("│ ---|:--:");
+      expect(screen.frame().join("\n")).toContain("\nid | note\n---|:--:\n");
     } finally {
       screen.close();
     }
