@@ -1,7 +1,7 @@
 import summaryPrompt from "./summary-prompt.md" with { type: "text" };
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Backend, ModelSpec } from "../backend/types";
+import type { Backend, ModelSpec, TurnUsage } from "../backend/types";
 import type { Config } from "../config";
 import { resolveItems } from "../router/resolve";
 import { runTurn, type RetryPolicy } from "../router/retry";
@@ -48,6 +48,8 @@ export interface ModelSummarizerOptions {
   cwd?: string;
   retry?: Partial<RetryPolicy>;
   now?: () => number;
+  /** Called after each summary model turn (also a failed one), for the usage log. `agent`: whose transcript it is. */
+  onUsage?: (agent: string, turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number }) => void;
 }
 
 /**
@@ -90,7 +92,7 @@ export class ModelSummarizer {
 
     const { candidates } = resolveItems(this.o.config, this.o.config.models.chains.summary, { route: undefined, openrouterSpent: undefined }, this.o.project);
     for (const c of candidates) {
-      const reply = await this.ask(c.spec, input).catch(() => undefined);
+      const reply = await this.ask(c.spec, input, store.agent).catch(() => undefined);
       const text = reply && normalizeSummary(reply);
       if (!text) continue;
       const total = dropped + (prior?.dropped ?? 0);
@@ -109,13 +111,18 @@ export class ModelSummarizer {
   }
 
   /** One turn on one model. Throws on an error event; the caller tries the next model. */
-  private async ask(spec: ModelSpec, input: string): Promise<string> {
+  private async ask(spec: ModelSpec, input: string, agent: string): Promise<string> {
     const backend = this.o.makeBackend(spec);
+    const started = Date.now();
+    const report = (stop: "done" | "interrupted" | "error", usage?: TurnUsage) =>
+      this.o.onUsage?.(agent, { spec, stop, ms: Date.now() - started, ...(usage ? { usage } : {}) });
     try {
       await backend.start({ role: "reviewer", cwd: this.o.cwd ?? tmpdir(), systemPrompt: SUMMARY_PROMPT, mcpServers: [] });
       let text = "";
       for await (const e of runTurn(backend, input, { policy: this.o.retry, label: spec.key })) {
         if (e.type === "text") text += e.text;
+        if (e.type === "turn_end") report(e.stopReason, e.usage);
+        if (e.type === "error" && !e.willRetry) report("error");
         if (e.type === "error") throw new Error(`${e.reason}: ${e.message}`);
       }
       return text;

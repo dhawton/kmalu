@@ -9,8 +9,20 @@ import UsageChart from "./UsageChart.vue";
 import UsageTable from "./UsageTable.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 
-const range = ref<UsageDays>(14);
+const range = ref<UsageDays>(7);
 const group = ref<Group>("model");
+const model = ref("");
+const trends = ref<HTMLElement>();
+const picker = ref<HTMLSelectElement>();
+function filterTrends(name: string) {
+  model.value = name;
+  if (name) group.value = "use";
+  picker.value?.focus({ preventScroll: true });
+}
+function showTrends(name: string) {
+  filterTrends(name);
+  trends.value?.scrollIntoView();
+}
 const showDaily = ref(false);
 const online = computed(() => shown.value.filter(s => live(s.name)));
 function refresh() {
@@ -39,8 +51,12 @@ const report = computed(() => {
   });
   if (!sources.length || sources.length !== shown.value.length) return;
   if (sources.some(s => s.report.days.at(-1) !== sources[0]!.report.days.at(-1))) return;
-  return summarize(sources, group.value);
+  return summarize(sources, group.value, model.value);
 });
+watch(report, data => {
+  if (data && model.value && !data.models.some(m => m.name === model.value)) model.value = "";
+});
+const dates = computed(() => report.value?.days.map(d => d.day) ?? []);
 const headings = { input: "Tokens in", output: "Tokens out", costUsd: "Estimated cost", turns: "Turns", workers: "Workers" };
 const metrics = computed(() => {
   if (!report.value) return [];
@@ -97,40 +113,49 @@ const metrics = computed(() => {
           <span v-if="report.total.unpricedTurns" class="amber">{{ count(report.total.unpricedTurns) }} {{ report.total.unpricedTurns === 1 ? 'turn has' : 'turns have' }} no price</span>
         </span>
       </div>
-      <section>
+      <section ref="trends" class="usage-trends">
         <div class="sectionhead between wrap">
           <h2><Icon class="sub" name="chart" :size="20" />Daily trends</h2>
-          <div class="seg" role="group" aria-label="Group tokens and estimated cost by">
-            <button v-for="(label, key) in groups" :key="key" :aria-pressed="group === key" @click="group = key">{{ label }}</button>
+          <div class="flex wrap trend-controls">
+            <div class="flex small model-filter" :class="{ mint: model }">
+              <select ref="picker" aria-label="Filter token and cost trends by model" :value="model"
+                @change="filterTrends(($event.target as HTMLSelectElement).value)">
+                <option value="">All models</option>
+                <option v-for="m in report.models" :key="m.name" :value="m.name">{{ m.name }}</option>
+              </select>
+              <button v-if="model" class="flex" aria-label="Clear model filter" @click="filterTrends('')"><Icon name="x" :size="14" />Clear</button>
+            </div>
+            <div class="seg" role="group" aria-label="Group daily values and estimated cost by">
+              <button v-for="(label, key) in groups" :key="key" :aria-pressed="group === key" @click="group = key">{{ label }}</button>
+            </div>
           </div>
         </div>
         <div class="panel">
-          <div class="usage-legend flex wrap small sub">
-            <span v-for="s in report.series" :key="s.key" class="flex">
-              <i class="dot" :style="{ color: s.color }"></i>{{ s.name }}<template v-if="grouped && s.workspace"> / {{ s.workspace }}</template>
-            </span>
-          </div>
-          <div class="usage-charts">
-            <UsageChart title="Tokens in + out" metric="tokens" :days="report.days" :series="report.series" />
-            <UsageChart title="Estimated cost" metric="costUsd" :days="report.days" :series="report.series" />
-            <UsageChart title="Workers" metric="workers" :days="report.days" :series="report.series" />
+          <div :key="range" class="usage-charts">
+            <UsageChart title="Tokens" metric="tokens" :days="report.days" :series="report.series" :filtered="!!model" />
+            <UsageChart title="Estimated cost" metric="costUsd" :days="report.days" :series="report.series" :filtered="!!model" />
+            <UsageChart title="Workers" metric="workers" :days="report.days" :series="report.series" :filtered="!!model" />
           </div>
           <details class="usage-details" @toggle="showDaily = ($event.target as HTMLDetailsElement).open">
             <summary class="small sub">Daily values by {{ group }}</summary>
             <div v-if="showDaily" class="tablewrap">
               <table aria-label="Daily values">
-                <thead><tr><th>Day / {{ group }}</th><th>Tokens in + out</th><th>Estimated cost</th></tr></thead>
+                <thead><tr><th>Day / {{ group }}</th><th>Tokens in</th><th>Tokens out</th><th>Combined</th><th>Est. cost</th></tr></thead>
                 <tbody v-for="d in report.days" :key="d.day">
                   <tr>
                     <td>
                       <strong>{{ dateLabel(d.day) }}</strong>
-                      <span class="small sub">{{ count(d.workers) }} {{ d.workers === 1 ? 'worker' : 'workers' }}</span>
+                      <span class="small sub">{{ count(d.workers) }} {{ d.workers === 1 ? 'worker' : 'workers' }}{{ model ? ' (all models)' : '' }}</span>
                     </td>
+                    <td>{{ count(d.input) }}</td>
+                    <td>{{ count(d.output) }}</td>
                     <td>{{ count(tokens(d)) }}</td>
                     <td><UsageEstimate :row="d" /></td>
                   </tr>
                   <tr v-for="[key, part] in d.parts" :key="key" class="sub">
                     <td>{{ part.name }}<template v-if="grouped && part.workspace"> / {{ part.workspace }}</template></td>
+                    <td>{{ count(part.input) }}</td>
+                    <td>{{ count(part.output) }}</td>
                     <td>{{ count(tokens(part)) }}</td>
                     <td><UsageEstimate :row="part" /></td>
                   </tr>
@@ -140,9 +165,9 @@ const metrics = computed(() => {
           </details>
         </div>
       </section>
-      <UsageTable title="By model" label="Model" :rows="report.models" />
-      <UsageTable title="By project" label="Project" :rows="report.projects" />
-      <UsageTable title="Top workers" label="Worker" :rows="report.agents" />
+      <UsageTable :days="dates" title="By model" label="Model" :rows="report.models" @trends="showTrends" />
+      <UsageTable :days="dates" title="By project" label="Project" :rows="report.projects" />
+      <UsageTable :days="dates" title="Top workers" label="Worker" :rows="report.agents" />
     </template>
   </div>
 </template>

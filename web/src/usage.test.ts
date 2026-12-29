@@ -1,15 +1,17 @@
 import { expect, test } from "bun:test";
 import type { UsageAgent, UsageReport, UsageRow } from "../../src/daemon/protocol";
-import { change, costSource, estimated, money, sorted, summarize, tokens, wider } from "./usage";
+import { change, costSource, estimated, money, sectionTrends, sorted, summarize, tokens, wider } from "./usage";
 
 const days = Array.from({ length: 30 }, (_, i) => "2026-06-" + String(i + 1).padStart(2, "0"));
 const row: UsageRow = {
-  day: days[29]!, model: "base", provider: "openai", backend: "codex", role: "worker", project: "app", auth: "login",
+  day: days[29]!, model: "base", provider: "openai", backend: "codex", role: "worker", work: "build", project: "app", auth: "login",
   turns: 2, input: 100, output: 20, cacheRead: 50, cacheWrite: 10, reasoning: 5, costUsd: 0.1, unpricedTurns: 0, cliCostTurns: 0, ms: 500,
 };
 const agent: UsageAgent = {
-  agent: "w1", role: "worker", project: row.project, models: ["base"], first: row.day, last: row.day,
+  agent: "w1", role: "worker", work: "build", project: row.project, models: ["base"], first: row.day, last: row.day,
   input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0,
+  byModel: { base: { input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0 } },
+  byDay: { [row.day]: { input: 100, output: 20, cacheRead: 50, cacheWrite: 10, costUsd: 0.1, turns: 2, unpricedTurns: 0 } },
 };
 function report(n: number, rows: UsageRow[], agents: UsageAgent[] = []): UsageReport {
   return { days: days.slice(-n), rows, agents, workersPerDay: { [row.day]: 1 }, generated: row.day };
@@ -74,4 +76,76 @@ test("cost sources count priced turns only and workers keep their own cache coun
   expect(costSource(summary.projects[0]!)).toBe("2 CLI · 2 from rates");
   expect(summary.agents[0]).toMatchObject({ cacheRead: 50, cacheWrite: 10 });
   expect(costSource(summary.agents[0]!)).toBe("");
+});
+
+test("filtering trends by model keeps daily use, unpriced turns and quiet days without changing totals or workers", () => {
+  const sources = [{ workspace: "one", report: report(7, [
+    row, { ...row, model: "elsewhere", work: "ui", input: 700 },
+    { ...row, work: "summary", input: 10, output: 5, costUsd: 0, unpricedTurns: 2 },
+    { ...row, work: "", day: days[28]! },
+  ], [agent]) }];
+  const summary = summarize(sources, "use", "base");
+  expect(summary.total).toEqual(summarize(sources, "model").total);
+  expect(summary.models).toHaveLength(2);
+  expect(summary.series.map(s => s.name)).toEqual(["Build", "Not recorded", "Summaries"]);
+  expect(summary.days[0]).toMatchObject({ turns: 0, input: 0, output: 0 });
+  const last = summary.days.at(-1)!;
+  expect(last).toMatchObject({ input: 110, output: 25, costUsd: 0.1, turns: 4, unpricedTurns: 2, workers: 1 });
+  expect(tokens(last)).toBe(135);
+  expect(estimated(last.parts.get("summary")!)).toBe("unknown");
+  expect(summary.days.at(-2)!.parts.get("")?.name).toBe("Not recorded");
+  expect(summary.models[0]!.details.uses.map(tokens)).toEqual([120, 120, 15]);
+  expect(summarize(sources, "use").series[0]?.name).toBe("UI");
+});
+
+test("model details rank all roles on that model alone and keep same-named projects and agents separate", () => {
+  const mixed = { ...agent, models: ["other", "base"], input: 10100,
+    byModel: { ...agent.byModel, other: { ...agent.byModel.base!, input: 10000 } } };
+  const review = { ...agent, agent: "r1", role: "reviewer" as const, work: "review", output: 300,
+    byModel: { base: { ...agent.byModel.base!, output: 300 } } };
+  const data = report(7, [row, { ...row, role: "reviewer", work: "review", output: 300 },
+    { ...row, model: "other", input: 10000 }], [mixed, review]);
+  const summary = summarize(["one", "two"].map(workspace => ({ workspace, report: data })), "project", "other");
+  const model = summary.models[0]!;
+  expect(tokens(model)).toBe(1040);
+  expect(model.details.uses.map(r => [r.name, tokens(r)])).toEqual([["Review", 800], ["Build", 240]]);
+  expect(model.details.projects.map(r => [r.workspace, r.name, tokens(r)])).toEqual([["one", "app", 520], ["two", "app", 520]]);
+  expect(model.details.agents.map(r => [r.name, r.use, r.workspace, tokens(r)])).toEqual([
+    ["r1", "Review", "one", 400], ["r1", "Review", "two", 400], ["w1", "Build", "one", 120], ["w1", "Build", "two", 120],
+  ]);
+  expect(summary.agents.map(r => [r.name, r.use, tokens(r)])).toEqual([["w1", "Build", 10120], ["w1", "Build", 10120]]);
+});
+
+test("section charts follow table order and keep full totals and legend colors when trends are filtered", () => {
+  const sources = [{ workspace: "one", report: report(7, [
+    row, { ...row, model: "big", project: "tools", input: 800, costUsd: 0, unpricedTurns: 2 },
+    { ...row, project: "tools", day: days[28]! },
+  ]) }];
+  const summary = summarize(sources, "model", "base");
+  const dates = summary.days.map(d => d.day);
+  const model = sectionTrends(sorted(summary.models, "name", true), dates)!;
+  expect(model.series.map(s => s.name)).toEqual(["base", "big"]);
+  expect(model.series[0]!.color).toBe(summary.series[0]!.color);
+  expect(model.series.map(tokens)).toEqual([240, 820]);
+  expect(model.days[0]!.turns).toBe(0);
+  expect(model.days.at(-1)).toMatchObject({ input: 900, output: 40, costUsd: 0.1, unpricedTurns: 2 });
+  expect(estimated(model.days.at(-1)!.parts.get(model.series[1]!.key)!)).toBe("unknown");
+  const projects = sectionTrends(summary.projects, dates)!;
+  expect(projects.series.map(tokens)).toEqual([120, 940]);
+  expect(projects.series[1]!.color).toBe(summarize(sources, "project").series[0]!.color);
+  expect(projects.days.map(tokens)).toEqual(model.days.map(tokens));
+});
+
+test("worker charts keep each workspace and project distinct, folding only the remaining workers into Other", () => {
+  const workers = Array.from({ length: 6 }, (_, i) => ({ ...agent, project: "p" + i }));
+  const data = report(7, [row], [...workers, { ...agent, agent: "r", role: "reviewer" }]);
+  const summary = summarize(["one", "two"].map(workspace => ({ workspace, report: data })), "role");
+  const dates = summary.days.map(d => d.day);
+  const chart = sectionTrends(summary.agents, dates, 10)!;
+  expect(chart.series).toHaveLength(11);
+  expect(chart.series.at(-1)).toMatchObject({ name: "Other", turns: 4, input: 200, output: 40, costUsd: 0.2 });
+  expect(chart.days.at(-1)!.parts.size).toBe(11);
+  expect(chart.days.at(-1)!.parts.get("other")!.turns).toBe(4);
+  expect(chart.days.at(-1)!.turns).toBe(24);
+  expect(sectionTrends([{ ...summary.agents[0]!, byDay: undefined }], dates)).toBeUndefined();
 });

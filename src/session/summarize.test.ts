@@ -42,6 +42,21 @@ describe("summary format", () => {
 });
 
 describe("model summarizer", () => {
+  test("reports each summary model turn for the usage log, a failed one too", async () => {
+    const usage = { inputTokens: 900, outputTokens: 80 };
+    const seen: { agent: string; key: string; stop: string; usage?: unknown }[] = [];
+    const replies: Record<string, BackendEvent[]> = { haiku: [{ type: "text", text: GOOD }, { type: "turn_end", stopReason: "done", usage }] };
+    const summarizer = new ModelSummarizer({
+      config: workOnly(), keepTurns: 2, makeBackend: (spec) => new FakeBackend(spec, [replies[spec.key] ?? fail]),
+      onUsage: (agent, turn) => seen.push({ agent, key: turn.spec.key, stop: turn.stop, usage: turn.usage }),
+    });
+    const store = new SessionStore(mkdtempSync(join(tmpdir(), "kmalu-sum-")), "w1");
+    fill(store, 6, 10);
+    expect(await summarizer.ensure(store, { force: true })).toMatchObject({ model: "haiku" });
+    expect(seen.at(-1)).toEqual({ agent: "w1", key: "haiku", stop: "done", usage });
+    for (const s of seen.slice(0, -1)) expect(s).toMatchObject({ agent: "w1", stop: "error" });
+  });
+
   test("stays quiet under the limit, summarizes at it, covers the older turns", async () => {
     const { summarizer, store, made } = fixture({ haiku: say(GOOD) });
     fill(store, 5, 10);

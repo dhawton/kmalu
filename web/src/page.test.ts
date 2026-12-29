@@ -160,19 +160,41 @@ test("Usage shows the requested range, loading, empty and unpriced turns", async
   try {
     receive({ type: "status", agents: [], questions: [] });
     expect(await render()).toContain("Loading usage");
-    const usage = mockUsage(14);
+    const now = new Date(2026, 11, 29, 12).getTime();
+    const usage = mockUsage(7, now);
     receive({ type: "usage", usage: { ...usage, rows: [], agents: [] } });
     expect(await render()).toContain("No usage recorded");
     receive({ type: "usage", usage });
-    receive({ type: "usage", usage: mockUsage(30) });
+    receive({ type: "usage", usage: mockUsage(14, now) });
     const html = await render();
-    expect(html).toContain("vs. previous 14 days");
+    expect(html).toContain('aria-pressed="true">7 days');
+    expect(html).toContain("vs. previous 7 days");
+    for (const section of ["By model", "By project", "Top workers"]) {
+      expect(html).toContain('aria-label="' + section + ' · Tokens in + out by day"');
+      expect(html).toContain('aria-label="' + section + ' · Estimated cost by day"');
+    }
     expect(html).toContain("CLI reported · at API prices");
     expect(html).toContain("From rates");
     expect(html).toContain(" reasoning</div>");
     expect(html).toContain("turns have no price");
     expect(html).toContain("unknown");
     expect(html).toContain("Top workers");
+    expect(html).toContain('data-label="Use"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('aria-label="Filter token and cost trends by model"');
+    expect(html).toContain('aria-label="Tokens by day"');
+    expect(html).toMatch(/aria-valuetext="[^"]+Combined [\d,]+ In [\d,]+ Out [\d,]+"/);
+    expect(html).toContain('stroke-dasharray="6 4"');
+    expect(html).toContain('stroke-dasharray="1 4"');
+    const { default: Details } = await import("./UsageModelDetails.vue");
+    const { summarize } = await import("./usage");
+    const model = summarize([{ workspace, report: usage }], "use").models[0]!;
+    const details = await renderToString(h(Details, { model }));
+    expect(details).toContain("By use");
+    expect(details).toContain("By project");
+    expect(details).toContain("Top agents");
+    expect(details).toContain("Token share");
+    expect(details).toMatch(/width:[\d.]+%/);
     expect(html).toContain('aria-sort="descending"');
   } finally {
     store.info = null;

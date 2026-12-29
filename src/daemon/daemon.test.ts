@@ -2261,7 +2261,7 @@ describe("model usage", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
     const text = readFileSync(file, "utf8");
     expect(text).not.toContain("secret");
-    expect(JSON.parse(text.trim())).toMatchObject({ agent: ORCH, role: "orchestrator", project: "", backend: "codex", provider: "openai",
+    expect(JSON.parse(text.trim())).toMatchObject({ agent: ORCH, role: "orchestrator", work: "orchestrator", project: "", backend: "codex", provider: "openai",
       key: "sol", model: "gpt-6.2-sol", auth: "login", input: 1000, output: 200, cacheRead: 5000, costSource: "builtin", stop: "done" });
 
     view.send({ type: "usage", days: 7 });
@@ -2269,7 +2269,7 @@ describe("model usage", () => {
     if (answer.type !== "usage") throw new Error();
     expect(answer.usage.days).toHaveLength(7);
     // gpt-6.2-sol: 1000 × $2 + 200 × $10 + 5000 × $0.10, per million.
-    expect(answer.usage.rows).toMatchObject([{ model: "gpt-6.2-sol", role: "orchestrator", auth: "login", turns: 1, unpricedTurns: 0 }]);
+    expect(answer.usage.rows).toMatchObject([{ model: "gpt-6.2-sol", role: "orchestrator", work: "orchestrator", auth: "login", turns: 1, unpricedTurns: 0 }]);
     expect(answer.usage.rows[0]!.costUsd).toBeCloseTo(0.0045, 9);
     expect(answer.usage.pricesAsOf).toBeTruthy();
 

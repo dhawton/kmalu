@@ -55,7 +55,7 @@ test("the report adds up turns per day, model, role, project and auth; unknown c
   expect(r.days).toEqual(lastDays(NOW, 7));
   expect(r.rows).toHaveLength(2);
   expect(r.rows[0]).toEqual({ day: r.days[5]!, model: "claude-sonnet-5-5", provider: "anthropic", backend: "claude", role: "worker",
-    project: "alpha", auth: "login", turns: 3, input: 300, output: 150, cacheRead: 3000, cacheWrite: 30, reasoning: 15,
+    work: "", project: "alpha", auth: "login", turns: 3, input: 300, output: 150, cacheRead: 3000, cacheWrite: 30, reasoning: 15,
     costUsd: 0.03, unpricedTurns: 1, cliCostTurns: 2, ms: 6000 });
   expect(r.rows[1]).toMatchObject({ role: "orchestrator", auth: "api_key", turns: 1, input: 0, costUsd: 0.01, cliCostTurns: 0 });
   expect(r.workersPerDay[r.days[5]!]).toBe(2);
@@ -66,6 +66,41 @@ test("the report adds up turns per day, model, role, project and auth; unknown c
   expect(r.agents[2]).toMatchObject({ unpricedTurns: 1, costUsd: 0 });
   expect(r.pricesAsOf).toBe(PRICES_AS_OF);
   expect(buildReport([line()], 7, NOW).pricesAsOf).toBeUndefined();
+});
+
+test("the report splits a model by what it was used for, and an agent by model", () => {
+  const r = buildReport([
+    line({ t: at(1), work: "build" }),
+    line({ t: at(1, 5), work: "build", model: "gpt-6.3-astra", costUsd: 0.5 }),
+    line({ t: at(1, 9), work: "summary", model: "claude-haiku-5-5", costUsd: undefined, costSource: "unknown" }),
+    line({ t: at(1, 2), agent: "w2", work: "ui", model: "gpt-6.3-astra" }),
+    line({ t: at(1, 3), agent: "r1", role: "reviewer", work: "review", model: "gpt-6.3-astra" }),
+  ], 7, NOW);
+  const astra = r.rows.filter((x) => x.model === "gpt-6.3-astra").map((x) => [x.work, x.role, x.turns]);
+  expect(astra.sort()).toEqual([["build", "worker", 1], ["review", "reviewer", 1], ["ui", "worker", 1]]);
+  const w1 = r.agents.find((a) => a.agent === "w1")!;
+  // A summary counts for the agent. It does not name the work of the agent.
+  expect(w1).toMatchObject({ work: "build", turns: 3 });
+  expect([...w1.models].sort()).toEqual(["claude-haiku-5-5", "claude-sonnet-5-5", "gpt-6.3-astra"]);
+  expect(w1.byModel["gpt-6.3-astra"]).toEqual({ turns: 1, input: 100, output: 50, cacheRead: 1000, cacheWrite: 10, costUsd: 0.5, unpricedTurns: 0 });
+  expect(w1.byModel["claude-haiku-5-5"]).toMatchObject({ turns: 1, costUsd: 0, unpricedTurns: 1 });
+  expect(r.agents.find((a) => a.agent === "w2")!.work).toBe("ui");
+  // A line from an older kmalu has no work.
+  expect(buildReport([line()], 7, NOW).agents[0]!.work).toBe("");
+});
+
+test("agent days combine models, omit quiet days and keep projects and unpriced turns separate", () => {
+  const r = buildReport([
+    line({ t: at(2, 23) }),
+    line({ t: at(2, 0), model: "other", costUsd: undefined, costSource: "unknown" }),
+    line({ t: at(0, 0) }),
+    line({ t: at(0, 1), project: "beta" }),
+    line({ t: at(7) }),
+  ], 7, NOW);
+  expect(r.agents.find(a => a.project === "alpha")!.byDay).toEqual({
+    [r.days[4]!]: { turns: 2, input: 200, output: 100, cacheRead: 2000, cacheWrite: 20, costUsd: 0.01, unpricedTurns: 1 },
+    [r.days[6]!]: { turns: 1, input: 100, output: 50, cacheRead: 1000, cacheWrite: 10, costUsd: 0.01, unpricedTurns: 0 },
+  });
 });
 
 test("the log appends private lines, reads only new bytes and waits for a half-written line", () => {

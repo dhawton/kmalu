@@ -300,6 +300,11 @@ export interface UsageRow {
   provider: Provider;
   backend: BackendKind;
   role: AgentRole;
+  /**
+   * What the model was used for: the chain of the agent ("plan", "hard", "build", "quick", "scan", "docs", "ui",
+   * "review", "orchestrator") or "summary" for a transcript summary. "" = not recorded (a line from an older kmalu).
+   */
+  work: string;
   /** Project key, "" = no project. */
   project: string;
   auth: UsageAuth;
@@ -320,13 +325,30 @@ export interface UsageRow {
   ms: number;
 }
 
+/** One model's part of an agent's usage. */
+export interface UsageModelTotals {
+  turns: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd: number;
+  unpricedTurns: number;
+}
+
 /** One agent over the whole range. An agent id can come back after a restart: it is one entry per id and project. */
 export interface UsageAgent {
   agent: string;
   role: AgentRole;
   project: string;
+  /** The `work` of its last turn that was not a summary (see UsageRow.work). */
+  work: string;
   /** Model ids it used, most turns first. */
   models: string[];
+  /** The same totals as below, per model id. */
+  byModel: Record<string, UsageModelTotals>;
+  /** Totals by local day, only for days with turns. */
+  byDay: Record<string, UsageModelTotals>;
   turns: number;
   input: number;
   output: number;

@@ -209,20 +209,33 @@ The shapes are in `src/daemon/protocol.ts`.
 
 ## Model usage
 
-Open **Usage** and pick 7, 14, 30 or 90 days, including today. The page refreshes every minute while open.
+**Usage** opens on the last 7 days, including today. You can also pick 14, 30 or 90 days.
+The page refreshes every minute while open.
 Changes compare the range with the same number of days just before it, where the reports cover both.
 Workers count once per workspace, even if they worked on several projects or days.
 
-Group the charts by model, project or role. Open **Daily values** for exact numbers. Click a table heading
-to sort. Input excludes cache reads and writes, which have their own columns. Output includes reasoning.
+Open a row in **By model** to see where its tokens went. The page shows each use, each project and the
+five agents with the most tokens on that model. **Summaries** means transcript summaries. Older turns
+show **Not recorded**. Each agent's use is its last recorded work across models, excluding summaries.
+
+Pick a model under **Daily trends** or click **Show daily trends** in its row. This filters tokens and cost
+and groups them by use. **Clear** brings back all models. Worker counts and the rest of the page always
+cover all models.
+
+The lines show tokens in, out and combined. Hover or focus the chart and use the arrow keys to read a day.
+Group estimated cost and **Daily values** by model, use, project or role. Open **Daily values** for exact
+token counts and cost. Input excludes cache reads and writes. Output includes reasoning.
+Each table has its own daily token and cost charts. Pick a name in the legend to highlight it in both
+charts. Pick it again to clear the highlight. Click a table heading to sort. The worker charts show the
+first ten workers in that order and group the rest as **Other**.
 
 Estimated cost includes only turns with a known price. The model and project tables show whether the CLI
 reported the cost or the daemon estimated it from rates. Mixed rows give the turn count for each source.
 Subscription usage is estimated at API prices. A model without a price shows **unknown**.
 
 The page asks for model usage with `{ type: "usage", days?: 7 | 14 | 30 | 90 }` and gets `{ type: "usage", usage }`:
-turns, tokens and estimated cost per day, model, role and project, workers per day, and one entry per agent. See
-"Model usage" in `daemon.md`. `bun run mock:web` serves 90 days of invented usage.
+turns, tokens and estimated cost per day, model, use, role and project, workers per day, and totals by model
+and by day for each agent. See "Model usage" in `daemon.md`. `bun run mock:web` serves 90 days of invented usage.
 
 ## Grouped pages
 
