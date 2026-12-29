@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BackendEvent } from "../backend/types";
 
@@ -25,6 +25,9 @@ export interface StoredSummary {
   /** Tool outputs left out because they looked like keys or tokens. */
   dropped: number;
 }
+
+/** How much `tail` reads at first. */
+const TAIL_BYTES = 64 * 1024;
 
 /** Agent names become file names: keep them plain. */
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -77,17 +80,47 @@ export class SessionStore {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw e;
     }
-    const out: Entry[] = [];
-    for (const line of text.split("\n")) {
-      if (!line) continue;
-      try {
-        out.push(JSON.parse(line) as Entry);
-      } catch {
-        // skip a partial line
-      }
-    }
-    return out;
+    return parseEntries(text);
   }
+
+  /**
+   * The newest entries, read from the end of the file, so a long transcript costs little. Reads further back until
+   * `want` accepts one of them (default: any entry) or the whole file is read.
+   */
+  tail(want: (e: Entry) => boolean = () => true): Entry[] {
+    let fd: number;
+    try {
+      fd = openSync(this.path, "r");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw e;
+    }
+    try {
+      const size = fstatSync(fd).size;
+      for (let bytes = Math.min(TAIL_BYTES, size); ; bytes = Math.min(bytes * 4, size)) {
+        const buf = Buffer.alloc(bytes);
+        const got = buf.subarray(0, readSync(fd, buf, 0, bytes, size - bytes));
+        // The first line is cut, unless this is the whole file.
+        const entries = parseEntries(got.subarray(bytes < size ? got.indexOf(0x0a) + 1 : 0).toString("utf8"));
+        if (bytes === size || entries.some(want)) return entries;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+function parseEntries(text: string): Entry[] {
+  const out: Entry[] = [];
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    try {
+      out.push(JSON.parse(line) as Entry);
+    } catch {
+      // skip a partial line
+    }
+  }
+  return out;
 }
 
 /**

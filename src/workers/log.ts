@@ -75,7 +75,7 @@ export class WorkerLog {
   }
 
   /** Change the open run of an agent. Without one, or without a change, nothing happens. */
-  update(agent: string, patch: Partial<Pick<WorkerRun, "pr" | "queue">>): void {
+  update(agent: string, patch: Partial<Pick<WorkerRun, "pr">>): void {
     const run = this.open(agent);
     if (!run) return;
     const next = { ...run, ...patch };

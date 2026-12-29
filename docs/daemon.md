@@ -31,6 +31,7 @@ kmalu plan start|done  start or end planning mode (see "Planning mode")
 | `phone-audit.jsonl` | What phones did: one line per action, no message text. Mode 0600. See `phone.md`. |
 | `metrics.jsonl` | One line per day: demand score and counts per project. Mode 0600. See "Metrics and demand". |
 | `usage.jsonl` | One line per finished turn: model, tokens, cost. No prompt text. Mode 0600. See "Model usage". |
+| `workers.jsonl` | One record per run of a worker or reviewer, with its brief. Mode 0600. See "Worker history". |
 
 ## Agents
 
@@ -520,10 +521,42 @@ page labels it "estimated at API prices".
 
 - The page sends `{ type: "usage", days?: 7 | 14 | 30 | 90 }` (default 30) and gets `{ type: "usage", usage }`. The
   shapes (`UsageReport`, `UsageRow`, `UsageAgent`) are in `src/daemon/protocol.ts`.
+- `{ type: "usage", hours: 24 }` (not with `days`) gives the last 24 hours in the same shape. `unit` is `hour`, and
+  `days`, `rows[].day`, `workersPerDay` and `byDay` use local hours (`YYYY-MM-DDTHH`). The last one is the current
+  hour. Hours with no turns are in `days` too. The hours are real steps of one hour: when the clock goes forward the
+  missing hour is not there; when it goes back, the two equal hours are one bucket, so `days` has 23.
 - Rows add up the turns per local day, model, provider, backend, role, project and auth. `costUsd` adds only the priced
   turns; `unpricedTurns` counts the rest.
 - The daemon keeps the turns of the last 90 days in memory and reads only the bytes added since the last report. At
   start, once the file has lines older than 100 days, it is written again with the last 90 days (temp file + rename).
+
+## Worker history
+
+The daemon keeps one record per run of a worker or reviewer in `.kmalu/workers.jsonl` (mode 0600). It has the brief
+(at most 4000 characters), project, branch, base, worktree, work type, queue item, PR, start, close and outcome. The
+title is the first line of the brief, or "Review of <task or PR>" for a reviewer. The orchestrator has no record.
+
+- A run starts with `task_start` or `review_run`. It gets a new line at each change, and the last line per key wins.
+- It closes with `task_close` or at the end of the review. The outcome is `done` (it reported done), `failed` (it had
+  no model left) or `closed` (anything else).
+- The key is `<agent id>@<start>`. An agent id can come back: that is a new run.
+- A closed run is kept for 30 days. An open run never expires. At start the file is written again without the lines
+  it does not need. Session files and usage lines are not touched.
+- After a restart, open runs stay open. A run whose agent is gone is closed with the time of its last transcript entry.
+- Agents with turns in the last 30 days but no record ran before kmalu kept records. They show as closed runs with
+  `recorded: false`, made from `usage.jsonl`: no title, branch or outcome.
+
+The web page has three requests:
+
+| Request | Answer |
+|---|---|
+| `{ type: "workers" }` | Open runs and closed runs, each with its usage totals. An open run has `live`: its state, model, last activity and `doing`, one line on its last tool call or text. Text that looks like a key is masked in `doing`. |
+| `{ type: "worker", key }` | One run: its brief, its turns and its totals per model. `transcript` says if a chat log exists. |
+| `{ type: "worker_history", key, before?, limit? }` | The chat log between the start and the close of the run, from `sessions/<agent>.jsonl`. The newest `limit` entries (default 200, at most 500), or those before `before`. `more` says if older ones exist. Entries with the same time stay on one page, so a page can be a little shorter, or longer when they all have one time. |
+
+Totals count only the turns between the start and the close of the run. A `key` that matches no run gets `error`. The
+agent id for the file comes from the record, never from the request. A phone cannot send these requests. The shapes
+(`WorkerRecord`, `WorkersReport`, `WorkerDetail`) are in `src/daemon/protocol.ts`.
 
 ## Health and covered escalation
 

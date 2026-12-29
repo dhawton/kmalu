@@ -366,12 +366,16 @@ describe("phone session messages", () => {
     send({ type: "shutdown" });
     send({ type: "web_login" });
     send({ type: "tool_call", id: "1", name: "x", arguments: {} });
+    // The web page may ask for worker history, a phone may not.
+    send({ type: "workers" });
+    send({ type: "worker", key: "a" });
+    send({ type: "worker_history", key: "a" });
     send({ type: "history_before", agent: "orch" });
     await Bun.sleep(20);
     expect(got.map((m) => m.type)).toEqual(["status", "history_before"]);
     const r = replies();
     expect(r.filter((m) => m.type === "error").map((m) => (m as { message: string }).message)).toEqual([
-      "not allowed from a phone", "not allowed from a phone", "not allowed from a phone", "before must be a string",
+      ...Array(6).fill("not allowed from a phone"), "before must be a string",
     ]);
   });
 

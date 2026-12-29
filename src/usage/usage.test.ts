@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { buildReport, UsageLog, type UsageLine } from "./log";
+import { buildReport, lastHours, UsageLog, usageRange, type UsageLine } from "./log";
 import { BUILTIN_PRICES, PRICES_AS_OF, priceCost, turnCost } from "./prices";
 import { lastDays } from "../metrics/metrics";
 
@@ -52,6 +52,7 @@ test("the report adds up turns per day, model, role, project and auth; unknown c
       auth: "api_key", costSource: "builtin", input: undefined, output: undefined, cacheRead: undefined, cacheWrite: undefined, reasoning: undefined }),
     line({ t: at(9) }),
   ], 7, NOW);
+  expect(r.unit).toBe("day");
   expect(r.days).toEqual(lastDays(NOW, 7));
   expect(r.rows).toHaveLength(2);
   expect(r.rows[0]).toEqual({ day: r.days[5]!, model: "claude-sonnet-5-5", provider: "anthropic", backend: "claude", role: "worker",
@@ -148,4 +149,53 @@ test("a big file: the second report reads only what was added", () => {
   const second = performance.now();
   expect(log.report(30).rows.reduce((a, r) => a + r.turns, 0)).toBe(100_001);
   expect(performance.now() - second).toBeLessThan(Math.max(firstMs, 50));
+});
+
+test("the last 24 hours: one bucket per local hour, quiet hours too, and nothing older", () => {
+  const now = new Date(2026, 11, 29, 12, 34).getTime();
+  const r = buildReport([
+    line({ t: new Date(2026, 11, 28, 12, 59).toISOString() }),
+    line({ t: new Date(2026, 11, 28, 13, 0).toISOString() }),
+    line({ t: new Date(2026, 11, 29, 12, 5).toISOString() }),
+    line({ t: new Date(2026, 11, 29, 12, 30).toISOString(), agent: "w2", project: "beta" }),
+  ], { hours: 24 }, now);
+  expect(r.unit).toBe("hour");
+  expect(r.days).toHaveLength(24);
+  expect([r.days[0], r.days[11], r.days.at(-1)]).toEqual(["2026-12-28T13", "2026-12-29T00", "2026-12-29T12"]);
+  expect(r.rows.map((x) => [x.day, x.project, x.turns])).toEqual([["2026-12-28T13", "alpha", 1], ["2026-12-29T12", "alpha", 1], ["2026-12-29T12", "beta", 1]]);
+  expect(Object.keys(r.workersPerDay)).toEqual(r.days);
+  expect(r.workersPerDay["2026-12-29T12"]).toBe(2);
+  expect(r.workersPerDay["2026-12-29T03"]).toBe(0);
+  expect(Object.keys(r.agents.find((a) => a.agent === "w1")!.byDay)).toEqual(["2026-12-28T13", "2026-12-29T12"]);
+});
+
+test("a change of clock: a missing hour is not there, two equal hours are one bucket, and no turn is lost or added", () => {
+  const before = process.env.TZ;
+  try {
+    process.env.TZ = "Europe/Berlin";
+    // 29 March 2026: 02:00 does not exist.
+    const spring = lastHours(Date.parse("2026-03-29T10:20:00Z"), 24).hours;
+    expect(spring).toHaveLength(24);
+    expect(spring).not.toContain("2026-03-29T02");
+    expect([spring[0], spring.at(-1)]).toEqual(["2026-03-28T12", "2026-03-29T12"]);
+    // 25 October 2026: 02:00 comes twice (00:00Z and 01:00Z).
+    const now = Date.parse("2026-10-25T10:20:00Z");
+    const autumn = buildReport(["2026-10-25T00:30:00.000Z", "2026-10-25T01:30:00.000Z"].map((t) => line({ t })), { hours: 24 }, now);
+    expect(autumn.days).toHaveLength(23);
+    expect(autumn.rows.map((r) => [r.day, r.turns])).toEqual([["2026-10-25T02", 2]]);
+    // 24 hours after the first 02:00 the range starts at the second one: the first is out, also with the same name.
+    const later = buildReport(["2026-10-25T00:30:00.000Z", "2026-10-25T01:30:00.000Z"].map((t) => line({ t })), { hours: 24 }, Date.parse("2026-10-26T00:20:00Z"));
+    expect(later.days).toHaveLength(24);
+    expect(later.rows.map((r) => [r.day, r.turns])).toEqual([["2026-10-25T02", 1]]);
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});
+
+test("a usage request takes days or hours: 24, not both", () => {
+  expect(usageRange({})).toEqual({ range: 30 });
+  expect(usageRange({ days: 7 })).toEqual({ range: 7 });
+  expect(usageRange({ hours: 24 })).toEqual({ range: { hours: 24 } });
+  for (const bad of [{ hours: 12 }, { hours: "24" }, { days: 8 }, { days: 7, hours: 24 }]) expect(usageRange(bad)).toHaveProperty("error");
 });

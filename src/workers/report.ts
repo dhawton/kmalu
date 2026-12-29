@@ -129,9 +129,12 @@ export function historyPage(entries: TranscriptEntry[], before?: string, limit =
   return { entries: older.slice(from), more: from > 0 };
 }
 
+/** An entry that says what the agent does: a tool call or a text. */
+export const isStep = (e: TranscriptEntry) => e.type === "tool_call" || (e.type === "assistant" && !!e.text.trim());
+
 /** One line on the last step: the last tool call, or the start of the last text. Secret-looking values are masked. */
 export function doing(entries: TranscriptEntry[]): string | undefined {
-  const e = entries.findLast((x) => x.type === "tool_call" || (x.type === "assistant" && !!x.text.trim()));
+  const e = entries.findLast(isStep);
   if (e?.type === "assistant") return oneLine(maskSecrets(e.text), 160);
   if (e?.type !== "tool_call") return undefined;
   // Masked before it is cut: the start of a key would not look like one.

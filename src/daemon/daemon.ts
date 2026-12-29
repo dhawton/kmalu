@@ -17,7 +17,7 @@ import { startRelay, tokenSource, type RelayHandle } from "../relay";
 import { PhoneAudit } from "../phone/audit";
 import { NO_RESTART, PhoneHub, type PasskeyNeed } from "../phone/hub";
 import { Pipe } from "../phone/pipe";
-import { ModelSummarizer } from "../session";
+import { ModelSummarizer, SessionStore, type Entry } from "../session";
 import { buildTools, OutwardGuard, type ScriptToolSpec, type ToolDef } from "../tools";
 import { selfCommand } from "../self";
 import { chatCommand } from "./chat-commands";
@@ -34,12 +34,14 @@ import { SOCKET_ENV, TOKEN_FILE_ENV } from "./relay";
 import { SocketServer, type Conn } from "./server";
 import { formatVersion, getVersion } from "../version";
 import { listenPlan } from "../web/listen";
-import { WEB_ALLOWED, WebServer } from "../web/server";
+import { badFields, WEB_ALLOWED, WebServer } from "../web/server";
 import { GroupBridge, groupDirs, groupRefusal, realDir } from "../web/group";
 import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
 import { UsageLog, usageRange } from "../usage/log";
 import { turnCost } from "../usage/prices";
+import { WorkerLog, type WorkerRun } from "../workers/log";
+import { doing, historyPage, isStep, listRuns, runEntries, workerDetail, workersReport, type Live, type RunView } from "../workers/report";
 import { Devices } from "../phone/devices";
 import { NAME, pairUrl, Pairing } from "../phone/pair";
 
@@ -210,6 +212,8 @@ export class Daemon {
   private metricsTimer?: ReturnType<typeof setInterval>;
   /** Model usage per turn (`.kmalu/usage.jsonl`). */
   usage!: UsageLog;
+  /** Runs of workers and reviewers, open and closed (`.kmalu/workers.jsonl`). */
+  workers!: WorkerLog;
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
@@ -425,6 +429,12 @@ export class Daemon {
     } catch (e) {
       console.error(`kmalu daemon: usage log: ${(e as Error).message}`);
     }
+    this.workers = new WorkerLog(join(this.dir, "workers.jsonl"), this.opts.metricsNow, (line) => console.error(line));
+    try {
+      this.workers.load();
+    } catch (e) {
+      console.error(`kmalu daemon: worker log: ${(e as Error).message}`);
+    }
 
     const saved = this.loadState();
     if (!saved.agents.some((a) => a.id === ORCH)) {
@@ -462,6 +472,7 @@ export class Daemon {
         this.bus.notice(r.id, "kmalu restarted while your turn ran. Check where you stopped and carry on.");
       }
     }
+    this.host.restoreRuns(saved.reviews ?? []);
     this.host.restoreReviews(saved.reviews ?? []);
     for (const a of saved.agents.filter((x) => x.role === "reviewer" && !reviewMembers.has(x.id))) {
       this.bus.notice(ORCH, `kmalu restarted during a review; reviewer ${a.id} was stopped. Run review_run again if you need it.`);
@@ -690,8 +701,11 @@ export class Daemon {
     if (task) this.grants.close(task);
     const r = this.runners.get(id);
     if (!r) return;
+    const outcome = this.host.runOutcome(id);
     this.runners.delete(id);
     await r.stop();
+    // After the stop: the turn that ran until now belongs to the run.
+    this.workers.close(id, { outcome, ...(task?.pr ? { pr: task.pr } : {}) });
     this.router.remove(id);
     for (const [t, a] of this.tokens) if (a === id) this.tokens.delete(t);
     rmSync(this.tokenFile(id), { force: true });
@@ -1279,6 +1293,54 @@ export class Daemon {
     });
   }
 
+  // ---- worker history ---------------------------------------------------------------------------------------------
+
+  /** The transcript of an agent, also one without a runner. The id comes from a record, never from a request. */
+  private sessionStore(agent: string): SessionStore | undefined {
+    try {
+      return new SessionStore(join(this.dir, "sessions"), agent);
+    } catch {
+      return undefined; // Not a name kmalu gives: no such file.
+    }
+  }
+
+  /** The newest transcript entries of an agent. */
+  sessionTail(agent: string, want?: (e: Entry) => boolean): Entry[] {
+    return this.sessionStore(agent)?.tail(want) ?? [];
+  }
+
+  private runViews(): RunView[] {
+    return listRuns(this.workers.all(), this.usage.lines(), (this.opts.metricsNow ?? Date.now)());
+  }
+
+  /** What an open run does now. Nothing while its agent stops. */
+  private liveRun(run: WorkerRun, agents = this.status()): Live | undefined {
+    const a = agents.find((x) => x.id === run.agent);
+    if (!a) return undefined;
+    const tail = this.sessionTail(run.agent, isStep).filter((e) => e.ts >= run.started);
+    const step = doing(tail);
+    const lastActivity = a.lastActivity ?? tail.at(-1)?.ts;
+    return {
+      state: a.state, ...(a.detail ? { detail: a.detail } : {}),
+      ...(a.model ? { model: { key: a.model.key, name: a.model.name, ...(a.model.effort ? { effort: a.model.effort } : {}) } } : {}),
+      ...(lastActivity ? { lastActivity } : {}), pending: a.pending, ...(step ? { doing: step } : {}),
+    };
+  }
+
+  /** `workers`, `worker` and `worker_history`. Null: no run has this key. */
+  private workerAnswer(m: Extract<ClientMessage, { type: "workers" | "worker" | "worker_history" }>): DaemonMessage | null {
+    const views = this.runViews();
+    if (m.type === "workers") {
+      const agents = this.status();
+      return { type: "workers", workers: workersReport(views, (run) => this.liveRun(run, agents)) };
+    }
+    const v = views.find((x) => x.run.key === m.key);
+    if (!v) return null;
+    const entries = runEntries(this.sessionStore(v.run.agent)?.read() ?? [], v);
+    if (m.type === "worker") return { type: "worker", worker: workerDetail(v, entries.length > 0, v.run.closed ? undefined : this.liveRun(v.run)) };
+    return { type: "worker_history", key: v.run.key, ...historyPage(entries, m.before, m.limit), ...(m.before !== undefined ? { before: m.before } : {}) };
+  }
+
   cooldowns(): Cooldown[] {
     return this.router
       .activeCooldowns()
@@ -1440,6 +1502,14 @@ export class Daemon {
         const r = usageRange(m);
         if ("error" in r) return fail(r.error);
         return c.send({ type: "usage", usage: this.usage.report(r.range) });
+      }
+      case "workers":
+      case "worker":
+      case "worker_history": {
+        const bad = badFields({ ...m });
+        if (bad) return fail(bad);
+        const answer = this.workerAnswer(m);
+        return answer ? c.send(answer) : fail("unknown worker");
       }
       case "subscribe": {
         const agent = this.resolveAgent(m.agent);

@@ -16,7 +16,7 @@ import { realExec, type Exec } from "./host";
 import { planMain } from "./command";
 import { daemonCommand } from "./launch";
 import { fill, ORCHESTRATOR_QUEUE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
-import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
+import { PROTOCOL_VERSION, type ClientMessage, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
 import type { IntakeSource } from "../intake";
@@ -826,6 +826,7 @@ describe("daemon", () => {
     expect(await d.host.ship({ caller: "app-20", title: "Add a", body: "Why." })).toBe("pushed kmalu/app-20; opened https://github.example/acme/app/pull/5");
     // The PR is kept with the task, for its queue item.
     expect(d.tasks.get("app-20")!.pr).toEqual({ repo: "acme/app", number: 5, url: "https://github.example/acme/app/pull/5" });
+    expect(d.workers.open("app-20")!.pr?.number).toBe(5);
     expect(git(origin, "rev-parse", "refs/heads/kmalu/app-20")).toBe(git(wt, "rev-parse", "HEAD"));
     expect(calls.at(-1)).toEqual(["gh", "pr", "create", "--base", "main", "--head", "kmalu/app-20", "--title", "Add a", "--body", "Why."]);
 
@@ -1054,6 +1055,127 @@ describe("daemon", () => {
     expect(third.d.host.snapshot()).toHaveLength(0);
     expect([...third.d.runners.keys()].some((k) => k.startsWith("rv-"))).toBe(false);
     expect(third.d.bus.log.read().filter((e) => e.to === "app-9" && e.text.includes("4/4 approved"))).toHaveLength(1);
+  });
+
+  /** Sends one request as a view and gives the answer. */
+  async function ask(d: Daemon, m: ClientMessage): Promise<DaemonMessage> {
+    const c = await connect(d.socketPath);
+    c.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await c.wait((x) => x.type === "welcome");
+    c.send(m);
+    const r = await c.wait((x) => x.type === m.type || x.type === "error");
+    c.close();
+    return r;
+  }
+  const workers = async (d: Daemon) => ((await ask(d, { type: "workers" })) as Extract<DaemonMessage, { type: "workers" }>).workers;
+
+  test("worker history: a run from start to close, the same id again, and its chat log after the close", async () => {
+    const config = workspace();
+    const hold = Promise.withResolvers<void>();
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        t.usage = { inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 1, costUsd: 0.25 };
+        await t.call("report", { kind: "done", text: "finished" });
+        await hold.promise;
+      },
+    });
+    const { d } = await start(config, fakes);
+    const item = d.queue.add({ project: "app", title: "One" }, "user");
+    await d.host.taskStart({ project: "app", brief: "First job\nwith details", id: "app-70", type: "quick", queue: item.id });
+    const turnEnds = () => d.runners.get("app-70")!.store.read().filter((e) => e.type === "turn_end").length;
+    await until(() => d.runners.get("app-70")!.store.read().some((e) => e.type === "tool_result"), "report");
+    const open = (await workers(d)).open;
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ agent: "app-70", role: "worker", project: "app", title: "First job", branch: "kmalu/app-70", work: "quick", queue: item.id,
+      worktree: d.tasks.get("app-70")!.worktree, recorded: true, turns: 0, live: { state: "working" } });
+    expect(open[0]!.live!.doing).toContain("report {");
+    expect(open[0]!.live!.model!.key).toBe(d.runners.get("app-70")!.model!.key);
+    expect(statSync(join(d.dir, "workers.jsonl")).mode & 0o777).toBe(0o600);
+    hold.resolve();
+    await until(() => turnEnds() === 1, "first run");
+    await d.host.taskClose({ id: "app-70", force: true });
+    await Bun.sleep(5);
+    await d.host.taskStart({ project: "app", brief: "Second job", id: "app-70", readOnly: true });
+    await until(() => turnEnds() === 2, "second run");
+    await d.runners.get("app-70")!.whenIdle();
+
+    const now = await workers(d);
+    expect(now.open.map((w) => [w.title, w.turns, w.readOnly])).toEqual([["Second job", 1, true]]);
+    expect(now.closed).toHaveLength(1);
+    const first = now.closed[0]!;
+    expect(first).toMatchObject({ key: open[0]!.key, title: "First job", outcome: "done", turns: 1, input: 100, output: 20, cacheRead: 5, cacheWrite: 1, costUsd: 0.25 });
+    expect(first.models).toHaveLength(1);
+    expect(first.live).toBeUndefined();
+
+    expect(await ask(d, { type: "worker", key: first.key })).toMatchObject({
+      type: "worker", worker: { worker: { key: first.key }, brief: "First job\nwith details", transcript: true, turns: [{ input: 100, work: "quick" }] },
+    });
+    const log = async (key: string, more: { before?: string; limit?: number } = {}) =>
+      (await ask(d, { type: "worker_history", key, ...more })) as Extract<DaemonMessage, { type: "worker_history" }>;
+    const all = await log(first.key);
+    expect(all.more).toBe(false);
+    expect(all.entries[0]).toMatchObject({ type: "user" });
+    expect(JSON.stringify(all.entries)).toContain("First job");
+    expect(JSON.stringify(all.entries)).not.toContain("Second job");
+    expect(JSON.stringify((await log(now.open[0]!.key)).entries)).not.toContain("First job");
+    expect((await log(first.key, { before: all.entries[1]!.ts })).entries.length).toBeLessThan(all.entries.length);
+    // No runner is needed.
+    await d.host.taskClose({ id: "app-70", force: true });
+    expect((await log(first.key)).entries).toEqual(all.entries);
+
+    for (const key of ["nobody", "app-70", "../sessions/app-70", `../app-70@${first.started}`]) {
+      for (const type of ["worker", "worker_history"] as const) expect(await ask(d, { type, key })).toEqual({ type: "error", message: "unknown worker", re: type });
+    }
+    expect(await ask(d, { type: "worker_history", key: 5 } as unknown as ClientMessage)).toMatchObject({ type: "error", message: "key must be a string" });
+  });
+
+  test("worker history: a restart keeps open runs, closes runs whose task is gone, and records tasks of an older kmalu", async () => {
+    const config = workspace();
+    const fakes = new FakeAgents({ "*worker": async (t) => t.say("ok") });
+    const first = await start(config, fakes);
+    await first.d.host.taskStart({ project: "app", brief: "Stays", id: "app-71" });
+    await first.d.host.taskStart({ project: "app", brief: "No record", id: "app-72" });
+    for (const id of ["app-71", "app-72"]) await until(() => first.d.runners.get(id)!.store.read().some((e) => e.type === "turn_end"), id);
+    const key = first.d.workers.open("app-71")!.key;
+    await first.d.stop();
+    running.splice(running.indexOf(first.d), 1);
+
+    const file = join(first.d.dir, "workers.jsonl");
+    const lines = readFileSync(file, "utf8").trim().split("\n").filter((l) => !l.includes("app-72"));
+    const started = "2026-01-01T10:00:00.000Z", last = new Date(Date.now() - 60_000).toISOString();
+    const lost = { agent: "app-73", role: "worker", project: "app", title: "Lost", started, key: `app-73@${started}` };
+    writeFileSync(file, [...lines, JSON.stringify(lost)].join("\n") + "\n");
+    writeFileSync(join(first.d.dir, "sessions", "app-73.jsonl"), JSON.stringify({ ts: last, type: "user", text: "x" }) + "\n");
+
+    const { d } = await start(config, fakes);
+    const r = await workers(d);
+    expect(r.open.map((w) => w.title).sort()).toEqual(["No record", "Stays"]);
+    expect(r.open.find((w) => w.title === "Stays")!.key).toBe(key);
+    expect(r.closed).toMatchObject([{ agent: "app-73", closed: last, outcome: "closed" }]);
+  });
+
+  test("worker history: each reviewer gets a run; a worker that failed ends as failed", async () => {
+    const fakes = new FakeAgents({
+      "*worker": async () => {},
+      "*reviewer": async (t) => {
+        await t.call("report", { kind: "done", text: JSON.stringify({ verdict: "approve", summary: "ok", findings: [] }) });
+      },
+    });
+    const { d } = await start(workspace(), fakes);
+    await d.host.taskStart({ project: "app", brief: "Do it", id: "app-74" });
+    await d.runners.get("app-74")!.whenIdle();
+    await d.host.reviewRun({ caller: ORCH, role: "orchestrator", task: "app-74" });
+    expect(d.workers.all().filter((w) => w.role === "reviewer")).toHaveLength(4);
+    await until(() => d.host.snapshot().length === 0, "review done", 8000);
+    const reviewers = (await workers(d)).closed;
+    expect(reviewers).toHaveLength(4);
+    for (const w of reviewers) {
+      expect(w).toMatchObject({ role: "reviewer", reviewOf: "app-74", title: "Review of app-74", project: "app", work: "review", branch: "kmalu/app-74",
+        readOnly: true, outcome: "done", turns: 1 });
+    }
+    d.bus.setState("app-74", "failed", "no model left");
+    await d.host.taskClose({ id: "app-74", force: true });
+    expect((await workers(d)).closed.find((w) => w.agent === "app-74")!.outcome).toBe("failed");
   });
 
   test("task_close removes only what kmalu made", async () => {
