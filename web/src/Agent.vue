@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { modelName } from "../../src/view/adapter";
-import { age, colors, current, grouped, isApproval, live as isLive, members, send, stateName, store } from "./store";
+import { colors, current, grouped, isApproval, live as isLive, members, send, stateName, store } from "./store";
 import Approval from "./Approval.vue";
 import Icon from "./Icon.vue";
 import Linked from "./Linked";
-import Markdown from "./Markdown";
+import Transcript from "./Transcript.vue";
 import { agentRepo } from "../../src/view/links";
 import Planning from "./Planning.vue";
 import Question from "./Question.vue";
@@ -30,11 +30,6 @@ watch(() => {
 // Bare "#123" links only when kmalu knows the agent's repo.
 const repo = computed(() => agentRepo(current.value, store.spaces[workspace]?.projects ?? []));
 const questions = computed(() => (store.spaces[workspace]?.questions ?? []).filter(q => q.from === current.value?.id));
-const tools = computed(() => {
-  const names = new Map<string, string>();
-  for (const line of store.lines) if (line.type === "tool_call") names.set(line.id, line.name);
-  return names;
-});
 const fields = computed(() => ({
   Workspace: workspace,
   Host: members.value.find(m => m.name === workspace)?.machine ?? store.info?.machine,
@@ -68,32 +63,7 @@ function submit() {
     <Planning v-if="current.role === 'orchestrator'" :workspace="workspace" />
     <div class="agent">
       <div ref="chat" class="panel chat">
-        <template v-for="(line, index) in store.lines" :key="index">
-          <div v-if="line.type === 'user' || line.type === 'assistant'" class="row log">
-            <div class="flex">
-              <Icon v-if="line.type === 'assistant'" name="star" class="mint" />
-              <strong>{{ line.type === "user" ? "You" : line.model ?? current.id }}</strong>
-              <time :title="line.ts">{{ age(line.ts) }}</time>
-            </div>
-            <Markdown v-if="line.type === 'assistant'" :text="line.text" :repo="repo" />
-            <p v-else><Linked :text="line.text" :repo="repo" /></p>
-          </div>
-          <details v-else-if="line.type === 'tool_call' || line.type === 'tool_result'" class="tool">
-            <summary class="small sub">
-              <Icon name="terminal" :size="15" />
-              <span v-if="line.type === 'tool_call'">Tool call · {{ line.name }}</span>
-              <span v-else :class="{red: line.isError}">Tool {{ line.isError ? "error" : "result" }} · {{ tools.get(line.id) ?? line.id }}</span>
-            </summary>
-            <code>{{ line.type === "tool_call" ? JSON.stringify(line.input, null, 2) : line.output }}</code>
-          </details>
-          <div v-else-if="line.type === 'warning'" class="row flex small note amber"><Icon name="alert" /><span><Linked :text="line.message" :repo="repo" /></span></div>
-          <div v-else-if="line.type === 'model_switch' || line.type === 'info'" class="row flex small note dim">
-            <Icon name="refresh" /><span><Linked :text="line.text" :repo="repo" /></span>
-          </div>
-          <div v-else-if="line.type === 'turn_end'" class="row flex small note" :class="line.stopReason === 'error' ? 'red' : 'dim'">
-            <i class="dot"></i>Turn {{ line.stopReason }} <Linked :text="line.error ?? ''" :repo="repo" />
-          </div>
-        </template>
+        <Transcript :lines="store.lines" :agent="current.id" :repo="repo" />
         <div v-if="current.detail" class="row note" :class="colors[current.state]"><Linked :text="current.detail" :repo="repo" /></div>
         <template v-for="q in questions" :key="q.id">
           <Approval v-if="isApproval(q)" :approval="q" />

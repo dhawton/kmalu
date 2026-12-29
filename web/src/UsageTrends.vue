@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { grouped } from "./store";
-import { sectionTrends, unpriced, type Breakdown } from "./usage";
+import { hourly, sectionTrends, unpriced, type Breakdown } from "./usage";
 import UsageChart from "./UsageChart.vue";
 
 const props = defineProps<{ title: string; rows: Breakdown[]; days: string[]; limit?: number }>();
@@ -32,5 +32,5 @@ function toggle(key: string) {
       <UsageChart title="Estimated cost" metric="costUsd" :section="title" v-bind="trends" :highlight="highlight" />
     </div>
   </div>
-  <p v-else class="small sub">Daily worker totals are unavailable in this report.</p>
+  <p v-else class="small sub">{{ hourly(days) ? "Hourly" : "Daily" }} worker totals are unavailable in this report.</p>
 </template>

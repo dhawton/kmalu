@@ -9,6 +9,8 @@ import IntakeTable from "./IntakeTable.vue";
 import Linked from "./Linked";
 import Project from "./Project.vue";
 import Overview from "./Overview.vue";
+import Workers from "./Workers.vue";
+import Worker from "./Worker.vue";
 import Usage from "./Usage.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 
@@ -21,7 +23,7 @@ watchEffect(() => {
 const page = ref("Overview");
 const title = ref("kmalu");
 watchEffect(() => document.title = pageTitle(title.value, waiting.value));
-const project = ref("");
+const target = ref("");
 const workspace = ref("");
 const intake = computed(() => {
   const failed = shown.value.find(s => s.intake.error);
@@ -43,7 +45,7 @@ const github = computed(() => {
 });
 function route() {
   // #/agent/<id> and #/project/<name> are the own workspace; #/w/<workspace>/agent/<id> another one.
-  const match = location.hash.match(/^#\/(?:w\/([^/]*)\/)?(agent|project)\/([^/]*)$/);
+  const match = location.hash.match(/^#\/(?:w\/([^/]*)\/)?(agent|project|worker)\/([^/]*)$/);
   let name = "", where = "";
   try {
     name = decodeURIComponent(match?.[3] ?? "");
@@ -51,8 +53,9 @@ function route() {
   } catch { name = ""; }
   workspace.value = where || own.value;
   follow(match?.[2] === "agent" ? name : "", workspace.value);
-  project.value = name;
-  page.value = match?.[2] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
+  target.value = name;
+  page.value = match?.[2] === "worker" ? "Worker" : location.hash === "#/workers" ? "Workers"
+    : match?.[2] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
     : location.hash === "#/usage" ? "Usage" : location.hash === "#/health" ? "Health" : "Overview";
   title.value = "kmalu · " + (name || (page.value === "Project" ? "Other" : page.value));
   window.scrollTo(0, 0);
@@ -79,6 +82,7 @@ connect().then(route);
           <a class="navlink" :class="{active: !store.agentId && page === 'Overview'}" href="#/"><Icon name="grid" />Overview</a>
           <a class="navlink" :class="{active: page === 'Pull requests'}" href="#/prs"><Icon name="pr" />Pull requests<span class="counter">{{ prs.length }}</span></a>
           <a class="navlink" :class="{active: page === 'Usage'}" href="#/usage"><Icon name="chart" />Usage</a>
+          <a class="navlink" :class="{active: page === 'Workers' || page === 'Worker'}" href="#/workers"><Icon name="people" />Workers</a>
           <a class="navlink" :class="{active: page === 'Health'}" href="#/health"><Icon name="pulse" />Health</a>
         </nav>
         <div class="flex tools">
@@ -100,8 +104,10 @@ connect().then(route);
       <main v-if="ready">
         <Agent v-if="store.agentId" :key="store.agentWorkspace + '/' + store.agentId" />
         <Usage v-else-if="page === 'Usage'" />
+        <Workers v-else-if="page === 'Workers'" />
+        <Worker v-else-if="page === 'Worker'" :key="workspace + '/' + target" :workspace="workspace" :run-key="target" />
         <Health v-else-if="page === 'Health'" />
-        <Project v-else-if="page === 'Project'" :key="workspace + '/' + project" :name="project" :workspace="workspace" />
+        <Project v-else-if="page === 'Project'" :key="workspace + '/' + target" :name="target" :workspace="workspace" />
         <template v-else-if="page === 'Pull requests'">
           <div class="between wrap pagehead">
             <h1 class="flex">Pull requests<span class="counter">{{ prs.length }}</span></h1>
@@ -118,6 +124,9 @@ connect().then(route);
             </div>
           </div>
         </section>
+      </main>
+      <main v-else-if="page === 'Workers' || page === 'Worker'">
+        <div class="panel empty" role="status">{{ store.live ? "Loading workers…" : "Daemon offline, reconnecting…" }}</div>
       </main>
     </div>
     <div id="toast" role="status">{{ store.toast }}</div>

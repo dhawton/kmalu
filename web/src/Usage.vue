@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import type { UsageDays } from "../../src/daemon/protocol";
 import { grouped, live, send, shown, store } from "./store";
-import { change, compact, count, dateLabel, estimated, groups, ranges, summarize, tokens, unpriced, wider, type Group } from "./usage";
+import { change, compact, count, dateLabel, estimated, groups, ranges, summarize, tokens, unpriced, wider, type Group, type Range } from "./usage";
 import Icon from "./Icon.vue";
 import UsageEstimate from "./UsageEstimate.vue";
 import UsageChart from "./UsageChart.vue";
 import UsageTable from "./UsageTable.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 
-const range = ref<UsageDays>(7);
+const range = ref<Range>(7);
+const period = computed(() => range.value === 24 ? "Hourly" : "Daily");
+const rangeLabel = (n: Range) => n === 24 ? "24 hours" : n + " days";
 const group = ref<Group>("model");
 const model = ref("");
 const trends = ref<HTMLElement>();
@@ -29,7 +30,7 @@ function refresh() {
   const history = wider(range.value);
   for (const s of online.value) {
     s.usageError = "";
-    send({ type: "usage", days: range.value }, s.name);
+    send(range.value === 24 ? { type: "usage", hours: 24 } : { type: "usage", days: range.value }, s.name);
     if (history) send({ type: "usage", days: history }, s.name);
   }
 }
@@ -47,7 +48,7 @@ const report = computed(() => {
   const history = wider(n);
   const sources = shown.value.flatMap(s => {
     const report = s.usage[n];
-    return report ? [{ workspace: s.name, report, history: history ? s.usage[history] : undefined }] : [];
+    return report ? [{ workspace: s.name, report, past: s.past, history: history ? s.usage[history] : undefined }] : [];
   });
   if (!sources.length || sources.length !== shown.value.length) return;
   if (sources.some(s => s.report.days.at(-1) !== sources[0]!.report.days.at(-1))) return;
@@ -80,7 +81,7 @@ const metrics = computed(() => {
       <div class="flex wrap usage-heading">
         <h1>Usage</h1>
         <div class="seg" role="group" aria-label="Date range">
-          <button v-for="n in ranges" :key="n" :aria-pressed="range === n" @click="range = n">{{ n }} days</button>
+          <button v-for="n in ranges" :key="n" :aria-pressed="range === n" @click="range = n">{{ rangeLabel(n) }}</button>
         </div>
       </div>
       <WorkspaceFilter />
@@ -92,7 +93,7 @@ const metrics = computed(() => {
       <template v-else>Loading usage…</template>
     </div>
     <div v-else-if="!report.total.turns" class="panel empty" role="status">
-      <Icon name="chart" :size="21" />No usage recorded in the last {{ range }} days
+      <Icon name="chart" :size="21" />No usage recorded in the last {{ rangeLabel(range) }}
     </div>
     <template v-else>
       <div class="panel usage-summary">
@@ -106,7 +107,7 @@ const metrics = computed(() => {
       </div>
       <div class="usage-notes between wrap small sub">
         <span>{{ dateLabel(report.days[0]!.day) }} – {{ dateLabel(report.days.at(-1)!.day) }}
-          <template v-if="report.previous"> · vs. previous {{ range }} days</template>
+          <template v-if="report.previous"> · vs. previous {{ rangeLabel(range) }}</template>
         </span>
         <span class="flex wrap">
           <span v-if="report.total.login">Subscription usage estimated at API prices</span>
@@ -115,7 +116,7 @@ const metrics = computed(() => {
       </div>
       <section ref="trends" class="usage-trends">
         <div class="sectionhead between wrap">
-          <h2><Icon class="sub" name="chart" :size="20" />Daily trends</h2>
+          <h2><Icon class="sub" name="chart" :size="20" />{{ period }} trends</h2>
           <div class="flex wrap trend-controls">
             <div class="flex small model-filter" :class="{ mint: model }">
               <select ref="picker" aria-label="Filter token and cost trends by model" :value="model"
@@ -125,7 +126,7 @@ const metrics = computed(() => {
               </select>
               <button v-if="model" class="flex" aria-label="Clear model filter" @click="filterTrends('')"><Icon name="x" :size="14" />Clear</button>
             </div>
-            <div class="seg" role="group" aria-label="Group daily values and estimated cost by">
+            <div class="seg" role="group" :aria-label="'Group ' + period.toLowerCase() + ' values and estimated cost by'">
               <button v-for="(label, key) in groups" :key="key" :aria-pressed="group === key" @click="group = key">{{ label }}</button>
             </div>
           </div>
@@ -137,10 +138,10 @@ const metrics = computed(() => {
             <UsageChart title="Workers" metric="workers" :days="report.days" :series="report.series" :filtered="!!model" />
           </div>
           <details class="usage-details" @toggle="showDaily = ($event.target as HTMLDetailsElement).open">
-            <summary class="small sub">Daily values by {{ group }}</summary>
+            <summary class="small sub">{{ period }} values by {{ group }}</summary>
             <div v-if="showDaily" class="tablewrap">
-              <table aria-label="Daily values">
-                <thead><tr><th>Day / {{ group }}</th><th>Tokens in</th><th>Tokens out</th><th>Combined</th><th>Est. cost</th></tr></thead>
+              <table :aria-label="period + ' values'">
+                <thead><tr><th>{{ range === 24 ? "Hour" : "Day" }} / {{ group }}</th><th>Tokens in</th><th>Tokens out</th><th>Combined</th><th>Est. cost</th></tr></thead>
                 <tbody v-for="d in report.days" :key="d.day">
                   <tr>
                     <td>

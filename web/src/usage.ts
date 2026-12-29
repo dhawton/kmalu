@@ -1,8 +1,9 @@
 import type { UsageDays, UsageModelTotals, UsageReport, UsageRow } from "../../src/daemon/protocol";
 
-export const ranges: UsageDays[] = [7, 14, 30, 90];
+export type Range = UsageDays | 24;
+export const ranges: Range[] = [24, 7, 14, 30, 90];
 const palette = ["mint", "purple", "blue", "amber", "cyan", "red"];
-const color = (i: number) => palette[i] ? `var(--${palette[i]})`
+export const color = (i: number) => palette[i] ? `var(--${palette[i]})`
   : `light-dark(hsl(${i * 137.5} 65% 36%), hsl(${i * 137.5} 75% 73%))`;
 export const groups = { model: "Model", use: "Use", project: "Project", role: "Role" };
 export type Group = keyof typeof groups;
@@ -11,9 +12,9 @@ const uses = new Map(Object.entries({
   review: "Review", orchestrator: "Orchestrator", summary: "Summaries",
 }));
 const useLabel = (work: string) => work ? uses.get(work) ?? work : "Not recorded";
-export const wider = (days: UsageDays) => ranges.find(n => n >= days * 2);
+export const wider = (days: Range) => days === 24 ? undefined : ranges.find((n): n is UsageDays => n !== 24 && n >= days * 2);
 
-function totals() {
+export function totals() {
   return {
     input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
     turns: 0, costUsd: 0, unpricedTurns: 0, cliCostTurns: 0, login: false,
@@ -22,13 +23,13 @@ function totals() {
 type Aggregate = ReturnType<typeof totals>;
 // The daemon reports reasoning and the cost source per row, but not per agent.
 type RowDetails = Pick<UsageRow, "reasoning" | "cliCostTurns">;
-export type Totals = Omit<Aggregate, keyof RowDetails> & Partial<RowDetails>;
+export type Totals = UsageModelTotals & Partial<RowDetails> & { login?: boolean };
 export type Breakdown = Totals & {
   name: string; workspace?: string; project?: string; models?: string[]; use?: string;
   byDay?: Record<string, UsageModelTotals>; color?: string;
 };
 export type Column = "name" | "use" | "input" | "output" | "cacheRead" | "cacheWrite" | "turns" | "costUsd";
-export const tokens = (row: Totals) => row.input + row.output;
+export const tokens = (row: Pick<Totals, "input" | "output">) => row.input + row.output;
 const byTokens = (a: Breakdown, b: Breakdown) => tokens(b) - tokens(a);
 
 function add(to: Aggregate, row: UsageModelTotals & Partial<RowDetails & Pick<UsageRow, "auth">>) {
@@ -64,17 +65,50 @@ function dailyBuckets(days: string[]) {
   return new Map(days.map(day => [day, { ...totals(), day, workers: 0, parts: new Map<string, Bucket>() }]));
 }
 
+// The hourly request covers just the current window. While the page is open, keep totals
+// for completed hours that roll out of it. Never compare a partial window or a gap.
+export type PastHour = UsageModelTotals & { hour: string; workers: Set<string> };
+export function pastHours(past: PastHour[], last: UsageReport, current: UsageReport): PastHour[] {
+  const first = current.days[0]!;
+  if (first === last.days[0]) return past;
+  // A repeated local hour is a single bucket. Its totals cannot be split across windows.
+  if (current.days.length !== 24 || last.days.length !== 24) return [];
+  const expired = new Map(last.days.slice(0, -1).filter(h => h < first)
+    .map(hour => [hour, { ...totals(), hour, workers: new Set<string>() }]));
+  for (const row of last.rows) {
+    const part = expired.get(row.day);
+    if (part) add(part, row);
+  }
+  for (const agent of last.agents) if (agent.role === "worker") {
+    for (const hour of Object.keys(agent.byDay ?? {})) expired.get(hour)?.workers.add(agent.agent);
+  }
+  const buckets = [...past, ...expired.values()].slice(-24);
+  let next = Date.parse(first + ":00Z");
+  for (let i = buckets.length - 1; i >= 0; i--) {
+    next -= 3_600_000;
+    if (Date.parse(buckets[i]!.hour + ":00Z") !== next) return buckets.slice(i + 1);
+  }
+  return buckets;
+}
+
 export interface Source {
   workspace: string;
   report: UsageReport;
   history?: UsageReport;
+  past?: PastHour[];
 }
 
 // The larger report ends today too. Take exactly the preceding window, even for 30 → 90.
 function previous(sources: Source[]) {
   const result = totals();
   let workers: number | undefined = 0;
-  for (const { report, history } of sources) {
+  for (const { report, history, past } of sources) {
+    if (report.unit === "hour") {
+      if (past?.length !== 24) return;
+      for (const hour of past) add(result, hour);
+      if (workers !== undefined) workers += new Set(past.flatMap(h => [...h.workers])).size;
+      continue;
+    }
     const n = report.days.length;
     if (!history || history.days.length < 2 * n || history.days.at(-1) !== report.days.at(-1)) return;
     const days = new Set(history.days.slice(-2 * n, -n));
@@ -198,13 +232,13 @@ export function sectionTrends(rows: Breakdown[], days: string[], limit = rows.le
     series: [...series].map(([key, part]) => ({ ...part, key, color: part.color ?? "var(--sub)" })),
   };
 }
-export const unpriced = (row: Totals) => row.turns > 0 && row.unpricedTurns === row.turns;
+export const unpriced = (row: UsageModelTotals) => row.turns > 0 && row.unpricedTurns === row.turns;
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const short = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 export const compact = (value: number) => short.format(value);
 export const count = (value: number) => value.toLocaleString("en-US");
 export const money = (value: number) => value > 0 && value < 0.01 ? "<$0.01" : usd.format(value);
-export const estimated = (row: Totals) => unpriced(row) ? "unknown" : money(row.costUsd);
+export const estimated = (row: UsageModelTotals) => unpriced(row) ? "unknown" : money(row.costUsd);
 export function costSource(row: Totals) {
   const cli = row.cliCostTurns;
   if (cli === undefined || !row.turns || unpriced(row)) return "";
@@ -214,7 +248,9 @@ export function costSource(row: Totals) {
   return `${count(cli)} CLI · ${count(fromRates)} from rates`;
 }
 const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
-export const dateLabel = (day: string) => date.format(new Date(day));
+// Hour keys are already local to the daemon. A browser in a different time zone must not shift them.
+export const hourly = (days: string[]) => days[0]?.includes("T");
+export const dateLabel = (day: string) => date.format(new Date(day.slice(0, 10))) + (day.includes("T") ? " " + day.slice(11) + ":00" : "");
 const percent = new Intl.NumberFormat("en-US", { style: "percent", maximumFractionDigits: 1, signDisplay: "exceptZero" });
 export function change(value: number, old?: number) {
   if (old === undefined) return "";

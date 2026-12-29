@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { UsageAgent, UsageReport, UsageRow } from "../../src/daemon/protocol";
-import { change, costSource, estimated, money, sectionTrends, sorted, summarize, tokens, wider } from "./usage";
+import { change, costSource, estimated, money, pastHours, sectionTrends, sorted, summarize, tokens, wider } from "./usage";
 
 const days = Array.from({ length: 30 }, (_, i) => "2026-06-" + String(i + 1).padStart(2, "0"));
 const row: UsageRow = {
@@ -148,4 +148,22 @@ test("worker charts keep each workspace and project distinct, folding only the r
   expect(chart.days.at(-1)!.parts.get("other")!.turns).toBe(4);
   expect(chart.days.at(-1)!.turns).toBe(24);
   expect(sectionTrends([{ ...summary.agents[0]!, byDay: undefined }], dates)).toBeUndefined();
+});
+
+test("hourly comparisons use only complete consecutive hours seen in this tab", () => {
+  function hours(from: number): UsageReport {
+    const keys = Array.from({ length: 24 }, (_, i) => new Date(Date.UTC(2026, 5, 1, i + from)).toISOString().slice(0, 13));
+    return {
+      ...report(7, []), unit: "hour", days: keys, rows: keys.map(day => ({ ...row, day })),
+      agents: [{ ...agent, byDay: Object.fromEntries(keys.map(day => [day, agent.byModel.base!])) }],
+    };
+  }
+  const first = hours(0), middle = hours(12), current = hours(24);
+  const partial = pastHours([], first, middle);
+  expect(partial.length).toBe(12);
+  expect(pastHours([], first, current)).toEqual([]);
+  const past = pastHours(partial, middle, current);
+  expect(summarize([{ workspace: "", report: current, past }], "model").previous)
+    .toMatchObject({ turns: 48, workers: 1, input: 2400 });
+  expect(summarize([{ workspace: "", report: current, past: partial }], "model").previous).toBeUndefined();
 });
