@@ -127,7 +127,7 @@ Other programs and web pages on the same machine can reach loopback too.
 - A WebSocket frame may be at most 1 MiB.
 - The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply`,
   `intake_refresh`, `queue_add`, `queue_move`, `plan_start`, `plan_done`, `history_before`, `usage`, `workers`,
-  `worker` and `worker_history`. Anything else (for example `shutdown` or grants) gets an error and is not passed on. The server checks the field types first; the daemon checks the rest.
+  `worker`, `worker_history`, `limits`, `burn` and `machine`. Anything else (for example `shutdown` or grants) gets an error and is not passed on. The server checks the field types first; the daemon checks the rest.
 
 Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file
 alone cannot log in. Delete the file and restart the daemon to end all sessions.
@@ -237,6 +237,10 @@ The page asks for model usage with `{ type: "usage", days?: 7 | 14 | 30 | 90 }` 
 turns, tokens and estimated cost per day, model, use, role and project, workers per day, and totals by model
 and by day for each agent. See "Model usage" in `daemon.md`. `bun run mock:web` serves 90 days of invented usage.
 `{ type: "usage", hours: 24 }` asks for the last 24 hours, by hour.
+
+`{ type: "limits" }`, `{ type: "burn" }` and `{ type: "machine" }` ask for the limit forecast, the use of the last hour
+and the computer's stats. See "Limits and forecast", "Burn rate" and "Machine stats" in `daemon.md`. The mock server has
+invented data for all three.
 
 ## Grouped pages
 

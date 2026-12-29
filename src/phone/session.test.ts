@@ -366,16 +366,17 @@ describe("phone session messages", () => {
     send({ type: "shutdown" });
     send({ type: "web_login" });
     send({ type: "tool_call", id: "1", name: "x", arguments: {} });
-    // The web page may ask for worker history, a phone may not.
+    // The web page may ask for worker history and the insights, a phone may not.
     send({ type: "workers" });
     send({ type: "worker", key: "a" });
     send({ type: "worker_history", key: "a" });
+    for (const type of ["limits", "burn", "machine"] as const) send({ type });
     send({ type: "history_before", agent: "orch" });
     await Bun.sleep(20);
     expect(got.map((m) => m.type)).toEqual(["status", "history_before"]);
     const r = replies();
     expect(r.filter((m) => m.type === "error").map((m) => (m as { message: string }).message)).toEqual([
-      ...Array(6).fill("not allowed from a phone"), "before must be a string",
+      ...Array(9).fill("not allowed from a phone"), "before must be a string",
     ]);
   });
 

@@ -425,8 +425,8 @@ describe("web server", () => {
   });
 
   test("worker history and the 24-hour usage are passed on; bad fields are refused here", () => {
-    for (const type of ["workers", "worker", "worker_history"]) expect(WEB_ALLOWED.has(type)).toBe(true);
-    for (const m of [{ type: "workers" }, { type: "worker", key: "a" }, { type: "worker_history", key: "a", before: "x", limit: 5 }, { type: "usage", hours: 24 }])
+    for (const type of ["workers", "worker", "worker_history", "limits", "burn", "machine"]) expect(WEB_ALLOWED.has(type)).toBe(true);
+    for (const m of [{ type: "limits" }, { type: "burn" }, { type: "machine" }, { type: "workers" }, { type: "worker", key: "a" }, { type: "worker_history", key: "a", before: "x", limit: 5 }, { type: "usage", hours: 24 }])
       expect(badFields(m)).toBeNull();
     for (const m of [{ type: "worker" }, { type: "worker", key: 5 }, { type: "worker_history" }, { type: "worker_history", key: "a", limit: 0 },
       { type: "worker_history", key: "a", limit: 1.5 }, { type: "worker_history", key: "a", before: 5 }, { type: "usage", hours: 12 }, { type: "usage", hours: 24, days: 7 }])

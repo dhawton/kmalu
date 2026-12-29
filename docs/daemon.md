@@ -32,6 +32,7 @@ kmalu plan start|done  start or end planning mode (see "Planning mode")
 | `metrics.jsonl` | One line per day: demand score and counts per project. Mode 0600. See "Metrics and demand". |
 | `usage.jsonl` | One line per finished turn: model, tokens, cost. No prompt text. Mode 0600. See "Model usage". |
 | `workers.jsonl` | One record per run of a worker or reviewer, with its brief. Mode 0600. See "Worker history". |
+| `limits.jsonl` | Readings of the limit windows of each subscription login. Mode 0600. See "Limits and forecast". |
 
 ## Agents
 
@@ -557,6 +558,77 @@ The web page has three requests:
 Totals count only the turns between the start and the close of the run. A `key` that matches no run gets `error`. The
 agent id for the file comes from the record, never from the request. A phone cannot send these requests. The shapes
 (`WorkerRecord`, `WorkersReport`, `WorkerDetail`) are in `src/daemon/protocol.ts`.
+
+### Worker task lists
+
+Some workers keep a task list in their own tool. kmalu reads it from the run's transcript and gives it as `tasks`: the
+items (`todo`, `doing`, `done`), `done`, `total` and the time of the last change. An open run has it in `live`; the
+`worker` answer has it for closed runs too. A run without a list has no `tasks`.
+
+| Tool | What kmalu reads |
+|---|---|
+| `TodoWrite` (Claude) | Each call has the whole list. The last one counts. |
+| `TaskCreate`, `TaskUpdate` (Claude) | One task per call. The id of a new task is in the tool's result ("Task #1 created successfully"). An id that comes back starts a new list. |
+| `update_plan` (Codex) | Codex sends its plan as `turn/plan/updated`. kmalu writes it to the transcript as a call of `update_plan` with the whole plan. |
+
+Claude Code decides if a session has its list tools. Some versions do not give them to a session without a terminal: then
+the worker keeps no list. Texts are cut at 200 characters, and text that looks like a key is masked. The daemon reads
+the file of an open run once, and then only the bytes that were added.
+
+## Limits and forecast
+
+The daemon keeps readings of each subscription login's limit windows (for example 5 hours and 1 week) in
+`.kmalu/limits.jsonl` (mode 0600), at most one per minute and login. At start, readings older than 35 days are dropped.
+
+| Backend | Source |
+|---|---|
+| Codex | `account/rateLimits/read` at each health check, and `account/rateLimits/updated` during a turn. Only the plan's own limit: a model with a limit of its own is left out. |
+| Claude | `unifiedWindows` in the `rate_limit_event` of a turn. The health check (`claude auth status`) has no limits, so there is no reading before the first turn. A rejected request means 100% for the window it names. |
+| OpenCode | None. The login is listed with a `note` and no windows. |
+
+An API key has no limit window and is not listed. `{ type: "limits" }` gives `{ type: "limits", limits }`. Per window:
+
+- `pacePercent`: what an even use would have reached now.
+- `percentPerHour`: the last reading minus the first one, over the readings of the last 3 hours, or since the window
+  began if that is shorter. It needs two readings at least 10 minutes apart, because providers round to whole percents.
+- `projectedPercent`: the last reading plus that rate until the reset. `runsOutAt`: when it reaches 100%, if that is
+  before the reset.
+- `risk`: `exhausted` (100% used), `over` (projected 100% or more), `tight` (85% or more), `ok`, or `unknown` (not
+  enough readings, or the window has reset and no reading came since).
+- `history`: the readings since the window began, at most 200.
+
+A reset starts a new history. A provider can report a wrong window for a moment, so a reading with another reset time
+(more than 10 minutes off) or with less use (more than 2 points) waits for a second one that agrees. Until then the
+report keeps the old window. A window at 0% may move its reset time.
+
+## Burn rate
+
+`{ type: "burn" }` gives `{ type: "burn", burn }`: the projects and the worker runs that finished a turn in the last 60
+minutes, from `usage.jsonl`. A turn that still runs is not in it. The window is one hour, so the sums are rates per hour.
+
+- `tokensPerHour` has all tokens, cache reads too. `costPerHour` adds only the priced turns; `unpricedTurns` counts the
+  rest. Without a priced turn there is no cost.
+- `limits`: the row's part of each limit window's `percentPerHour`. It is an estimate: the rate is shared by the cost of
+  each row's turns on that login, or by tokens when one of the turns has no price.
+- The orchestrator has no worker row. Its turns are in the project row with the key "".
+- Project rows and worker rows show the same turns. Do not add them up.
+
+## Machine stats
+
+While it runs, the daemon samples the computer once a minute: CPU, memory, the disk of the workspace and the load. It
+keeps 24 hours in memory as 5-minute averages; a restart starts again. `{ type: "machine" }` gives
+`{ type: "machine", machine }`: `host`, `now` and `history`. There is no `now` in the first seconds, or when reading fails.
+
+| Value | Linux | macOS |
+|---|---|---|
+| CPU | Change of the CPU times between two samples. | The same. |
+| Memory | `/proc/meminfo`: total minus available. | `vm_stat`: programs, wired and compressed. The file cache does not count. |
+| Disk | Used part, as `df` counts it. | The same, for the whole APFS container. |
+| Power | Not given: the system lets only root read it. | `ioreg`, on laptops. |
+| Temperature | The CPU's zone in `/sys/class/thermal`, if there is one. | Not given: it needs root. |
+
+A value that the system does not give is left out. A phone cannot ask for `limits`, `burn` or `machine`. The shapes are
+in `src/daemon/protocol.ts`.
 
 ## Health and covered escalation
 

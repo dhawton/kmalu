@@ -114,7 +114,7 @@ Away from the LAN it goes through the relay pipe (see "Relay pipe"). Both carry 
 - The daemon signs the handshake with the web listener's TLS key: the ACME, own or self-signed key, the one in use
   now. Phone sessions need a LAN page, also for the relay pipe. The key must be EC P-256 or P-384.
 - After the handshake the phone is a view client. It may send what the web page may send, plus `history_before`
-  and `grant_confirm`, but not worker history (`workers`, `worker`, `worker_history`). Never `shutdown`, `restart`, `web_login` or tool messages. It cannot authorize the
+  and `grant_confirm`, but not worker history (`workers`, `worker`, `worker_history`) or the insights (`limits`, `burn`, `machine`). Never `shutdown`, `restart`, `web_login` or tool messages. It cannot authorize the
   orchestrator's restart tool. The separate phone action below runs only within the sealed session.
 - The phone talks to its own workspace only, not to the grouped workspaces of the web page.
 - Views show "Phone '<name>' connected (LAN)" or "(relay)" when a session opens, and "disconnected" when it ends.
