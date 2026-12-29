@@ -2,12 +2,13 @@
 import { computed, ref } from "vue";
 import { count, sorted, tokens, type Breakdown, type Column, type Summary } from "./usage";
 import Icon from "./Icon.vue";
+import UsageTrends from "./UsageTrends.vue";
 import UsageModelDetails from "./UsageModelDetails.vue";
 import ProjectLink from "./ProjectLink.vue";
 import UsageEstimate from "./UsageEstimate.vue";
 import WorkspaceTag from "./WorkspaceTag.vue";
 
-const props = defineProps<{ title: string; label: "Model" | "Project" | "Worker"; rows: Breakdown[] }>();
+const props = defineProps<{ title: string; label: "Model" | "Project" | "Worker"; rows: Breakdown[]; days: string[] }>();
 defineEmits<{ trends: [model: string] }>();
 const open = ref(new Set<string>());
 function toggle(name: string) {
@@ -37,6 +38,7 @@ function sort(key: Column) {
     <div class="sectionhead">
       <h2><Icon class="sub" :name="label === 'Worker' ? 'people' : label === 'Project' ? 'layers' : 'star'" :size="19" />{{ title }}</h2>
     </div>
+    <UsageTrends v-if="rows.length && days" :title="title" :rows="ordered" :days="days" :limit="label === 'Worker' ? 10 : undefined" />
     <div v-if="!rows.length" class="panel empty">No workers in this range</div>
     <div v-else class="panel tablewrap usage-table">
       <table :aria-label="title">

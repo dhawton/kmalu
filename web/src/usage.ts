@@ -1,8 +1,9 @@
-import type { UsageDays, UsageReport, UsageRow } from "../../src/daemon/protocol";
+import type { UsageDays, UsageModelTotals, UsageReport, UsageRow } from "../../src/daemon/protocol";
 
 export const ranges: UsageDays[] = [7, 14, 30, 90];
-const palette = ["mint", "purple", "blue", "amber", "cyan", "red", "sub"];
-const color = (i: number) => palette[i] ? `var(--${palette[i]})` : `hsl(${i * 137.5} 60% 55%)`;
+const palette = ["mint", "purple", "blue", "amber", "cyan", "red"];
+const color = (i: number) => palette[i] ? `var(--${palette[i]})`
+  : `light-dark(hsl(${i * 137.5} 65% 36%), hsl(${i * 137.5} 75% 73%))`;
 export const groups = { model: "Model", use: "Use", project: "Project", role: "Role" };
 export type Group = keyof typeof groups;
 const uses = new Map(Object.entries({
@@ -22,25 +23,28 @@ type Aggregate = ReturnType<typeof totals>;
 // The daemon reports reasoning and the cost source per row, but not per agent.
 type RowDetails = Pick<UsageRow, "reasoning" | "cliCostTurns">;
 export type Totals = Omit<Aggregate, keyof RowDetails> & Partial<RowDetails>;
-export type Breakdown = Totals & { name: string; workspace?: string; project?: string; models?: string[]; use?: string };
+export type Breakdown = Totals & {
+  name: string; workspace?: string; project?: string; models?: string[]; use?: string;
+  byDay?: Record<string, UsageModelTotals>; color?: string;
+};
 export type Column = "name" | "use" | "input" | "output" | "cacheRead" | "cacheWrite" | "turns" | "costUsd";
 export const tokens = (row: Totals) => row.input + row.output;
 const byTokens = (a: Breakdown, b: Breakdown) => tokens(b) - tokens(a);
 
-function add(to: Aggregate, row: UsageRow) {
+function add(to: Aggregate, row: UsageModelTotals & Partial<RowDetails & Pick<UsageRow, "auth">>) {
   to.input += row.input;
   to.output += row.output;
-  to.reasoning += row.reasoning;
+  to.reasoning += row.reasoning ?? 0;
   to.cacheRead += row.cacheRead;
   to.cacheWrite += row.cacheWrite;
   to.turns += row.turns;
   to.costUsd += row.costUsd;
-  to.cliCostTurns += row.cliCostTurns;
+  to.cliCostTurns += row.cliCostTurns ?? 0;
   to.unpricedTurns += row.unpricedTurns;
   to.login ||= row.auth === "login";
 }
 
-type Bucket = Breakdown & Aggregate;
+type Bucket = Omit<Breakdown, "byDay"> & Aggregate & { byDay?: Record<string, Aggregate> };
 function bucket(map: Map<string, Bucket>, key: string, name: string, workspace?: string) {
   let item = map.get(key);
   if (!item) {
@@ -48,6 +52,16 @@ function bucket(map: Map<string, Bucket>, key: string, name: string, workspace?:
     map.set(key, item);
   }
   return item;
+}
+
+function addWithDay(to: Bucket, row: UsageRow) {
+  add(to, row);
+  const days = to.byDay ??= {};
+  add(days[row.day] ??= totals(), row);
+}
+
+function dailyBuckets(days: string[]) {
+  return new Map(days.map(day => [day, { ...totals(), day, workers: 0, parts: new Map<string, Bucket>() }]));
 }
 
 export interface Source {
@@ -84,8 +98,7 @@ export function summarize(sources: Source[], group: Group, trendModel = "") {
   }>();
   const projects = new Map<string, Bucket>();
   const agents: Breakdown[] = [];
-  const daily = new Map(sources[0]?.report.days.map(day =>
-    [day, { ...totals(), day, workers: 0, parts: new Map<string, Bucket>() }]));
+  const daily = dailyBuckets(sources[0]?.report.days ?? []);
   const series = new Map<string, Bucket>();
   let workers = 0;
   for (const { workspace, report } of sources) {
@@ -95,14 +108,14 @@ export function summarize(sources: Source[], group: Group, trendModel = "") {
     for (const row of report.rows) {
       const project = workspace + "\0" + row.project;
       add(total, row);
-      add(bucket(projects, project, row.project, workspace), row);
+      addWithDay(bucket(projects, project, row.project, workspace), row);
       let model = models.get(row.model);
       if (!model) {
         model = { total: { ...totals(), name: row.model }, uses: new Map(), projects: new Map(), agents: [] };
         models.set(row.model, model);
       }
       const work = row.work ?? "";
-      add(model.total, row);
+      addWithDay(model.total, row);
       add(bucket(model.uses, work, useLabel(work)), row);
       add(bucket(model.projects, project, row.project || "Other", workspace), row);
       (row.auth === "login" ? logins : apiKeys).add([row.role, row.project, row.model].join("\0"));
@@ -136,6 +149,13 @@ export function summarize(sources: Source[], group: Group, trendModel = "") {
     workers += active.size;
   }
   const keys = [...series.keys()].sort((a, b) => tokens(series.get(b)!) - tokens(series.get(a)!));
+  // Assign colors before sorting the tables or filtering the main trends.
+  const modelRows = [...models.values()].map(m => m.total);
+  for (const rows of [modelRows, [...projects.values()], [...agents]]) {
+    rows.sort(byTokens).forEach((row, i) => row.color = color(i));
+  }
+  const seriesColor = (key: string, i: number) =>
+    (group === "model" ? models.get(key)?.total.color : group === "project" ? projects.get(key)?.color : undefined) ?? color(i);
   return {
     total: { ...total, workers }, previous: previous(sources),
     models: [...models.values()].map(model => ({
@@ -147,12 +167,37 @@ export function summarize(sources: Source[], group: Group, trendModel = "") {
       },
     })),
     projects: [...projects.values()], agents,
-    days: [...daily.values()], series: keys.map((key, i) => ({ key, color: color(i), ...series.get(key)! })),
+    days: [...daily.values()], series: keys.map((key, i) => ({ ...series.get(key)!, key, color: seriesColor(key, i) })),
   };
 }
 
 export type Summary = ReturnType<typeof summarize>;
 export type Daily = Summary["days"][number];
+export type Series = Pick<Summary["series"][number], "key" | "name" | "workspace" | "color" | "turns" | "unpricedTurns">;
+
+// Use the table order for both plots. Keep the remaining workers in the daily totals.
+export function sectionTrends(rows: Breakdown[], days: string[], limit = rows.length) {
+  const daily = dailyBuckets(days);
+  const series = new Map<string, Bucket>();
+  for (const [i, row] of rows.entries()) {
+    if (!row.byDay) return;
+    const other = i >= limit;
+    const key = other ? "other" : JSON.stringify([row.workspace, row.name, row.project]);
+    const name = row.project === undefined ? row.name || "Other" : row.name + " / " + (row.project || "Other");
+    const part = bucket(series, key, other ? "Other" : name, other ? undefined : row.workspace);
+    part.color = other ? "var(--muted)" : row.color;
+    for (const [date, amounts] of Object.entries(row.byDay)) {
+      const day = daily.get(date)!;
+      add(day, amounts);
+      add(part, amounts);
+      add(bucket(day.parts, key, part.name, part.workspace), amounts);
+    }
+  }
+  return {
+    days: [...daily.values()],
+    series: [...series].map(([key, part]) => ({ ...part, key, color: part.color ?? "var(--sub)" })),
+  };
+}
 export const unpriced = (row: Totals) => row.turns > 0 && row.unpricedTurns === row.turns;
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const short = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });

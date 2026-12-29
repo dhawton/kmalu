@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { UsageAgent, UsageReport, UsageRow } from "../../src/daemon/protocol";
-import { change, costSource, estimated, money, sorted, summarize, tokens, wider } from "./usage";
+import { change, costSource, estimated, money, sectionTrends, sorted, summarize, tokens, wider } from "./usage";
 
 const days = Array.from({ length: 30 }, (_, i) => "2026-06-" + String(i + 1).padStart(2, "0"));
 const row: UsageRow = {
@@ -114,4 +114,38 @@ test("model details rank all roles on that model alone and keep same-named proje
     ["r1", "Review", "one", 400], ["r1", "Review", "two", 400], ["w1", "Build", "one", 120], ["w1", "Build", "two", 120],
   ]);
   expect(summary.agents.map(r => [r.name, r.use, tokens(r)])).toEqual([["w1", "Build", 10120], ["w1", "Build", 10120]]);
+});
+
+test("section charts follow table order and keep full totals and legend colors when trends are filtered", () => {
+  const sources = [{ workspace: "one", report: report(7, [
+    row, { ...row, model: "big", project: "tools", input: 800, costUsd: 0, unpricedTurns: 2 },
+    { ...row, project: "tools", day: days[28]! },
+  ]) }];
+  const summary = summarize(sources, "model", "base");
+  const dates = summary.days.map(d => d.day);
+  const model = sectionTrends(sorted(summary.models, "name", true), dates)!;
+  expect(model.series.map(s => s.name)).toEqual(["base", "big"]);
+  expect(model.series[0]!.color).toBe(summary.series[0]!.color);
+  expect(model.series.map(tokens)).toEqual([240, 820]);
+  expect(model.days[0]!.turns).toBe(0);
+  expect(model.days.at(-1)).toMatchObject({ input: 900, output: 40, costUsd: 0.1, unpricedTurns: 2 });
+  expect(estimated(model.days.at(-1)!.parts.get(model.series[1]!.key)!)).toBe("unknown");
+  const projects = sectionTrends(summary.projects, dates)!;
+  expect(projects.series.map(tokens)).toEqual([120, 940]);
+  expect(projects.series[1]!.color).toBe(summarize(sources, "project").series[0]!.color);
+  expect(projects.days.map(tokens)).toEqual(model.days.map(tokens));
+});
+
+test("worker charts keep each workspace and project distinct, folding only the remaining workers into Other", () => {
+  const workers = Array.from({ length: 6 }, (_, i) => ({ ...agent, project: "p" + i }));
+  const data = report(7, [row], [...workers, { ...agent, agent: "r", role: "reviewer" }]);
+  const summary = summarize(["one", "two"].map(workspace => ({ workspace, report: data })), "role");
+  const dates = summary.days.map(d => d.day);
+  const chart = sectionTrends(summary.agents, dates, 10)!;
+  expect(chart.series).toHaveLength(11);
+  expect(chart.series.at(-1)).toMatchObject({ name: "Other", turns: 4, input: 200, output: 40, costUsd: 0.2 });
+  expect(chart.days.at(-1)!.parts.size).toBe(11);
+  expect(chart.days.at(-1)!.parts.get("other")!.turns).toBe(4);
+  expect(chart.days.at(-1)!.turns).toBe(24);
+  expect(sectionTrends([{ ...summary.agents[0]!, byDay: undefined }], dates)).toBeUndefined();
 });

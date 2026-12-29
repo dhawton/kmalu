@@ -9,7 +9,7 @@ import UsageChart from "./UsageChart.vue";
 import UsageTable from "./UsageTable.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 
-const range = ref<UsageDays>(14);
+const range = ref<UsageDays>(7);
 const group = ref<Group>("model");
 const model = ref("");
 const trends = ref<HTMLElement>();
@@ -56,6 +56,7 @@ const report = computed(() => {
 watch(report, data => {
   if (data && model.value && !data.models.some(m => m.name === model.value)) model.value = "";
 });
+const dates = computed(() => report.value?.days.map(d => d.day) ?? []);
 const headings = { input: "Tokens in", output: "Tokens out", costUsd: "Estimated cost", turns: "Turns", workers: "Workers" };
 const metrics = computed(() => {
   if (!report.value) return [];
@@ -164,9 +165,9 @@ const metrics = computed(() => {
           </details>
         </div>
       </section>
-      <UsageTable title="By model" label="Model" :rows="report.models" @trends="showTrends" />
-      <UsageTable title="By project" label="Project" :rows="report.projects" />
-      <UsageTable title="Top workers" label="Worker" :rows="report.agents" />
+      <UsageTable :days="dates" title="By model" label="Model" :rows="report.models" @trends="showTrends" />
+      <UsageTable :days="dates" title="By project" label="Project" :rows="report.projects" />
+      <UsageTable :days="dates" title="Top workers" label="Worker" :rows="report.agents" />
     </template>
   </div>
 </template>

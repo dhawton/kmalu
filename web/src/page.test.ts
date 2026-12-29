@@ -160,13 +160,19 @@ test("Usage shows the requested range, loading, empty and unpriced turns", async
   try {
     receive({ type: "status", agents: [], questions: [] });
     expect(await render()).toContain("Loading usage");
-    const usage = mockUsage(14);
+    const now = new Date(2026, 11, 29, 12).getTime();
+    const usage = mockUsage(7, now);
     receive({ type: "usage", usage: { ...usage, rows: [], agents: [] } });
     expect(await render()).toContain("No usage recorded");
     receive({ type: "usage", usage });
-    receive({ type: "usage", usage: mockUsage(30) });
+    receive({ type: "usage", usage: mockUsage(14, now) });
     const html = await render();
-    expect(html).toContain("vs. previous 14 days");
+    expect(html).toContain('aria-pressed="true">7 days');
+    expect(html).toContain("vs. previous 7 days");
+    for (const section of ["By model", "By project", "Top workers"]) {
+      expect(html).toContain('aria-label="' + section + ' · Tokens in + out by day"');
+      expect(html).toContain('aria-label="' + section + ' · Estimated cost by day"');
+    }
     expect(html).toContain("CLI reported · at API prices");
     expect(html).toContain("From rates");
     expect(html).toContain(" reasoning</div>");
