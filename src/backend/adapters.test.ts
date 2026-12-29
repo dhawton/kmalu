@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync, sym
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { workerPolicy } from "../grants/policy";
-import { ClaudeBackend } from "./claude";
-import { CodexBackend, failure as codexFailure } from "./codex";
+import { ClaudeBackend, claudeLimits } from "./claude";
+import { CodexBackend, codexLimits, failure as codexFailure } from "./codex";
 import { OpencodeBackend } from "./opencode";
 import { FakeBackend } from "./fake";
 import { goBuildCache, WORKER_HOSTS, type WorkerAccess } from "./process";
@@ -46,6 +46,41 @@ test("Codex declines edits and commands, reports each once and defers retries", 
       message: "This content was flagged for possible cybersecurity risk." }]);
     expect(await collect(b, "crash")).toMatchObject([{ type: "error", reason: "crash" }]);
   } finally { await b.stop(); }
+});
+
+test("Codex: the plan is a tool call, and a turn keeps the plan's own limit windows", async () => {
+  const b = new CodexBackend(spec);
+  try {
+    await b.start(opts);
+    const events = await collect(b, "plan");
+    expect(events.map(e => e.type)).toEqual(["tool_call", "tool_result", "turn_end"]);
+    expect(events[0]).toMatchObject({ name: "update_plan", input: { plan: [{ step: "Read", status: "completed" }, { step: "Write", status: "inProgress" }] } });
+    const week = { name: "week", minutes: 10080, usedPercent: 18, resetsAt: "2033-05-18T03:33:20.000Z" };
+    expect(b.limits()).toEqual([week]);
+    await collect(b, "usage");
+    expect(b.limits()).toEqual([]);
+    expect(codexLimits({ primary: { usedPercent: 3, windowDurationMins: 300, resetsAt: null }, secondary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 2000000000 } }))
+      .toEqual([{ name: "5h", minutes: 300, usedPercent: 3 }, week]);
+    for (const none of [undefined, {}, { primary: { usedPercent: 3 } }]) expect(codexLimits(none)).toEqual([]);
+  } finally { await b.stop(); }
+});
+
+test("Claude: a turn keeps the limit windows of its rate_limit_event", async () => {
+  const b = new ClaudeBackend(claude);
+  try {
+    await b.start(opts);
+    await collect(b, "limits");
+    expect(b.limits()).toEqual([
+      { name: "5h", minutes: 300, usedPercent: 12.5, resetsAt: "2030-03-17T17:46:40.000Z" },
+      { name: "week", minutes: 10080, usedPercent: 1, resetsAt: "2033-05-18T03:33:20.000Z" },
+    ]);
+    await collect(b, "ok");
+    expect(b.limits()).toEqual([]);
+  } finally { await b.stop(); }
+  // A rejected request names the window that is used up.
+  expect(claudeLimits({ status: "rejected", rateLimitType: "five_hour", resetsAt: 2000000000, unifiedWindows: { five_hour: { utilization: 0.99, resetsAt: 2000000000 }, new_kind: { utilization: 0.5 } } }))
+    .toEqual([{ name: "5h", minutes: 300, usedPercent: 100, resetsAt: "2033-05-18T03:33:20.000Z" }, { name: "new_kind", usedPercent: 50 }]);
+  for (const none of [undefined, { status: "allowed" }, { status: "rejected" }, { status: "rejected", rateLimitType: "overage" }]) expect(claudeLimits(none)).toEqual([]);
 });
 
 test("Codex content refusals: the code or the words, and nothing wider", () => {

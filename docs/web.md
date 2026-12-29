@@ -127,7 +127,7 @@ Other programs and web pages on the same machine can reach loopback too.
 - A WebSocket frame may be at most 1 MiB.
 - The browser may send only `status`, `subscribe`, `unsubscribe`, `input`, `interrupt`, `user_reply`,
   `intake_refresh`, `queue_add`, `queue_move`, `plan_start`, `plan_done`, `history_before`, `usage`, `workers`,
-  `worker` and `worker_history`. Anything else (for example `shutdown` or grants) gets an error and is not passed on. The server checks the field types first; the daemon checks the rest.
+  `worker`, `worker_history`, `limits`, `burn` and `machine`. Anything else (for example `shutdown` or grants) gets an error and is not passed on. The server checks the field types first; the daemon checks the rest.
 
 Sessions are in `.kmalu/web-sessions.json` (mode 0600). The file holds only the SHA-256 of each cookie, so the file
 alone cannot log in. Delete the file and restart the daemon to end all sessions.
@@ -258,6 +258,10 @@ The list and open runs refresh every 30 seconds. Closed runs stay as loaded.
 The page asks for `workers`, then `worker` by run key for the turn data. It reads `worker_history` by the
 same key, with `before` set to the oldest time on screen for earlier entries. The key includes the start
 time, so two runs of the same agent have separate links. `bun run mock:web` serves sample runs and usage.
+
+`{ type: "limits" }`, `{ type: "burn" }` and `{ type: "machine" }` ask for the limit forecast, the use of the last hour
+and the computer's stats. See "Limits and forecast", "Burn rate" and "Machine stats" in `daemon.md`. The mock server has
+invented data for all three.
 
 ## Grouped pages
 

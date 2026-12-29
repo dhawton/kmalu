@@ -7,7 +7,7 @@ import { ClaudeBackend } from "../backend/claude";
 import { CodexBackend } from "../backend/codex";
 import { OpencodeBackend } from "../backend/opencode";
 import type { WorkerAccess } from "../backend/process";
-import type { Backend, McpServerSpec, ModelSpec, Role, TurnUsage } from "../backend/types";
+import type { Backend, Health, LimitReading, McpServerSpec, ModelSpec, Role, TurnUsage } from "../backend/types";
 import { Grants } from "../grants/service";
 import { Bus, BusError, HashLog, holdLock, ORCH, USER, type BusEvent, type Message } from "../bus";
 import { expandPath, type Config } from "../config";
@@ -40,8 +40,12 @@ import { ghSource, Intake, prStates, type IntakeSource } from "../intake";
 import { MetricsTracker } from "../metrics/metrics";
 import { UsageLog, usageRange } from "../usage/log";
 import { turnCost } from "../usage/prices";
+import { burnReport } from "../usage/burn";
+import { LimitLog, type Login } from "../limits/limits";
+import { Machine, systemReader, type MachineReader } from "../machine/machine";
 import { WorkerLog, type WorkerRun } from "../workers/log";
 import { doing, historyPage, isStep, listRuns, runEntries, workerDetail, workersReport, type Live, type RunView } from "../workers/report";
+import { TaskReader } from "../workers/tasks";
 import { Devices } from "../phone/devices";
 import { NAME, pairUrl, Pairing } from "../phone/pair";
 
@@ -90,6 +94,8 @@ export interface DaemonOptions {
   metricsNow?: () => number;
   /** Runs a delayed metrics push. Default: setTimeout. */
   metricsLater?: (fn: () => void, ms: number) => () => void;
+  /** Reads CPU, memory and disk for the machine stats. Default: this computer. */
+  machineReader?: MachineReader;
 }
 
 interface SavedAgent {
@@ -214,6 +220,11 @@ export class Daemon {
   usage!: UsageLog;
   /** Runs of workers and reviewers, open and closed (`.kmalu/workers.jsonl`). */
   workers!: WorkerLog;
+  /** Task lists of the open runs, from their transcripts. */
+  private taskLists = new TaskReader();
+  /** Limit windows of the subscription logins (`.kmalu/limits.jsonl`). */
+  limits!: LimitLog;
+  private machine!: Machine;
 
   constructor(opts: DaemonOptions) {
     this.opts = opts;
@@ -435,6 +446,13 @@ export class Daemon {
     } catch (e) {
       console.error(`kmalu daemon: worker log: ${(e as Error).message}`);
     }
+    this.limits = new LimitLog(join(this.dir, "limits.jsonl"), this.opts.metricsNow, (line) => console.error(line));
+    try {
+      this.limits.load();
+    } catch (e) {
+      console.error(`kmalu daemon: limit log: ${(e as Error).message}`);
+    }
+    this.machine = new Machine(this.opts.machineReader ?? systemReader(this.config.dir));
 
     const saved = this.loadState();
     if (!saved.agents.some((a) => a.id === ORCH)) {
@@ -492,6 +510,7 @@ export class Daemon {
     const retry = this.opts.retryFailedMs ?? 60_000;
     if (retry > 0) this.retryTimer = setInterval(() => this.retryFailed(), retry);
     this.intake.start();
+    this.machine.start();
   }
 
   // ---- intake -----------------------------------------------------------------------------------------------------
@@ -550,6 +569,7 @@ export class Daemon {
     clearInterval(this.retryTimer);
     clearInterval(this.metricsTimer);
     this.intake?.stop();
+    this.machine?.stop();
     this.metrics?.stop();
     try {
       const reviewsStopped = this.host?.stopAll();
@@ -783,9 +803,10 @@ export class Daemon {
   /** One line in the usage log for a finished model turn. */
   private logUsage(
     who: { agent: string; role: Role; work: string; project: string },
-    turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number },
+    turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number; limits?: LimitReading[] },
   ) {
     const { spec, usage } = turn;
+    if (spec.auth.kind === "login") this.limits.add(spec, turn.limits);
     const cost = turnCost(usage, spec.model, this.config.models.roster[spec.key]?.price);
     this.usage.append({
       t: new Date().toISOString(), ...who,
@@ -1136,8 +1157,8 @@ export class Daemon {
 
   // ---- health -----------------------------------------------------------------------------------------------------
 
-  /** Check each backend once (installed, logged in, quota) and tell the router. */
-  async checkHealth(): Promise<void> {
+  /** The models of every chain, grouped by backend, provider and kind of login. */
+  private backendGroups(): ModelSpec[][] {
     const groups = new Map<string, ModelSpec[]>();
     const seen = new Set<string>();
     for (const chain of Object.keys(this.config.models.chains) as (keyof Config["models"]["chains"])[]) {
@@ -1149,15 +1170,26 @@ export class Daemon {
         groups.set(g, [...(groups.get(g) ?? []), c.spec]);
       }
     }
+    return [...groups.values()];
+  }
+
+  /** The subscription logins of the workspace. */
+  private subscriptions(): Login[] {
+    return this.backendGroups().flatMap(([s]) => (s!.auth.kind === "login" ? [{ backend: s!.backend, provider: s!.provider }] : []));
+  }
+
+  /** Check each backend once (installed, logged in, quota) and tell the router. */
+  async checkHealth(): Promise<void> {
     await Promise.all(
-      [...groups.values()].map(async (specs) => {
-        let h;
+      this.backendGroups().map(async (specs) => {
+        let h: Health;
         try {
           h = await (this.opts.backend ?? defaultBackend)(specs[0]!, "worker").health();
         } catch (e) {
-          h = { ok: false, reason: "crash" as const, detail: (e as Error).message };
+          h = { ok: false, reason: "crash", detail: (e as Error).message } satisfies Health;
         }
         const first = specs[0]!;
+        if (first.auth.kind === "login") this.limits.add(first, h.limits);
         this.health.set(`${first.backend}/${first.provider}`, {
           backend: first.backend,
           provider: first.provider,
@@ -1319,11 +1351,13 @@ export class Daemon {
     if (!a) return undefined;
     const tail = this.sessionTail(run.agent, isStep).filter((e) => e.ts >= run.started);
     const step = doing(tail);
+    const store = this.sessionStore(run.agent);
+    const tasks = store && this.taskLists.read(run, store);
     const lastActivity = a.lastActivity ?? tail.at(-1)?.ts;
     return {
       state: a.state, ...(a.detail ? { detail: a.detail } : {}),
       ...(a.model ? { model: { key: a.model.key, name: a.model.name, ...(a.model.effort ? { effort: a.model.effort } : {}) } } : {}),
-      ...(lastActivity ? { lastActivity } : {}), pending: a.pending, ...(step ? { doing: step } : {}),
+      ...(lastActivity ? { lastActivity } : {}), pending: a.pending, ...(step ? { doing: step } : {}), ...(tasks ? { tasks } : {}),
     };
   }
 
@@ -1332,12 +1366,13 @@ export class Daemon {
     const views = this.runViews();
     if (m.type === "workers") {
       const agents = this.status();
+      this.taskLists.keep(new Set(views.filter((v) => !v.run.closed).map((v) => v.run.key)));
       return { type: "workers", workers: workersReport(views, (run) => this.liveRun(run, agents)) };
     }
     const v = views.find((x) => x.run.key === m.key);
     if (!v) return null;
     const entries = runEntries(this.sessionStore(v.run.agent)?.read() ?? [], v);
-    if (m.type === "worker") return { type: "worker", worker: workerDetail(v, entries.length > 0, v.run.closed ? undefined : this.liveRun(v.run)) };
+    if (m.type === "worker") return { type: "worker", worker: workerDetail(v, entries, v.run.closed ? undefined : this.liveRun(v.run)) };
     return { type: "worker_history", key: v.run.key, ...historyPage(entries, m.before, m.limit), ...(m.before !== undefined ? { before: m.before } : {}) };
   }
 
@@ -1503,6 +1538,12 @@ export class Daemon {
         if ("error" in r) return fail(r.error);
         return c.send({ type: "usage", usage: this.usage.report(r.range) });
       }
+      case "limits":
+        return c.send({ type: "limits", limits: this.limits.report(this.subscriptions()) });
+      case "burn":
+        return c.send({ type: "burn", burn: burnReport(this.usage.lines(), this.runViews(), this.limits.report(this.subscriptions()), (this.opts.metricsNow ?? Date.now)()) });
+      case "machine":
+        return c.send({ type: "machine", machine: this.machine.report() });
       case "workers":
       case "worker":
       case "worker_history": {

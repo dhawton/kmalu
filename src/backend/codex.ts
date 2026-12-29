@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { childEnv, CliBackend, crash, output, RpcError, servers, Wire, type Failure, type WorkerAccess } from "./process";
-import type { Health, ModelSpec, SessionOptions, TurnUsage } from "./types";
+import { windowName, type Health, type LimitReading, type ModelSpec, type SessionOptions, type TurnUsage } from "./types";
 
 /**
  * OpenAI's safety filter refused the content, not the model or the account: the codexErrorInfo codes for that
@@ -42,6 +42,9 @@ export class CodexBackend extends CliBackend {
   private turnStart?: Breakdown;
   private requests: Breakdown[] = [];
   private error?: Failure;
+  /** The limit windows of this turn's last `account/rateLimits/updated`. */
+  private windows: LimitReading[] = [];
+  private plans = 0;
 
   constructor(
     spec: ModelSpec,
@@ -122,6 +125,7 @@ export class CodexBackend extends CliBackend {
     this.error = undefined;
     this.turnStart = this.total;
     this.requests = [];
+    this.windows = [];
     this.cancelling = false;
     this.denied.clear();
     try {
@@ -164,6 +168,16 @@ export class CodexBackend extends CliBackend {
     if (!this.active || (p?.threadId && p.threadId !== this.sessionId)) return;
     if (method === "turn/started" && !this.turnId) this.setTurn(p.turn.id);
     if (method === "item/agentMessage/delta") this.emit({ type: "text", text: p.delta });
+    if (method === "account/rateLimits/updated") {
+      const windows = codexLimits(p.rateLimits);
+      if (windows.length) this.windows = windows;
+    }
+    if (method === "turn/plan/updated") {
+      // The plan tool is not an item. In the transcript it is a call like any other.
+      const id = `plan-${p.turnId}-${++this.plans}`;
+      this.emit({ type: "tool_call", id, name: "update_plan", input: { ...(p.explanation ? { explanation: p.explanation } : {}), plan: p.plan } });
+      this.emit({ type: "tool_result", id, output: "Plan updated" });
+    }
     if (method === "thread/tokenUsage/updated") {
       if (p.tokenUsage?.last) this.requests.push(p.tokenUsage.last);
       if (p.tokenUsage?.total) this.total = p.tokenUsage.total;
@@ -191,6 +205,10 @@ export class CodexBackend extends CliBackend {
     }
   }
 
+  limits() {
+    return this.windows;
+  }
+
   async health(): Promise<Health> {
     let wire: Wire | undefined;
     let timer: Timer | undefined;
@@ -202,12 +220,13 @@ export class CodexBackend extends CliBackend {
       const { account } = await wire.call("account/read", {});
       if (!account) return { ok: false, reason: "auth" };
       const { rateLimits } = await wire.call("account/rateLimits/read", {}).catch(() => ({}));
+      const limits = codexLimits(rateLimits);
       const blocked = [rateLimits?.primary, rateLimits?.secondary].filter(w => w?.usedPercent >= 100);
       if (blocked.length) {
         const reset = Math.max(...blocked.map(w => w.resetsAt ?? 0));
-        return { ok: false, reason: "quota", resetsAt: reset ? new Date(reset * 1000) : undefined };
+        return { ok: false, reason: "quota", resetsAt: reset ? new Date(reset * 1000) : undefined, ...(limits.length ? { limits } : {}) };
       }
-      return { ok: true, detail: rateLimits ? undefined : "Quota unknown" };
+      return { ok: true, detail: rateLimits ? undefined : "Quota unknown", ...(limits.length ? { limits } : {}) };
     } catch {
       return { ok: false, reason: this.spec.auth.kind === "api_key" ? "auth" : "crash" };
     } finally {
@@ -215,6 +234,19 @@ export class CodexBackend extends CliBackend {
       await wire?.stop();
     }
   }
+}
+
+/**
+ * The windows of a Codex rate limit snapshot. Only the plan's own limit ("codex"; older versions give no id): models
+ * with a limit of their own have another id. A window without a length has no name, so it is left out.
+ */
+export function codexLimits(snapshot: any): LimitReading[] {
+  if ((snapshot?.limitId ?? "codex") !== "codex") return [];
+  return [snapshot?.primary, snapshot?.secondary].flatMap((w) => {
+    const minutes = num(w?.windowDurationMins);
+    if (minutes <= 0 || typeof w.usedPercent !== "number") return [];
+    return [{ name: windowName(minutes), minutes, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: new Date(w.resetsAt * 1000).toISOString() } : {}) }];
+  });
 }
 
 /** Codex's TokenUsageBreakdown. `inputTokens` has the cached input in it; `totalTokens` = input + output. */

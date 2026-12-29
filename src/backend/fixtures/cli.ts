@@ -141,6 +141,12 @@ for await (const line of console) {
       send({ type: "result", is_error: false });
       continue;
     }
+    if (message.content === "limits") {
+      send({ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 2000000000, rateLimitType: "seven_day",
+        unifiedWindows: { five_hour: { utilization: 0.125, resetsAt: 1900000000, status: "allowed" }, seven_day: { utilization: 0.01, resetsAt: 2000000000, status: "allowed" } } } });
+      send({ type: "result", is_error: false });
+      continue;
+    }
     if (message.content === "usage") {
       usageTurns++;
       const tokens = { input_tokens: 2, output_tokens: 93, cache_read_input_tokens: 25450, cache_creation_input_tokens: 10678 };
@@ -262,6 +268,11 @@ for await (const line of console) {
           for (const k of Object.keys(codexTotal) as (keyof typeof codexTotal)[]) codexTotal[k] += last[k];
           notify("thread/tokenUsage/updated", { threadId: sessionId, turnId: "turn", tokenUsage: { total: { ...codexTotal }, last, modelContextWindow: 475000 } });
         }
+        finish();
+      } else if (text === "plan") {
+        notify("turn/plan/updated", { threadId: sessionId, turnId: "turn", explanation: null, plan: [{ step: "Read", status: "completed" }, { step: "Write", status: "inProgress" }] });
+        notify("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: { usedPercent: 18, windowDurationMins: 10080, resetsAt: 2000000000 }, secondary: null } });
+        notify("account/rateLimits/updated", { rateLimits: { limitId: "other", primary: { usedPercent: 99, windowDurationMins: 10080, resetsAt: 2000000000 }, secondary: null } });
         finish();
       } else if (text === "wait") notify("item/agentMessage/delta", { delta: "start" });
       else if (text === "crash") process.exit(1);

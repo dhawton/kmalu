@@ -73,7 +73,7 @@ export interface PhoneRoutes {
 const MAX_PAIR_BODY = 64 * 1024;
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before", "usage", "workers", "worker", "worker_history"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before", "usage", "workers", "worker", "worker_history", "limits", "burn", "machine"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;

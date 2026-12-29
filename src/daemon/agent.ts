@@ -1,7 +1,7 @@
 // One agent's loop: pick the model at each turn edge, keep one backend session, run turns with same-model retry,
 // write the transcript, hand over to a new model when the router switches, and deliver bus messages at turn edges.
 import type { WorkerAccess } from "../backend/process";
-import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role, TurnUsage } from "../backend/types";
+import type { Backend, BackendEvent, LimitReading, McpServerSpec, ModelSpec, Role, TurnUsage } from "../backend/types";
 import { workerPolicy, type Grant } from "../grants/policy";
 import type { Bus } from "../bus";
 import { runTurn, type Assignment, type Candidate, type RetryPolicy, type Router, type SwitchRecord } from "../router";
@@ -33,7 +33,7 @@ export interface RunnerHost {
   /** The turn ended: close this agent's open permission questions. */
   dropPermissions?(agentId: string): void;
   /** A turn ended (done, interrupted, or failed for good on this model): for the usage log. */
-  usage?(runner: AgentRunner, turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number }): void;
+  usage?(runner: AgentRunner, turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number; limits?: LimitReading[] }): void;
   /** Writes the stored summary of old turns (checked at each turn edge, used in a hand-over). */
   summarizer?(runner: AgentRunner): ModelSummarizer | undefined;
 }
@@ -327,7 +327,7 @@ export class AgentRunner {
         }
         if (e.type === "turn_end" || (e.type === "error" && !e.willRetry)) {
           const turn = { spec: c.spec, stop: e.type === "error" ? "error" as const : e.stopReason, ms: Date.now() - started,
-            ...(e.type === "turn_end" && e.usage ? { usage: e.usage } : {}) };
+            ...(e.type === "turn_end" && e.usage ? { usage: e.usage } : {}), ...(backend.limits ? { limits: backend.limits() } : {}) };
           try {
             this.host.usage?.(this, turn);
           } catch (err) {

@@ -1129,6 +1129,52 @@ describe("daemon", () => {
     expect(await ask(d, { type: "worker_history", key: 5 } as unknown as ClientMessage)).toMatchObject({ type: "error", message: "key must be a string" });
   });
 
+  test("insights: limits from health checks and turns, the burn rate, a worker's task list, and machine stats", async () => {
+    const config = workspace();
+    const hold = Promise.withResolvers<void>();
+    const fakes = new FakeAgents({
+      "*worker": async (t) => {
+        t.usage = { inputTokens: 100, outputTokens: 20, costUsd: 0.25 };
+        await hold.promise;
+      },
+    });
+    const window = (usedPercent: number) => [{ name: "week", minutes: 10_080, usedPercent, resetsAt: new Date(Date.now() + 86_400_000).toISOString() }];
+    let cpu = 0;
+    const { d } = await start(config, fakes, undefined, {
+      backend: (spec, role, access) => Object.assign(fakes.factory(spec, role, access), {
+        health: async () => ({ ok: true, ...(spec.backend === "codex" ? { limits: window(18) } : {}) }),
+        ...(spec.backend === "claude" ? { limits: () => window(7) } : {}),
+      }),
+      machineReader: async () => ({ cpu: { idle: (cpu += 50), total: cpu * 2 }, memPercent: 40, diskPercent: 60, diskBytes: 1000 }),
+    });
+    const limits = async () => Object.fromEntries(((await ask(d, { type: "limits" })) as Extract<DaemonMessage, { type: "limits" }>).limits.subscriptions
+      .map((s) => [s.label, s.windows.map((w) => w.usedPercent)]));
+    expect(await limits()).toEqual({ Claude: [], Codex: [], "OpenCode Go": [] });
+    await d.checkHealth();
+    expect(await limits()).toEqual({ Claude: [], Codex: [18], "OpenCode Go": [] });
+    expect(statSync(join(d.dir, "limits.jsonl")).mode & 0o777).toBe(0o600);
+
+    await d.host.taskStart({ project: "app", brief: "List", id: "app-75", model: "sonnet" });
+    const { store } = d.runners.get("app-75")!;
+    store.append({ type: "tool_call", id: "l1", name: "TodoWrite", input: { todos: [{ content: "One", status: "completed" }, { content: "Two", status: "in_progress" }] } });
+    const open = (await workers(d)).open[0]!;
+    expect(open.live!.tasks).toMatchObject({ done: 1, total: 2, items: [{ text: "One", state: "done" }, { text: "Two", state: "doing" }] });
+    hold.resolve();
+    await until(() => store.read().some((e) => e.type === "turn_end"), "turn");
+    await d.runners.get("app-75")!.whenIdle();
+    expect((await limits()).Claude).toEqual([7]);
+    const { burn } = (await ask(d, { type: "burn" })) as Extract<DaemonMessage, { type: "burn" }>;
+    const project = burn.rows.find((r) => r.key === "app")!, worker = burn.rows.find((r) => r.key === open.key)!;
+    // A reminder can give the worker a second turn.
+    expect(project).toMatchObject({ kind: "project", tokensPerHour: project.turns * 120, costPerHour: project.turns * 0.25 });
+    expect(worker).toMatchObject({ kind: "worker", label: "app-75", project: "app" });
+    expect(burn.rows.filter((r) => r.kind === "worker")).toHaveLength(1);
+    await d.host.taskClose({ id: "app-75", force: true });
+    expect(await ask(d, { type: "worker", key: open.key })).toMatchObject({ worker: { tasks: { done: 1, total: 2 } } });
+    const machine = (await ask(d, { type: "machine" })) as Extract<DaemonMessage, { type: "machine" }>;
+    expect(machine.machine.host.cores).toBeGreaterThan(0);
+  });
+
   test("worker history: a restart keeps open runs, closes runs whose task is gone, and records tasks of an older kmalu", async () => {
     const config = workspace();
     const fakes = new FakeAgents({ "*worker": async (t) => t.say("ok") });
