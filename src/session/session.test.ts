@@ -15,6 +15,19 @@ async function run(rec: TurnRecorder, backend: FakeBackend, input: string) {
 }
 
 describe("session store", () => {
+  test("tail reads the end of a long file, and further back until it finds what the caller wants", () => {
+    const store = new SessionStore(tmp(), "w1");
+    expect(store.tail()).toEqual([]);
+    store.append({ type: "tool_call", id: "1", name: "Read", input: { path: "ž.txt" } });
+    for (let i = 0; i < 40; i++) store.append({ type: "tool_result", id: "1", output: `${i} ${"ž".repeat(5000)}` });
+    const all = store.read();
+    const last = store.tail();
+    expect(last.length).toBeLessThan(all.length);
+    expect(last).toEqual(all.slice(-last.length));
+    expect(store.tail((e) => e.type === "tool_call")).toEqual(all);
+    expect(store.tail((e) => e.type === "user")).toEqual(all);
+  });
+
   test("records a fake backend's turns as JSONL, joining text pieces", async () => {
     const store = new SessionStore(tmp(), "w1");
     const backend = new FakeBackend(spec, [

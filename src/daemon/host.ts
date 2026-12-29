@@ -15,6 +15,7 @@ import { attachWorkspaceFiles, listWorkspace, readWorkspaceFile, WorkspaceFileEr
 import type { Daemon } from "./daemon";
 import { fetchForRebase } from "./rebase-objects";
 import type { Herd } from "./herdr";
+import type { WorkerLog } from "../workers/log";
 
 export type Exec = (cmd: string[], cwd: string) => Promise<{ code: number; out: string; err: string }>;
 
@@ -81,6 +82,9 @@ interface ReviewRec {
 
 /** An open review as written to the daemon state. */
 export type SavedReview = Omit<ReviewRec, "reviewers" | "timer" | "finishing"> & { reviewers: Record<string, { name: string; result?: string; error?: string }> };
+
+const MODEL_FAILED = "the model failed";
+type NewRun = Parameters<WorkerLog["start"]>[0];
 
 const MAX_OUT = 100_000;
 /** Fill {repo} and {id} in one pass, so a value is never read as a placeholder or as a `$` pattern. */
@@ -238,6 +242,7 @@ export class DaemonHost implements Host {
         queued = `queue item ${queue} is working`;
       }
     }
+    this.d.workers.start(this.taskRun(task));
     runner.input(this.briefText(task), "kmalu");
     return [
       `started ${id}: ${pick.name}${pick.spec.effort ? ` (${pick.spec.effort})` : ""}, ${i.model ? `model "${i.model}"` : `chain ${assignment.chain}`}`,
@@ -247,6 +252,55 @@ export class DaemonHost implements Host {
       readOnly ? "read-only task" : "",
       queued,
     ].filter(Boolean).join("\n");
+  }
+
+  /** What the worker log keeps of a task. */
+  private taskRun(t: TaskRec): NewRun {
+    const queue = this.d.queue.forTask(t.id)?.id;
+    return {
+      agent: t.id, role: "worker", project: t.project, ...(t.child ? { child: t.child } : {}), brief: t.brief,
+      ...(t.branch ? { branch: t.branch, base: t.base } : {}), worktree: t.worktree, ...(t.readOnly ? { readOnly: true } : {}),
+      work: t.type ?? "build", ...(queue ? { queue } : {}), ...(t.pr ? { pr: t.pr } : {}), started: t.at,
+    };
+  }
+
+  private reviewerRun(agent: string, rec: Pick<ReviewRec, "label" | "request">, project: string, started: string, task?: TaskRec): NewRun {
+    return {
+      agent, role: "reviewer", project, ...(task?.child ? { child: task.child } : {}), title: `Review of ${rec.label}`, brief: rec.request,
+      ...(task ? { branch: task.branch, base: task.base, worktree: task.worktree } : {}), readOnly: true, work: "review", reviewOf: rec.label, started,
+    };
+  }
+
+  /** How the run of an agent ends, if it ends now. */
+  runOutcome(id: string): "done" | "closed" | "failed" {
+    if (this.d.tasks.get(id)?.reported) return "done";
+    for (const rec of this.reviews.values()) if (rec.reviewers.get(id)?.result) return "done";
+    return this.d.bus.state(id) === "failed" ? "failed" : "closed";
+  }
+
+  /**
+   * At daemon start, before the reviews go on: runs whose agent is gone get closed with the time of their last event.
+   * Agents that are back keep their open run, or get one when an older kmalu started them.
+   */
+  restoreRuns(reviews: SavedReview[]) {
+    const reviewers = new Map(reviews.flatMap((r) => Object.entries(r.reviewers).map(([agent, x]) => [agent, { review: r, ...x }] as const)));
+    for (const run of this.d.workers.all()) {
+      if (run.closed) continue;
+      const task = this.d.tasks.get(run.agent);
+      if (this.d.runners.has(run.agent) && (!task || task.at === run.started)) continue;
+      const r = reviewers.get(run.agent);
+      const last = this.d.sessionTail(run.agent).at(-1)?.ts;
+      this.d.workers.close(run.agent, {
+        outcome: r?.result ? "done" : r?.error === MODEL_FAILED ? "failed" : "closed", closed: last && last > run.started ? last : run.started,
+      });
+    }
+    for (const task of this.d.tasks.values()) this.d.workers.start(this.taskRun(task));
+    for (const [agent, { review }] of reviewers) {
+      const runner = this.d.runners.get(agent);
+      if (!runner || this.d.workers.open(agent)) continue;
+      const started = runner.store.read()[0]?.ts ?? new Date().toISOString();
+      this.d.workers.start(this.reviewerRun(agent, review, runner.assignment.project ?? "", started, review.task ? this.d.tasks.get(review.task) : undefined));
+    }
   }
 
   private briefText(t: TaskRec) {
@@ -435,6 +489,7 @@ export class DaemonHost implements Host {
     if (!pr) return;
     t.pr = pr;
     this.d.save();
+    this.d.workers.update(t.id, { pr });
     this.d.queue.setPr(t.id, pr);
   }
 
@@ -581,7 +636,9 @@ export class DaemonHost implements Host {
       const agent = `${id}-${c.spec.key}`.replace(/[^A-Za-z0-9._-]/g, "-");
       rec.reviewers.set(agent, { name: c.name });
       const model = c.spec.effort ? `${c.spec.key}:${c.spec.effort}` : c.spec.key;
-      return this.d.addAgent({ id: agent, role: "reviewer", cwd, assignment: { chain: "review", project, model } });
+      const runner = this.d.addAgent({ id: agent, role: "reviewer", cwd, assignment: { chain: "review", project, model } });
+      this.d.workers.start(this.reviewerRun(agent, rec, project ?? "", new Date().toISOString(), task));
+      return runner;
     });
     for (const runner of runners) {
       if (this.stopping) break;
@@ -727,7 +784,7 @@ export class DaemonHost implements Host {
     for (const rec of this.reviews.values()) {
       const r = rec.reviewers.get(id);
       if (!r || r.result || r.error) continue;
-      r.error = "the model failed";
+      r.error = MODEL_FAILED;
       this.d.save();
       if ([...rec.reviewers.values()].every((x) => x.result || x.error)) this.finishReview(rec);
       else if (!this.stopping) void this.d.removeAgent(id);

@@ -361,8 +361,105 @@ export interface UsageAgent {
   last: string;
 }
 
+/**
+ * Worker history (docs/daemon.md, "Worker history"): one run of a worker or reviewer agent, open or closed.
+ * kmalu keeps a record for 30 days after the run closes.
+ */
+export interface WorkerRecord {
+  /** Names this run: "<agent id>@<started>". An agent id can come back later as a new run. */
+  key: string;
+  agent: string;
+  role: "worker" | "reviewer";
+  /** Project key, "" = none. */
+  project: string;
+  /** Umbrella tasks: the repo folder name. */
+  child?: string;
+  /** The first line of the brief, at most 200 characters. */
+  title: string;
+  branch?: string;
+  base?: string;
+  worktree?: string;
+  readOnly?: boolean;
+  /** What the run was for (see UsageRow.work): a work type, or "review". */
+  work?: string;
+  /** The work queue item of the task. */
+  queue?: string;
+  /** Reviewers: the task id or label under review. */
+  reviewOf?: string;
+  pr?: { repo: string; number: number; url: string };
+  /** ISO times. `closed` is absent while the run is open. */
+  started: string;
+  closed?: string;
+  /** How a closed run ended: "done" = it reported done; "closed" = closed before that; "failed" = it ended on an error. */
+  outcome?: "done" | "closed" | "failed";
+  /** Only for an open run: what it does now. */
+  live?: {
+    state: AgentState;
+    detail?: string;
+    model?: { key: string; name: string; effort?: string };
+    /** ISO time of its last event. */
+    lastActivity?: string;
+    pending: number;
+    /** One line on its last step: the last tool call (name and a short input), or the start of its last text. */
+    doing?: string;
+  };
+  /** Model ids it used, most turns first. */
+  models: string[];
+  /** Usage of the whole run. */
+  turns: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd: number;
+  unpricedTurns: number;
+  /** False: kmalu made this record from usage lines only, because the run started before kmalu kept worker records. */
+  recorded: boolean;
+}
+
+/** The answer to `workers`: every run that is open or that closed in the last 30 days. */
+export interface WorkersReport {
+  /** Open runs, most recent activity first. */
+  open: WorkerRecord[];
+  /** Closed runs, most recently closed first. */
+  closed: WorkerRecord[];
+}
+
+/** One finished model turn of a run, for the charts. */
+export interface WorkerTurn {
+  /** ISO time of the turn's end. */
+  t: string;
+  model: string;
+  work?: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Absent when the turn has no price. */
+  costUsd?: number;
+}
+
+/** The answer to `worker`: one run with its turns. */
+export interface WorkerDetail {
+  worker: WorkerRecord;
+  /** The whole brief, at most 4000 characters. */
+  brief?: string;
+  /** Usage per model id. */
+  byModel: Record<string, UsageModelTotals>;
+  /** Oldest first. */
+  turns: WorkerTurn[];
+  /** True when a chat log exists for the run (`worker_history` reads it). */
+  transcript: boolean;
+}
+
 export interface UsageReport {
-  /** The local days of the range, oldest first. The last one is today. */
+  /** What one bucket of `days` is: a local day, or a local hour (the answer to `hours: 24`). */
+  unit: "day" | "hour";
+  /**
+   * The buckets of the range, oldest first. Unit "day": local days (YYYY-MM-DD), the last one is today. Unit "hour": the
+   * last 24 local hours (YYYY-MM-DDTHH), the last one is the current hour. `rows[].day`, `workersPerDay` and
+   * `agents[].byDay` use the same keys. When the clock goes back, two real hours share one key: then 23 keys.
+   */
   days: string[];
   /** Sorted by day, then model. Only rows with turns. */
   rows: UsageRow[];
@@ -416,8 +513,21 @@ export type ClientMessage =
   | { type: "web_login" }
   /** Run the intake searches now. Answered with `ok`; an `intake` push follows when the poll ends. */
   | { type: "intake_refresh" }
-  /** Model usage of the last `days` local days (default 30), today included. Answered with `usage`. */
-  | { type: "usage"; days?: UsageDays }
+  /**
+   * Model usage of the last `days` local days (default 30), today included, or of the last 24 hours by hour (`hours`,
+   * not with `days`). Answered with `usage`.
+   */
+  | { type: "usage"; days?: UsageDays; hours?: 24 }
+  /** Worker history: the open runs and the runs that closed in the last 30 days. Answered with `workers`. */
+  | { type: "workers" }
+  /** One run by its `WorkerRecord.key`. Answered with `worker`, or `error` for an unknown key. */
+  | { type: "worker"; key: string }
+  /**
+   * The chat log of one run, open or closed: the entries between its start and its close, oldest first. Without
+   * `before` the newest `limit` entries (default 200, max 500); with it, those before that `ts`. Answered with
+   * `worker_history`.
+   */
+  | { type: "worker_history"; key: string; before?: string; limit?: number }
   /** Add to the work queue (`addedBy: "user"`). Answered with `ok` and a `queue` push. Default source `{ kind: "asked" }`, state "queued". */
   | { type: "queue_add"; project: string; title: string; source?: QueueSource; state?: "queued" | "next" }
   /**
@@ -532,6 +642,12 @@ export type DaemonMessage =
   | { type: "metrics"; metrics: Metrics }
   /** The answer to `usage`. */
   | { type: "usage"; usage: UsageReport }
+  /** The answer to `workers`. */
+  | { type: "workers"; workers: WorkersReport }
+  /** The answer to `worker`. */
+  | { type: "worker"; worker: WorkerDetail }
+  /** The answer to `worker_history`. `more`: older entries of the run exist. `before` repeats the request's. */
+  | { type: "worker_history"; key: string; entries: TranscriptEntry[]; more: boolean; before?: string }
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string; certificate?: WebCertificate; alternatives?: string[]; wildcard?: string }
   /** A pairing code for `phone_pair_code`. `host`: the LAN page as `<host>:<port>`. `url`: the QR payload. */

@@ -16,6 +16,7 @@ import { certificateInfo, webTLS, type TlsPair } from "./tls";
 import { spkiPin, type PairContext, type PairReply } from "../phone/pair";
 import type { PhoneSession, TlsIdentity, Transport } from "../phone/session";
 import { MAX_WIRE_FRAME, pemChain } from "../phone/session";
+import { usageRange } from "../usage/log";
 
 /** The daemon side of the WebSocket bridge: the same handler the unix socket uses. */
 export interface WebBridge {
@@ -72,7 +73,7 @@ export interface PhoneRoutes {
 const MAX_PAIR_BODY = 64 * 1024;
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before", "usage"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before", "usage", "workers", "worker", "worker_history"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;
@@ -430,6 +431,8 @@ export function badFields(m: Record<string, unknown>): string | null {
     queue_move: ["id"],
     plan_start: ["topic"],
     history_before: ["agent", "before"],
+    worker: ["key"],
+    worker_history: ["key"],
   };
   for (const f of need[m.type as string] ?? []) if (typeof m[f] !== "string") return `${f} must be a string`;
   if (m.workspace !== undefined && typeof m.workspace !== "string") return "workspace must be a string";
@@ -444,8 +447,12 @@ export function badFields(m: Record<string, unknown>): string | null {
     if (m.before !== undefined && typeof m.before !== "string") return "before must be a string";
   }
   if (m.type === "plan_start" && m.file !== undefined && typeof m.file !== "string") return "file must be a string";
-  if (m.type === "history_before" && m.limit !== undefined && (typeof m.limit !== "number" || !Number.isInteger(m.limit) || m.limit < 1)) return "limit must be a whole number above 0";
-  if (m.type === "usage" && m.days !== undefined && ![7, 14, 30, 90].includes(m.days as number)) return "days must be 7, 14, 30 or 90";
+  if (m.type === "worker_history" && m.before !== undefined && typeof m.before !== "string") return "before must be a string";
+  if ((m.type === "history_before" || m.type === "worker_history") && m.limit !== undefined && (typeof m.limit !== "number" || !Number.isInteger(m.limit) || m.limit < 1)) return "limit must be a whole number above 0";
+  if (m.type === "usage") {
+    const r = usageRange(m);
+    if ("error" in r) return r.error;
+  }
   if (m.type === "plan_done" && m.force !== undefined && typeof m.force !== "boolean") return "force must be true or false";
   return null;
 }

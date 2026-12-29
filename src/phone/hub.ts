@@ -9,8 +9,10 @@ import { isExpired, newDeviceId, type Devices, type Revoked } from "./devices";
 import { approvalChallenge, ecdsaVerify, ecPublicKey, fromB64u, PhoneSession, restartChallenge, type Check, type ErrReason, type H1, type SessionHost, type TlsIdentity, type Transport } from "./session";
 import { checkAssertion, type PasskeyPolicy } from "./webauthn";
 
+/** The web page's own: worker history (old briefs, chat logs and costs) stays on the computer. */
+const NOT_ON_PHONE = new Set(["workers", "worker", "worker_history"]);
 /** Message types a phone may send: the web page's set plus `history_before`. `grant_confirm` needs the passkey. */
-export const PHONE_ALLOWED = new Set([...WEB_ALLOWED, "history_before", "grant_confirm"]);
+export const PHONE_ALLOWED = new Set([...[...WEB_ALLOWED].filter((t) => !NOT_ON_PHONE.has(t)), "history_before", "grant_confirm"]);
 
 /** Max open (logged in) phone sessions, LAN and relay together. One more gets `busy`. */
 export const MAX_SESSIONS = 16;

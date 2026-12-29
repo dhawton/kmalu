@@ -16,7 +16,7 @@ import { webMain } from "./command";
 import { statusMain } from "../status";
 import { linuxPortFix, listenPlan, lowPortHint, parseListen, webNames } from "./listen";
 import { selfSigned } from "./tls";
-import { WEB_ALLOWED, WebServer, type WebBridge } from "./server";
+import { badFields, WEB_ALLOWED, WebServer, type WebBridge } from "./server";
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "kweb-")));
 
@@ -422,6 +422,15 @@ describe("web server", () => {
     expect((await next()).type).toBe("status");
     expect(got.map((m) => m.type)).toEqual(["status"]);
     ws.close();
+  });
+
+  test("worker history and the 24-hour usage are passed on; bad fields are refused here", () => {
+    for (const type of ["workers", "worker", "worker_history"]) expect(WEB_ALLOWED.has(type)).toBe(true);
+    for (const m of [{ type: "workers" }, { type: "worker", key: "a" }, { type: "worker_history", key: "a", before: "x", limit: 5 }, { type: "usage", hours: 24 }])
+      expect(badFields(m)).toBeNull();
+    for (const m of [{ type: "worker" }, { type: "worker", key: 5 }, { type: "worker_history" }, { type: "worker_history", key: "a", limit: 0 },
+      { type: "worker_history", key: "a", limit: 1.5 }, { type: "worker_history", key: "a", before: 5 }, { type: "usage", hours: 12 }, { type: "usage", hours: 24, days: 7 }])
+      expect(badFields(m)).not.toBeNull();
   });
 
   test("intake_refresh is passed on", async () => {
