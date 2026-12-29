@@ -1,0 +1,216 @@
+// Model usage per turn: one JSON line per finished turn in `.kmalu/usage.jsonl` (mode 0600), and the `usage` report
+// for the web page. A line never holds prompt text or tool input.
+import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, openSync, readSync, renameSync, writeFileSync } from "node:fs";
+import type { BackendKind, Provider, Role } from "../backend/types";
+import type { UsageAgent, UsageAuth, UsageDays, UsageReport, UsageRow } from "../daemon/protocol";
+import { lastDays, localDay } from "../metrics/metrics";
+import { PRICES_AS_OF, type CostSource } from "./prices";
+
+/** Days of turns the report can show. */
+export const KEEP_DAYS = 90;
+/** At start, the file is rewritten without old lines once its first line is older than this. */
+const PRUNE_AFTER_DAYS = 100;
+export const USAGE_DAYS: readonly UsageDays[] = [7, 14, 30, 90];
+
+/** One line of usage.jsonl. `t` comes first: old lines are skipped without parsing them. */
+export interface UsageLine {
+  /** ISO time of the turn's end. */
+  t: string;
+  agent: string;
+  role: Role;
+  /** Project key, "" = none. */
+  project: string;
+  backend: BackendKind;
+  provider: Provider;
+  /** Roster key. */
+  key: string;
+  /** Model id as the CLI takes it. */
+  model: string;
+  auth: UsageAuth;
+  /** Token counts: absent when the CLI did not report them. */
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  reasoning?: number;
+  costUsd?: number;
+  costSource: CostSource;
+  ms: number;
+  stop: "done" | "interrupted" | "error";
+}
+
+const PREFIX = '{"t":"';
+
+/** The time of a line, without parsing it. */
+const timeOf = (line: string) => (line.startsWith(PREFIX) ? line.slice(PREFIX.length, PREFIX.length + 24) : "");
+
+/** Adds up the turns of the last `days` local days (today included) for the web page. */
+export function buildReport(lines: Iterable<UsageLine>, days: UsageDays, now: number): UsageReport {
+  const range = lastDays(now, days);
+  const inRange = new Set(range);
+  const rows = new Map<string, UsageRow>();
+  const agents = new Map<string, UsageAgent & { counts: Map<string, number> }>();
+  const workers = new Map<string, Set<string>>(range.map((d) => [d, new Set()]));
+  let builtin = false;
+  for (const l of lines) {
+    const ms = Date.parse(l.t);
+    if (!Number.isFinite(ms)) continue;
+    const day = localDay(ms);
+    if (!inRange.has(day)) continue;
+    const priced = l.costUsd !== undefined;
+    if (l.costSource === "builtin") builtin = true;
+    const key = [day, l.model, l.provider, l.backend, l.role, l.project, l.auth].join("\0");
+    let row = rows.get(key);
+    if (!row) {
+      row = { day, model: l.model, provider: l.provider, backend: l.backend, role: l.role, project: l.project, auth: l.auth,
+        turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, unpricedTurns: 0, cliCostTurns: 0, ms: 0 };
+      rows.set(key, row);
+    }
+    row.turns++;
+    row.input += l.input ?? 0;
+    row.output += l.output ?? 0;
+    row.cacheRead += l.cacheRead ?? 0;
+    row.cacheWrite += l.cacheWrite ?? 0;
+    row.reasoning += l.reasoning ?? 0;
+    row.ms += l.ms;
+    if (!priced) row.unpricedTurns++;
+    else {
+      row.costUsd += l.costUsd!;
+      if (l.costSource === "cli") row.cliCostTurns++;
+    }
+    if (l.role === "worker") workers.get(day)!.add(l.agent);
+    const akey = l.agent + "\0" + l.project;
+    let a = agents.get(akey);
+    if (!a) {
+      a = { agent: l.agent, role: l.role, project: l.project, models: [], turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
+        costUsd: 0, unpricedTurns: 0, first: l.t, last: l.t, counts: new Map() };
+      agents.set(akey, a);
+    }
+    a.turns++;
+    a.input += l.input ?? 0;
+    a.output += l.output ?? 0;
+    a.cacheRead += l.cacheRead ?? 0;
+    a.cacheWrite += l.cacheWrite ?? 0;
+    if (priced) a.costUsd += l.costUsd!;
+    else a.unpricedTurns++;
+    if (l.t < a.first) a.first = l.t;
+    if (l.t > a.last) a.last = l.t;
+    a.counts.set(l.model, (a.counts.get(l.model) ?? 0) + 1);
+  }
+  return {
+    days: range,
+    rows: [...rows.values()].sort((a, b) => a.day.localeCompare(b.day) || a.model.localeCompare(b.model)),
+    workersPerDay: Object.fromEntries([...workers].map(([d, s]) => [d, s.size])),
+    agents: [...agents.values()]
+      .sort((a, b) => b.last.localeCompare(a.last))
+      .map(({ counts, ...a }) => ({ ...a, models: [...counts].sort((x, y) => y[1] - x[1]).map(([m]) => m) })),
+    ...(builtin ? { pricesAsOf: PRICES_AS_OF } : {}),
+    generated: new Date(now).toISOString(),
+  };
+}
+
+/**
+ * The usage log. Writes append one line. Reads keep the turns of the last KEEP_DAYS days in memory and read only the
+ * bytes added since the last read, so a report stays fast with a big file.
+ */
+export class UsageLog {
+  private turns: UsageLine[] = [];
+  private offset = 0;
+
+  constructor(private file: string, private now: () => number = Date.now, private log: (line: string) => void = () => {}) {}
+
+  /** Start of the oldest day kept, as an ISO time. */
+  private cutoff(days = KEEP_DAYS): string {
+    const first = lastDays(this.now(), days)[0]!;
+    const [y, m, d] = first.split("-").map(Number);
+    return new Date(y!, m! - 1, d!).toISOString();
+  }
+
+  /** At daemon start: drop lines older than KEEP_DAYS once the file has lines older than PRUNE_AFTER_DAYS. */
+  prune(): void {
+    if (!existsSync(this.file)) return;
+    const text = this.readAll();
+    const first = timeOf(text);
+    if (!first || first >= this.cutoff(PRUNE_AFTER_DAYS)) return;
+    const cut = this.cutoff();
+    const kept = text.split("\n").filter((l) => l && timeOf(l) >= cut);
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, kept.map((l) => l + "\n").join(""), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, this.file);
+    this.turns = [];
+    this.offset = 0;
+  }
+
+  append(line: UsageLine): void {
+    // `t` first: see timeOf.
+    const { t, ...rest } = line;
+    const fresh = !existsSync(this.file);
+    appendFileSync(this.file, JSON.stringify({ t, ...rest }) + "\n", { mode: 0o600 });
+    if (fresh) chmodSync(this.file, 0o600);
+  }
+
+  report(days: UsageDays = 30): UsageReport {
+    this.refresh();
+    return buildReport(this.turns, days, this.now());
+  }
+
+  private readAll(): string {
+    const fd = openSync(this.file, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const buf = Buffer.alloc(size);
+      let read = 0;
+      while (read < size) {
+        const n = readSync(fd, buf, read, size - read, read);
+        if (n <= 0) break;
+        read += n;
+      }
+      return buf.subarray(0, read).toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  /** Reads the complete lines added since the last read. */
+  private refresh(): void {
+    if (!existsSync(this.file)) {
+      this.turns = [];
+      this.offset = 0;
+      return;
+    }
+    const fd = openSync(this.file, "r");
+    let chunk: Buffer;
+    try {
+      const size = fstatSync(fd).size;
+      if (size < this.offset) {
+        this.turns = [];
+        this.offset = 0;
+      }
+      chunk = Buffer.alloc(size - this.offset);
+      let read = 0;
+      while (read < chunk.length) {
+        const n = readSync(fd, chunk, read, chunk.length - read, this.offset + read);
+        if (n <= 0) break;
+        read += n;
+      }
+      chunk = chunk.subarray(0, read);
+    } finally {
+      closeSync(fd);
+    }
+    // A line still being written stays for the next read.
+    const end = chunk.lastIndexOf(0x0a);
+    if (end < 0) return;
+    this.offset += end + 1;
+    const cut = this.cutoff();
+    if (this.turns.length && this.turns[0]!.t < cut) this.turns = this.turns.filter((l) => l.t >= cut);
+    for (const text of chunk.subarray(0, end).toString("utf8").split("\n")) {
+      if (!text || timeOf(text) < cut) continue;
+      try {
+        this.turns.push(JSON.parse(text) as UsageLine);
+      } catch {
+        this.log(`kmalu: skipped a bad line in ${this.file}`);
+      }
+    }
+  }
+}

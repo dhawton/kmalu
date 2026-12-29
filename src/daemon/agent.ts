@@ -1,7 +1,7 @@
 // One agent's loop: pick the model at each turn edge, keep one backend session, run turns with same-model retry,
 // write the transcript, hand over to a new model when the router switches, and deliver bus messages at turn edges.
 import type { WorkerAccess } from "../backend/process";
-import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role } from "../backend/types";
+import type { Backend, BackendEvent, McpServerSpec, ModelSpec, Role, TurnUsage } from "../backend/types";
 import { workerPolicy, type Grant } from "../grants/policy";
 import type { Bus } from "../bus";
 import { runTurn, type Assignment, type Candidate, type RetryPolicy, type Router, type SwitchRecord } from "../router";
@@ -32,6 +32,8 @@ export interface RunnerHost {
   askPermission?(runner: AgentRunner, e: Extract<BackendEvent, { type: "permission" }>): Promise<{ allow: boolean; message?: string; input?: unknown }>;
   /** The turn ended: close this agent's open permission questions. */
   dropPermissions?(agentId: string): void;
+  /** A turn ended (done, interrupted, or failed for good on this model): for the usage log. */
+  usage?(runner: AgentRunner, turn: { spec: ModelSpec; usage?: TurnUsage; stop: "done" | "interrupted" | "error"; ms: number }): void;
   /** Writes the stored summary of old turns (checked at each turn edge, used in a hand-over). */
   summarizer?(runner: AgentRunner): ModelSummarizer | undefined;
 }
@@ -278,6 +280,7 @@ export class AgentRunner {
     if (bus.state(this.id) !== "working" && bus.state(this.id) !== "waiting_ask") bus.turnStart(this.id);
     this.host.emit(this.id, { type: "turn_start", source, input: shown });
     router.recordRequest(this.id);
+    const started = Date.now();
 
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     let failure: Extract<BackendEvent, { type: "error" }> | undefined;
@@ -321,6 +324,15 @@ export class AgentRunner {
           for (const r of router.fail(this.id, e)) this.host.notice(r.text);
           // The refusal is kept for this agent's task: a restart mid-task keeps it.
           if (e.reason === "content_refused") this.host.save();
+        }
+        if (e.type === "turn_end" || (e.type === "error" && !e.willRetry)) {
+          const turn = { spec: c.spec, stop: e.type === "error" ? "error" as const : e.stopReason, ms: Date.now() - started,
+            ...(e.type === "turn_end" && e.usage ? { usage: e.usage } : {}) };
+          try {
+            this.host.usage?.(this, turn);
+          } catch (err) {
+            this.host.emit(this.id, { type: "warning", message: `kmalu: usage log: ${(err as Error).message}` });
+          }
         }
         if (e.type === "turn_end") this.host.emit(this.id, { type: "turn_end", stopReason: e.stopReason });
         else if (e.type === "error") this.host.emit(this.id, { type: "turn_end", stopReason: "error", error: `${e.reason}: ${e.message}` });

@@ -30,6 +30,7 @@ kmalu plan start|done  start or end planning mode (see "Planning mode")
 | `devices.json` | Paired phones: passkeys and device keys (public keys only). Mode 0600. See `phone.md`. |
 | `phone-audit.jsonl` | What phones did: one line per action, no message text. Mode 0600. See `phone.md`. |
 | `metrics.jsonl` | One line per day: demand score and counts per project. Mode 0600. See "Metrics and demand". |
+| `usage.jsonl` | One line per finished turn: model, tokens, cost. No prompt text. Mode 0600. See "Model usage". |
 
 ## Agents
 
@@ -474,6 +475,44 @@ Review to done: each intake poll asks GitHub for the state of the PR of every qu
 GraphQL query through `gh api graphql`, with one alias per PR, and it asks for `state` and `mergedAt` only. A merged
 PR moves its item to `done` and counts as merged. A closed PR moves it to `dropped`. An open PR, or one GitHub does
 not find, leaves the item in `review`. Without `[[intake]]` blocks this runs only at start and on `intake_refresh`.
+
+## Model usage
+
+The daemon writes one line per finished turn to `.kmalu/usage.jsonl` (mode 0600, append only). The web page shows
+trends from it.
+
+A line has: the time, agent id, role, project, backend, provider, roster key, model id, auth (`login` or `api_key`),
+the token counts, the cost in USD when known, where the cost came from, the turn's length in ms and its stop reason
+(`done`, `interrupted`, `error`). It never has prompt text, model text or tool input.
+
+Tokens, as each CLI reports them for one whole turn (checked against real runs):
+
+| Backend | Source | Notes |
+|---|---|---|
+| Claude | The `result` frame: `usage` and `model_usage_since_last_result`. | `usage` covers the turn. Its cost is the sum of `costUSD` per model. `total_cost_usd` adds up the whole process, so kmalu does not use it. |
+| Codex | `thread/tokenUsage/updated`. | `last` is one request, `total` the whole thread. The turn is the total at its end minus the total at its start. The first turn of a resumed thread adds up its requests. Codex counts cached input in `inputTokens`; kmalu takes it out. |
+| OpenCode | The ACP prompt result `usage`, and `usage_update`. | `usage_update` has the session's running cost; the turn's cost is its change. OpenCode Go reports 0: kmalu keeps that as unknown. |
+
+In every line, `input` has no cache reads or writes, and `output` has the reasoning tokens in it (`reasoning` too).
+
+The cost of a turn, in this order:
+
+1. The CLI's own number (Claude, OpenRouter). A 0 with tokens does not count.
+2. `price` on the model's roster entry in kmalu.toml, in USD per million tokens:
+   `roster.sonnet.price = { input = 2, output = 10, cache_read = 0.1, cache_write = 4 }`.
+3. The built-in table in `src/usage/prices.ts`. It has only prices from the official price pages, with their URL and
+   date. Open-weights models are not in it.
+
+With no price, or a price that does not cover the turn (cache tokens with no cache price, a prompt over the price's
+size limit), the cost is unknown: never 0. A `login` turn keeps its cost too, but a subscription pays a flat fee: the
+page labels it "estimated at API prices".
+
+- The page sends `{ type: "usage", days?: 7 | 14 | 30 | 90 }` (default 30) and gets `{ type: "usage", usage }`. The
+  shapes (`UsageReport`, `UsageRow`, `UsageAgent`) are in `src/daemon/protocol.ts`.
+- Rows add up the turns per local day, model, provider, backend, role, project and auth. `costUsd` adds only the priced
+  turns; `unpricedTurns` counts the rest.
+- The daemon keeps the turns of the last 90 days in memory and reads only the bytes added since the last report. At
+  start, once the file has lines older than 100 days, it is written again with the last 90 days (temp file + rename).
 
 ## Health and covered escalation
 

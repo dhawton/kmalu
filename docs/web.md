@@ -207,6 +207,12 @@ The daemon's metrics and demand score (see "Metrics and demand" in `daemon.md`) 
 
 The shapes are in `src/daemon/protocol.ts`.
 
+## Model usage
+
+The page asks for model usage with `{ type: "usage", days?: 7 | 14 | 30 | 90 }` and gets `{ type: "usage", usage }`:
+turns, tokens and estimated cost per day, model, role and project, workers per day, and one entry per agent. See
+"Model usage" in `daemon.md`. `bun run mock:web` serves 90 days of invented usage.
+
 ## Grouped pages
 
 kmalu runs one daemon per workspace, and by default a daemon's page shows only its own workspace. Two or more

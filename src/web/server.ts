@@ -72,7 +72,7 @@ export interface PhoneRoutes {
 const MAX_PAIR_BODY = 64 * 1024;
 
 /** Message types a browser may send. Everything else gets an error and is not passed on. */
-export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before"]);
+export const WEB_ALLOWED = new Set(["status", "subscribe", "unsubscribe", "input", "interrupt", "user_reply", "intake_refresh", "queue_add", "queue_move", "plan_start", "plan_done", "history_before", "usage"]);
 
 /** Max size of one incoming WebSocket frame. */
 export const MAX_FRAME = 1024 * 1024;
@@ -445,6 +445,7 @@ export function badFields(m: Record<string, unknown>): string | null {
   }
   if (m.type === "plan_start" && m.file !== undefined && typeof m.file !== "string") return "file must be a string";
   if (m.type === "history_before" && m.limit !== undefined && (typeof m.limit !== "number" || !Number.isInteger(m.limit) || m.limit < 1)) return "limit must be a whole number above 0";
+  if (m.type === "usage" && m.days !== undefined && ![7, 14, 30, 90].includes(m.days as number)) return "days must be 7, 14, 30 or 90";
   if (m.type === "plan_done" && m.force !== undefined && typeof m.force !== "boolean") return "force must be true or false";
   return null;
 }

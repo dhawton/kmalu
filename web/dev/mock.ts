@@ -7,6 +7,7 @@ import {
   type TranscriptEntry,
 } from "../../src/daemon/protocol";
 import { demandParts } from "../../src/metrics/metrics";
+import { mockUsage } from "./mock-usage";
 
 const ago = (minutes = 0) => new Date(Date.now() - minutes * 60000).toISOString();
 const machine = "laptop", owner = "demo";
@@ -208,6 +209,10 @@ const server = Bun.serve({
           update({ type: "queue", items: s.queue });
           break;
         }
+        case "usage":
+          if (m.days !== undefined && ![7, 14, 30, 90].includes(m.days)) return error("days must be 7, 14, 30 or 90");
+          send({ type: "usage", usage: mockUsage(m.days) });
+          break;
         case "intake_refresh":
           s.intake.fetched = ago();
           delete s.intake.error;

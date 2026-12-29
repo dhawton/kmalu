@@ -23,6 +23,7 @@
 // ignore message types and fields it does not know. Any other change bumps it and is announced to the `view` worker.
 import type { GrantRequest } from "../grants/service";
 import type { AgentRole, AgentState } from "../bus/types";
+import type { BackendKind, Provider } from "../backend/types";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -278,6 +279,81 @@ export interface Metrics {
   updated: string;
 }
 
+// ---- model usage (docs/daemon.md, "Model usage") -------------------------------------------------------------------
+
+/** Days a `usage` request may ask for. */
+export type UsageDays = 7 | 14 | 30 | 90;
+
+/** How a backend logs in: a subscription login (flat fee) or an API key (pays per token). */
+export type UsageAuth = "login" | "api_key";
+
+/**
+ * The turns of one day, model, backend, role, project and auth kind, added up. Token counts are per turn totals.
+ * `costUsd` adds only the priced turns; `unpricedTurns` counts the turns with no known cost (their cost is unknown, not
+ * 0). With `auth: "login"` the cost is an estimate at API prices: a subscription pays a flat fee.
+ */
+export interface UsageRow {
+  /** Local day, YYYY-MM-DD. */
+  day: string;
+  /** Model id as the backend reports it (e.g. "claude-sonnet-4-5"). */
+  model: string;
+  provider: Provider;
+  backend: BackendKind;
+  role: AgentRole;
+  /** Project key, "" = no project. */
+  project: string;
+  auth: UsageAuth;
+  turns: number;
+  /** Input tokens without cache reads and cache writes. */
+  input: number;
+  /** Output tokens, reasoning included. */
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Reasoning tokens (part of `output`), when the backend reports them. */
+  reasoning: number;
+  costUsd: number;
+  unpricedTurns: number;
+  /** Turns whose cost came from the CLI itself (the rest of the priced turns used the price table). */
+  cliCostTurns: number;
+  /** Sum of turn durations. */
+  ms: number;
+}
+
+/** One agent over the whole range. An agent id can come back after a restart: it is one entry per id and project. */
+export interface UsageAgent {
+  agent: string;
+  role: AgentRole;
+  project: string;
+  /** Model ids it used, most turns first. */
+  models: string[];
+  turns: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd: number;
+  unpricedTurns: number;
+  /** ISO times of its first and last turn end in the range. */
+  first: string;
+  last: string;
+}
+
+export interface UsageReport {
+  /** The local days of the range, oldest first. The last one is today. */
+  days: string[];
+  /** Sorted by day, then model. Only rows with turns. */
+  rows: UsageRow[];
+  /** Distinct worker agents with at least one turn, per day. Every day of `days` is a key (0 when none). */
+  workersPerDay: Record<string, number>;
+  /** Most recent `last` first. */
+  agents: UsageAgent[];
+  /** The date of the built-in price table (YYYY-MM-DD). Absent when no turn used it. */
+  pricesAsOf?: string;
+  /** ISO time the report was made. */
+  generated: string;
+}
+
 // ---- client → daemon --------------------------------------------------------------------------------------------
 
 export type ClientMessage =
@@ -318,6 +394,8 @@ export type ClientMessage =
   | { type: "web_login" }
   /** Run the intake searches now. Answered with `ok`; an `intake` push follows when the poll ends. */
   | { type: "intake_refresh" }
+  /** Model usage of the last `days` local days (default 30), today included. Answered with `usage`. */
+  | { type: "usage"; days?: UsageDays }
   /** Add to the work queue (`addedBy: "user"`). Answered with `ok` and a `queue` push. Default source `{ kind: "asked" }`, state "queued". */
   | { type: "queue_add"; project: string; title: string; source?: QueueSource; state?: "queued" | "next" }
   /**
@@ -430,6 +508,8 @@ export type DaemonMessage =
   | { type: "planning"; planning: PlanningStatus | null }
   /** Pushed to every view when the metrics change, at most once every 10 s. */
   | { type: "metrics"; metrics: Metrics }
+  /** The answer to `usage`. */
+  | { type: "usage"; usage: UsageReport }
   /** The login link for `web_login` (valid once, for 10 minutes). */
   | { type: "web_login"; url: string; certificate?: WebCertificate; alternatives?: string[]; wildcard?: string }
   /** A pairing code for `phone_pair_code`. `host`: the LAN page as `<host>:<port>`. `url`: the QR payload. */

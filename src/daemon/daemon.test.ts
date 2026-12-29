@@ -2240,6 +2240,45 @@ describe("work queue", () => {
   });
 });
 
+describe("model usage", () => {
+  test("each turn end goes to usage.jsonl without its text; `usage` gives the report; bad days are refused", async () => {
+    const fakes = new FakeAgents({
+      [ORCH]: async (t) => {
+        t.say("secret answer");
+        t.usage = { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 5000, cacheWriteTokens: 0, reasoningTokens: 50, maxPromptTokens: 6000 };
+      },
+    });
+    const { d } = await start(workspace(), fakes);
+    const view = await connect(d.socketPath);
+    view.send({ type: "hello", v: PROTOCOL_VERSION, client: "view" });
+    await view.wait((m) => m.type === "welcome");
+    view.send({ type: "subscribe", agent: "orchestrator" });
+    await view.wait((m) => m.type === "history");
+    view.send({ type: "input", agent: "orchestrator", text: "secret prompt" });
+    await view.wait((m) => m.type === "event" && m.event.type === "turn_end");
+
+    const file = join(d.config.dir, ".kmalu", "usage.jsonl");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const text = readFileSync(file, "utf8");
+    expect(text).not.toContain("secret");
+    expect(JSON.parse(text.trim())).toMatchObject({ agent: ORCH, role: "orchestrator", project: "", backend: "codex", provider: "openai",
+      key: "sol", model: "gpt-6.2-sol", auth: "login", input: 1000, output: 200, cacheRead: 5000, costSource: "builtin", stop: "done" });
+
+    view.send({ type: "usage", days: 7 });
+    const answer = await view.wait((m) => m.type === "usage");
+    if (answer.type !== "usage") throw new Error();
+    expect(answer.usage.days).toHaveLength(7);
+    // gpt-6.2-sol: 1000 × $2 + 200 × $10 + 5000 × $0.10, per million.
+    expect(answer.usage.rows).toMatchObject([{ model: "gpt-6.2-sol", role: "orchestrator", auth: "login", turns: 1, unpricedTurns: 0 }]);
+    expect(answer.usage.rows[0]!.costUsd).toBeCloseTo(0.0045, 9);
+    expect(answer.usage.pricesAsOf).toBeTruthy();
+
+    view.send({ type: "usage", days: 5 as 7 });
+    expect(await view.wait((m) => m.type === "error")).toMatchObject({ re: "usage" });
+    view.close();
+  });
+});
+
 describe("metrics and demand", () => {
   const soon = (fn: () => void) => {
     queueMicrotask(fn);

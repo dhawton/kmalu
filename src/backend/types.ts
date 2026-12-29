@@ -50,6 +50,23 @@ export type FailReason =
   | "content_refused" // the model refused this content (a safety filter); the model itself is fine
   | "other";
 
+/**
+ * The tokens of one whole turn (all its model requests), as the CLI reports them. Absent fields: the CLI did not say.
+ * `inputTokens` has no cache reads and no cache writes. `outputTokens` has the reasoning tokens in it.
+ */
+export interface TurnUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** Part of `outputTokens`. */
+  reasoningTokens?: number;
+  /** The largest prompt of one request in the turn (input + cache read + cache write), when known. */
+  maxPromptTokens?: number;
+  /** The CLI's own cost for this turn, in USD. */
+  costUsd?: number;
+}
+
 export type BackendEvent =
   | { type: "text"; text: string }
   | { type: "tool_call"; id: string; name: string; input: unknown }
@@ -60,7 +77,7 @@ export type BackendEvent =
    * until `answerPermission(id, ...)`.
    */
   | { type: "permission"; id: string; tool: string; input: unknown; reason?: string; toolUseId?: string }
-  | { type: "turn_end"; stopReason: "done" | "interrupted"; usage?: { inputTokens?: number; outputTokens?: number } }
+  | { type: "turn_end"; stopReason: "done" | "interrupted"; usage?: TurnUsage }
   | { type: "error"; reason: FailReason; message: string; retryAfterMs?: number; willRetry?: boolean };
 
 export interface Health {

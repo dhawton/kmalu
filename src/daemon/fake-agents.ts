@@ -1,7 +1,7 @@
 // Scripted fake backends for daemon tests. A "brain" plays the model: it gets the turn input and calls kmalu tools
 // through the real path (the daemon socket, with the agent's token), like a CLI's MCP client would.
 import type { WorkerAccess } from "../backend/process";
-import type { Backend, BackendEvent, FailReason, Health, ModelSpec, Role, SessionOptions } from "../backend/types";
+import type { Backend, BackendEvent, FailReason, Health, ModelSpec, Role, SessionOptions, TurnUsage } from "../backend/types";
 import { PROTOCOL_VERSION, type DaemonMessage } from "./protocol";
 import { readToken, SOCKET_ENV } from "./relay";
 import { connect, type Client } from "./server";
@@ -22,6 +22,8 @@ export interface Turn {
   fail(reason: FailReason, message?: string): never;
   /** Aborted when the turn is interrupted. */
   signal: AbortSignal;
+  /** Set it to report token usage with the turn's end. */
+  usage?: TurnUsage;
 }
 
 export type Brain = (t: Turn) => Promise<void>;
@@ -147,7 +149,7 @@ export class ScriptBackend implements Backend {
     const run = (async () => {
       try {
         if (brain) await brain(turn);
-        push({ type: "turn_end", stopReason: ac.signal.aborted ? "interrupted" : "done" });
+        push({ type: "turn_end", stopReason: ac.signal.aborted ? "interrupted" : "done", ...(turn.usage ? { usage: turn.usage } : {}) });
       } catch (e) {
         if (e instanceof Failed) push({ type: "error", reason: e.reason, message: e.words ?? `fake ${e.reason}` });
         else push({ type: "turn_end", stopReason: "interrupted" });
