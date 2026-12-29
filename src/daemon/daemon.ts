@@ -1689,9 +1689,14 @@ export function denyReason(text: string): string {
   return (m ? m[1]! : t).trim().slice(0, 1000);
 }
 
+/** The most characters of one option's preview that a question shows. */
+const PREVIEW_MAX = 8000;
+
 /**
  * Claude's AskUserQuestion input as kmalu questions. Each option shows as "label: description"; `pick` turns the
  * user's answer (an option as shown, its number, or free text; several, comma-separated, for multiSelect) into labels.
+ * An option's `preview` (the text the option is about, such as a PR title and body) goes into the question text under
+ * the option's number: kmalu has no place to show it beside a focused option.
  */
 export function askUserQuestion(tool: string, input: unknown) {
   if (tool !== "AskUserQuestion") return null;
@@ -1710,9 +1715,13 @@ export function askUserQuestion(tool: string, input: unknown) {
       return s;
     };
     const multi = !!q?.multiSelect;
+    const previews = (Array.isArray(q?.options) ? q.options : []).map((o: any, i: number) => {
+      const p = typeof o?.preview === "string" ? o.preview.trim() : "";
+      return p ? `\n\n${i + 1}) ${labels[i]}:\n${p.length > PREVIEW_MAX ? `${p.slice(0, PREVIEW_MAX)}…` : p}` : "";
+    }).join("");
     return {
       question,
-      text: `${q?.header ? `${q.header}: ` : ""}${question}${multi ? "\n(Several: type them, comma-separated.)" : ""}`,
+      text: `${q?.header ? `${q.header}: ` : ""}${question}${multi ? "\n(Several: type them, comma-separated.)" : ""}${previews}`,
       shown,
       pick: (t: string) => (multi && !shown.includes(t.trim()) ? t.split(",").map(one).filter(Boolean).join(", ") : one(t)),
     };

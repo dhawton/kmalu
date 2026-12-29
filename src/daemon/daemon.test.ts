@@ -9,7 +9,7 @@ import type { ModelSpec } from "../backend/types";
 import { ORCH } from "../bus";
 import type { Config } from "../config";
 import { makeConfig } from "../testing/config";
-import { CLI_PATH, Daemon, DaemonLockedError, defaultBackend, type DaemonOptions } from "./daemon";
+import { askUserQuestion, CLI_PATH, Daemon, DaemonLockedError, defaultBackend, type DaemonOptions } from "./daemon";
 import { FakeAgents, until, type Brain } from "./fake-agents";
 import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
@@ -770,6 +770,21 @@ describe("daemon", () => {
     await until(() => answers.length === 1);
     expect(answers[0]).toEqual({ allow: true, input: { ...input, answers: { "Close #7?": "Keep open", "Which repos?": "a, c" } } });
     expect(d.questions()).toEqual([]);
+  });
+
+  test("AskUserQuestion: an option's preview shows in the question text", () => {
+    const body = "Title: Add the inventory endpoint\n\nBody:\n- one\n- two";
+    const asked = askUserQuestion("AskUserQuestion", { questions: [{
+      question: "Approve this text?",
+      options: [{ label: "Approve, ship", description: "Exact title and body below.", preview: body }, { label: "Change the text", preview: "  " }],
+    }] })!;
+    const q = asked.questions[0]!;
+    expect(q.text).toBe(`Approve this text?\n\n1) Approve, ship:\n${body}`);
+    // The options and the picks stay as they were.
+    expect(q.shown).toEqual(["Approve, ship: Exact title and body below.", "Change the text"]);
+    expect(q.pick("1")).toBe("Approve, ship");
+    const long = askUserQuestion("AskUserQuestion", { questions: [{ question: "Q?", options: [{ label: "A", preview: "x".repeat(9000) }] }] })!;
+    expect(long.questions[0]!.text).toBe(`Q?\n\n1) A:\n${"x".repeat(8000)}…`);
   });
 
   test("[workers] sandbox and hosts reach every worker backend", async () => {

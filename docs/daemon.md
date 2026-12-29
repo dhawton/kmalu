@@ -259,6 +259,8 @@ gates ("Your organization requires approval for this tool"). kmalu starts the Cl
 - The tool's timeout does not run while the prompt waits. If the turn ends first (Ctrl-C), the prompt closes with a no.
 - Claude's own question tool (`AskUserQuestion`) is not an approval: each of its questions shows as a normal
   question with numbered options ("label: description"). Your picks go back to the tool as its `answers`.
+  When an option has a preview (the text that the option is about, such as a PR title and body), the question shows
+  it under the option's number, up to 8000 characters.
 - Workers and reviewers do not get the flag. The phone does not show these prompts yet.
 
 ## Planning mode
