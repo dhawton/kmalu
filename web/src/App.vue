@@ -9,6 +9,7 @@ import IntakeTable from "./IntakeTable.vue";
 import Linked from "./Linked";
 import Project from "./Project.vue";
 import Overview from "./Overview.vue";
+import Usage from "./Usage.vue";
 import WorkspaceFilter from "./WorkspaceFilter.vue";
 
 const light = ref(localStorage.getItem("theme") === "light");
@@ -52,7 +53,7 @@ function route() {
   follow(match?.[2] === "agent" ? name : "", workspace.value);
   project.value = name;
   page.value = match?.[2] === "project" ? "Project" : location.hash === "#/prs" ? "Pull requests"
-    : location.hash === "#/health" ? "Health" : "Overview";
+    : location.hash === "#/usage" ? "Usage" : location.hash === "#/health" ? "Health" : "Overview";
   title.value = "kmalu · " + (name || (page.value === "Project" ? "Other" : page.value));
   window.scrollTo(0, 0);
 }
@@ -77,6 +78,7 @@ connect().then(route);
         <nav>
           <a class="navlink" :class="{active: !store.agentId && page === 'Overview'}" href="#/"><Icon name="grid" />Overview</a>
           <a class="navlink" :class="{active: page === 'Pull requests'}" href="#/prs"><Icon name="pr" />Pull requests<span class="counter">{{ prs.length }}</span></a>
+          <a class="navlink" :class="{active: page === 'Usage'}" href="#/usage"><Icon name="chart" />Usage</a>
           <a class="navlink" :class="{active: page === 'Health'}" href="#/health"><Icon name="pulse" />Health</a>
         </nav>
         <div class="flex tools">
@@ -97,6 +99,7 @@ connect().then(route);
     <div class="frame">
       <main v-if="ready">
         <Agent v-if="store.agentId" :key="store.agentWorkspace + '/' + store.agentId" />
+        <Usage v-else-if="page === 'Usage'" />
         <Health v-else-if="page === 'Health'" />
         <Project v-else-if="page === 'Project'" :key="workspace + '/' + project" :name="project" :workspace="workspace" />
         <template v-else-if="page === 'Pull requests'">
