@@ -61,6 +61,10 @@ Text typed in `kmalu view` while the agent works waits for the turn edge. The vi
 
 PR and issue references (`owner/repo#123`, GitHub PR or issue URLs, and `#123` when kmalu knows the agent's repo)
 are links: OSC 8 hyperlinks in `kmalu view` on a TTY without `NO_COLOR` or `TERM=dumb`, and links on the web page.
+`kmalu view` also writes the URL as text after a short reference (`owner/repo#123 https://github.com/owner/repo/pull/123`),
+one time for each line, because a terminal multiplexer or an SSH connection can drop an OSC 8 hyperlink. A URL that
+does not fit after its reference goes whole to the next row. A table keeps its cells short and shows the URLs on rows
+below its box.
 
 The view's input line edits like a shell: Left, Right, Home, End, Delete, Ctrl-A/E/K/U/W, and Alt or Ctrl with Left
 or Right to move by word. Up and Down move between the lines of the input, then through what you sent. Enter on a
