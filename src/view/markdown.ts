@@ -39,14 +39,32 @@ interface Span { text: string; style: string; atomic?: boolean; url?: string }
  */
 export type Soft = { join: string; skip: number } | null;
 
-/** `text` as spans, with each reference a span of its own that carries its URL. */
-function refs(text: string, style: string, links: Links): Span[] {
+/** The URLs that one line already shows as text, or (`list`) the references of a table, to show under it. */
+interface Shown { urls: Set<string>; list?: Map<string, string> }
+
+/**
+ * `text` as spans, with each reference a span of its own that carries its URL. Not every terminal opens an OSC 8
+ * link (a multiplexer or an SSH hop can drop it), but most open a URL that they can read. Thus a short reference
+ * ("owner/repo#12", "#12") also gets its URL as text after it, one time for each line. A table keeps its cells short:
+ * `shown.list` gets each reference, and the table shows the URLs below its box.
+ */
+function allRefs(text: string, style: string, links: Links, shown: Shown = { urls: new Set() }): Span[] {
   if (!links) return [{ text, style }];
-  return linkify(text, links.repo).map(p => p.url ? { text: p.text, style: style ? `${style};4` : "4", url: p.url } : { text: p.text, style });
+  return linkify(text, links.repo, !!shown.list).flatMap((p): Span[] => {
+    if (!p.url) return [{ text: p.text, style }];
+    const ref: Span = { text: p.text, style: style ? `${style};4` : "4", url: p.url };
+    if (p.text === p.url) shown.urls.add(p.url);
+    else if (shown.list) shown.list.set(p.url, shown.list.get(p.url) ?? p.text);
+    if (shown.list || shown.urls.has(p.url)) return [ref];
+    shown.urls.add(p.url);
+    return [ref, { text: " " + p.url, style: "2", url: p.url }];
+  });
 }
 
-function inline(raw: string, base: string, links?: Links): Span[] {
+function inline(raw: string, base: string, links?: Links, list?: Map<string, string>): Span[] {
   const spans: Span[] = [];
+  const shown: Shown = { urls: new Set(), list };
+  const refs = (text: string, style: string, links: Links) => allRefs(text, style, links, shown);
   let start = 0;
   for (const m of raw.matchAll(/`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*(.+?)\*\*|__(.+?)__|\*([^*]+)\*|\b_([^_]+)_\b/g)) {
     spans.push(...refs(raw.slice(start, m.index), base, links));
@@ -106,7 +124,7 @@ function layout(spans: Span[], width: number, color: boolean, soft: Soft[] = [])
 }
 
 export function wrap(text: string, width: number, links?: Links, soft: Soft[] = []): string[] {
-  return clean(text).split("\n").flatMap(raw => layout(refs(raw, "", links), width, false, soft));
+  return clean(text).split("\n").flatMap(raw => layout(allRefs(raw, "", links), width, false, soft));
 }
 
 export function markdown(raw: string, width: number, color: boolean, fenced: boolean, links?: Links): { rows: string[]; fenced: boolean; soft: Soft[] } {
@@ -179,15 +197,19 @@ function cells(line: string): string[] {
 
 /**
  * Draw a Markdown table (header, separator, rows) in a box that fits `width`. Long cells wrap inside their column.
- * When even a narrow box does not fit, each row prints as "header: value" lines.
+ * When even a narrow box does not fit, each row prints as "header: value" lines. The URL of each short reference in
+ * the box is on a row of its own below the box, where a column cannot break it.
  */
 export function table(lines: string[], width: number, color: boolean, links?: Links): string[] {
   const head = cells(lines[0]!);
   const body = lines.slice(2).map(cells);
   const n = Math.max(head.length, ...body.map(r => r.length));
   const rows = [head, ...body].map(r => Array.from({ length: n }, (_, i) => r[i] ?? ""));
+  // The box keeps each reference short. `list` gets the references in reading order, for the URL rows below the box.
+  const list = new Map<string, string>();
+  for (const r of rows) for (const cell of r) inline(cell, "", links, list);
   const natural = Array.from({ length: n }, (_, i) =>
-    Math.max(1, ...rows.map(r => Bun.stringWidth(inline(r[i]!, "", links).map(s => s.text).join("")))));
+    Math.max(1, ...rows.map(r => Bun.stringWidth(inline(r[i]!, "", links, list).map(s => s.text).join("")))));
   // Fit. Each column first gets its longest word (so no word breaks), then all columns grow evenly to a level, each
   // up to its natural width.
   const room = width - (3 * n + 1);
@@ -198,7 +220,7 @@ export function table(lines: string[], width: number, color: boolean, links?: Li
     ]);
   }
   const words = Array.from({ length: n }, (_, i) => Math.min(natural[i]!,
-    Math.max(1, ...rows.flatMap(r => inline(r[i]!, "", links).flatMap(s => s.atomic ? [s.text] : s.text.split(/\s+/)).map(t => Bun.stringWidth(t))))));
+    Math.max(1, ...rows.flatMap(r => inline(r[i]!, "", links, list).flatMap(s => s.atomic ? [s.text] : s.text.split(/\s+/)).map(t => Bun.stringWidth(t))))));
   // Too many long words: shrink the longest ones first, so short columns (ids, names) stay whole.
   while (words.reduce((a, b) => a + b, 0) > room) {
     const big = words.indexOf(Math.max(...words));
@@ -215,7 +237,7 @@ export function table(lines: string[], width: number, color: boolean, links?: Li
   const border = (l: string, m: string, r: string) => paint(l + cols.map(c => "─".repeat(c + 2)).join(m) + r, "2", color);
   const bar = paint("│", "2", color);
   const draw = (r: string[], style: string) => {
-    const wrapped = r.map((cell, i) => layout(inline(cell, style, links), cols[i]!, color));
+    const wrapped = r.map((cell, i) => layout(inline(cell, style, links, list), cols[i]!, color));
     const height = Math.max(...wrapped.map(w => w.length));
     return Array.from({ length: height }, (_, y) =>
       bar + wrapped.map((w, i) => " " + (w[y] ?? "") + " ".repeat(Math.max(0, cols[i]! - Bun.stringWidth(w[y] ?? ""))) + " ").join(bar) + bar);
@@ -228,5 +250,6 @@ export function table(lines: string[], width: number, color: boolean, links?: Li
     border("├", "┼", "┤"),
     ...drawn.flatMap((d, k) => (k && tall ? [border("├", "┼", "┤"), ...d] : d)),
     border("└", "┴", "┘"),
+    ...[...list].flatMap(([url, label]) => layout([{ text: label, style: "4", url }, { text: " " + url, style: "2", url }], width, color)),
   ];
 }

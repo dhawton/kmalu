@@ -72,7 +72,7 @@ async function open(d: ReturnType<typeof fakeDaemon>, agent: string, s: { out: S
 }
 
 describe("kmalu view against a fake daemon", () => {
-  test("PR references are OSC 8 links; a bare #N links only to the agent's known repo", async () => {
+  test("PR references are OSC 8 links with their URL after them; a bare #N links only to the agent's known repo", async () => {
     const entries = [{ type: "assistant", text: "Opened #12 and owner/other#3.", ts: "2030-01-01T00:00:00.000Z" }];
     const link = (url: string, text: string) => `\x1b]8;;${url}\x1b\\${text}\x1b]8;;\x1b\\`;
     const known = fakeDaemon({ history: entries, worker: { ...worker, project: "app" }, projects: [{ name: "app", repos: ["owner/app"] }] });
@@ -81,6 +81,8 @@ describe("kmalu view against a fake daemon", () => {
     await until(() => text.includes("owner/other#3"));
     expect(text).toContain(link("https://github.com/owner/app/pull/12", "#12"));
     expect(text).toContain(link("https://github.com/owner/other/pull/3", "owner/other#3"));
+    expect(Bun.stripANSI(text)).toContain("Opened #12 https://github.com/owner/app/pull/12 and owner/other#3");
+    expect(Bun.stripANSI(text)).toContain("https://github.com/owner/other/pull/3.");
 
     // Two repos and no task repo: kmalu does not know which one, so #12 stays text.
     const unknown = fakeDaemon({ history: entries, worker: { ...worker, project: "app" }, projects: [{ name: "app", repos: ["owner/a", "owner/b"] }] });
