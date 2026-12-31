@@ -1,5 +1,5 @@
 import type { Header, Question } from "./model";
-import { clean, clip, wrap } from "./markdown";
+import { clean, clip, wrap, type Soft } from "./markdown";
 export { wrap } from "./markdown";
 
 export const idleFrames = ["✧", "✦", "✷", "✦"];
@@ -46,25 +46,65 @@ export function stateWord(s: Header["state"]): string {
   }
 }
 
+/**
+ * A drawn question box and what a selection in it copies. `text[i]` is the text of `rows[i]` at the same columns,
+ * without the frame ("" for a frame row). `soft[i]` says how the row goes on from the row above it. The text is in
+ * the columns `left`..`right` (both included).
+ */
+export interface Box {
+  rows: string[];
+  text: string[];
+  soft: Soft[];
+  left: number;
+  right: number;
+}
+
+/** The box for an open question, with the text that a selection copies. Every row is at most `width` columns. */
+export function questionRows(q: Question, width: number, more = 0): Box {
+  const inner = width < 8 ? width : width - 4;
+  const body: string[] = [];
+  const soft: Soft[] = [];
+  // `indent`: the columns before the text of each row after the first one.
+  const add = (text: string, room = inner, indent = "") => {
+    const own: Soft[] = [];
+    wrap(text, room, undefined, own).forEach((line, i) => {
+      // A row wider than the box (a wide character in a very narrow box) is cut again, as hard rows.
+      const parts = Bun.stringWidth((i ? indent : "") + line) > inner ? wrap((i ? indent : "") + line, inner) : [(i ? indent : "") + line];
+      parts.forEach((part, k) => {
+        body.push(part);
+        soft.push(own[i] && !k ? { join: own[i]!.join, skip: indent.length } : null);
+      });
+    });
+  };
+  add(q.text);
+  if (q.approval) {
+    add("");
+    add("Type y (yes) or n (no), then Enter.");
+  } else if (q.options.length) {
+    add("");
+    const indent = inner >= 6 ? "   " : "";
+    q.options.forEach((o, i) => add(`${i + 1}) ${o}`, inner - indent.length, indent));
+    add("");
+    add(`Type 1-${q.options.length} or your own answer, then Enter.`);
+  } else {
+    add("");
+    add("Type your answer and Enter.");
+  }
+  if (more > 0) add(`(${more} more question${more === 1 ? "" : "s"} waiting)`);
+  if (width < 8) return { rows: body, text: body, soft, left: 0, right: Infinity };
+  const bar = `+${"-".repeat(width - 2)}+`;
+  return {
+    rows: [bar, ...body.map((l) => `| ${l + " ".repeat(inner - Bun.stringWidth(l))} |`), bar],
+    text: ["", ...body.map(l => "  " + l), ""],
+    soft: [null, ...soft.map(s => s && { join: s.join, skip: s.skip + 2 }), null],
+    left: 2,
+    right: width - 3,
+  };
+}
+
 /** The box for an open question. Every returned line is at most `width` columns. */
 export function questionBox(q: Question, width: number, more = 0): string[] {
-  const inner = width < 8 ? width : width - 4;
-  const body: string[] = [...wrap(q.text, inner)];
-  if (q.approval) {
-    body.push("", "Type y (yes) or n (no), then Enter.");
-  } else if (q.options.length) {
-    body.push("");
-    const indent = inner >= 6 ? "   " : "";
-    q.options.forEach((o, i) => body.push(...wrap(`${i + 1}) ${o}`, inner - indent.length).map((l, j) => (j ? indent + l : l))));
-    body.push("", `Type 1-${q.options.length} or your own answer, then Enter.`);
-  } else {
-    body.push("", "Type your answer and Enter.");
-  }
-  if (more > 0) body.push(`(${more} more question${more === 1 ? "" : "s"} waiting)`);
-  const rows = body.flatMap(line => Bun.stringWidth(line) > inner ? wrap(line, inner) : [line]);
-  if (width < 8) return rows;
-  const bar = `+${"-".repeat(width - 2)}+`;
-  return [bar, ...rows.map((l) => `| ${l + " ".repeat(inner - Bun.stringWidth(l))} |`), bar];
+  return questionRows(q, width, more).rows;
 }
 
 /**

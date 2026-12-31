@@ -91,14 +91,15 @@ export function ordered(a: Point, b: Point): [Point, Point] {
 
 /**
  * The plain text from `a` to `b` (both included). Trailing spaces of each row go. A row that goes on from the row
- * above (a soft wrap) joins it with the text the wrap took out; any other row starts a new line.
+ * above (a soft wrap) joins it with the text the wrap took out; any other row starts a new line. The first
+ * `margin(line)` columns of a row are a frame, not text.
  */
-export function selectedText(a: Point, b: Point, row: (line: number) => string, soft: (line: number) => Soft): string {
+export function selectedText(a: Point, b: Point, row: (line: number) => string, soft: (line: number) => Soft, margin: (line: number) => number = () => 0): string {
   const [start, end] = ordered(a, b);
   let out = "";
   for (let line = start.line; line <= end.line; line++) {
     const wrap = line > start.line ? soft(line) : null;
-    const from = Math.max(line === start.line ? start.col : 0, wrap?.skip ?? 0);
+    const from = Math.max(line === start.line ? start.col : 0, wrap?.skip ?? 0, margin(line));
     const to = line === end.line ? end.col : Infinity;
     const piece = columns(row(line), from, to).replace(/ +$/, "");
     out += line === start.line ? piece : (wrap ? wrap.join : "\n") + piece;

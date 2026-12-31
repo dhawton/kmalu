@@ -195,6 +195,113 @@ describe("screen selection", () => {
     expect(s.frame()[0]).toBe("\x1b[7mhello world\x1b[27m");
   });
 
+  describe("in a question box", () => {
+    const q = { id: "q1", text: "Post the review with this long text that wraps over rows?", options: ["Post as shown: the review goes out now", "Do not post"], approval: false };
+    /**
+     * 40x20: the transcript is screen rows 1-5 and the box rows 6-16. Row 7-8: the question. Row 10-11: option 1.
+     * Row 12: option 2. Row 14-15: the hint. 40x8: the box is too tall and is the end of the transcript.
+     */
+    function asked(rows = 20, question = q) {
+      const writes: string[] = [];
+      const s = new Screen({ columns: 40, rows, color: false, write: w => void writes.push(w) });
+      s.update({ ...panel, question: { q: question, more: 0 } });
+      s.print(["alpha beta", "gamma"].map(text));
+      s.frame();
+      return { s, writes };
+    }
+
+    test("a drag in the box selects its text; the copy has no frame and joins wrapped rows", () => {
+      const { s, writes } = asked();
+      expect(plain(s)[6]).toBe("| Post the review with this long text  |");
+      drag(s, [3, 7], [30, 8]);
+      expect(s.selected()).toBe("Post the review with this long text that wraps over rows?");
+      expect(writes.at(-1)).toBe(osc52("Post the review with this long text that wraps over rows?"));
+      // Only the text is in reverse video, not the frame.
+      expect(s.frame()[6]).toBe("| \x1b[7mPost the review with this long text \x1b[27m |");
+      // The drag ended at column 30: the highlight goes that far, the copy drops the spaces.
+      expect(s.frame()[7]).toBe("| \x1b[7mthat wraps over rows?       \x1b[27m         |");
+      // A drag from the left frame bar to the right one takes the row's text only.
+      drag(s, [1, 7], [40, 7]);
+      expect(s.selected()).toBe("Post the review with this long text");
+      // An option that wraps: the indent of its second row is not text.
+      drag(s, [3, 10], [20, 11]);
+      expect(s.selected()).toBe("1) Post as shown: the review goes out now");
+      drag(s, [3, 12], [40, 14]);
+      expect(s.selected()).toBe("2) Do not post\n\nType 1-2 or your own answer, then");
+    });
+
+    test("the selection stays in the box, and the transcript still selects by itself", () => {
+      const { s } = asked();
+      // Up and out of the box: the selection ends on the first text row of the box and the view does not scroll.
+      drag(s, [10, 8], [3, 1]);
+      expect(s.selected()).toBe("Post the review with this long text that wra");
+      expect(plain(s)[0]).toBe("alpha beta");
+      // Down and out of the box: it ends on the last text row.
+      drag(s, [3, 14], [40, 20]);
+      expect(s.selected()).toBe("Type 1-2 or your own answer, then Enter.");
+      drag(s, [1, 1], [10, 1]);
+      expect(s.selected()).toBe("alpha beta");
+      expect(s.frame()[0]).toBe("\x1b[7malpha beta\x1b[27m");
+    });
+
+    test("a double click takes a word and a triple click the whole wrapped line", () => {
+      const { s } = asked();
+      open.push(s);
+      for (let i = 0; i < 2; i++) {
+        s.pointer("press", 7, 12);
+        s.pointer("release", 7, 12);
+      }
+      expect(s.selected()).toBe("Do");
+      s.pointer("press", 7, 12);
+      s.pointer("release", 7, 12);
+      expect(s.selected()).toBe("2) Do not post");
+      for (let i = 0; i < 3; i++) {
+        s.pointer("press", 9, 11);
+        s.pointer("release", 9, 11);
+      }
+      expect(s.selected()).toBe("1) Post as shown: the review goes out now");
+    });
+
+    test("the selection goes when the question changes or closes", () => {
+      const { s } = asked();
+      drag(s, [3, 7], [30, 8]);
+      s.update({ ...panel, question: { q: { ...q, text: "Another question?" }, more: 0 } });
+      s.frame();
+      expect(s.selected()).toBe("");
+      drag(s, [3, 7], [12, 7]);
+      expect(s.selected()).toBe("Another qu");
+      s.update(panel);
+      s.frame();
+      expect(s.selected()).toBe("");
+      expect(s.frame().join("\n")).not.toContain("\x1b[7m");
+    });
+
+    test("a box too tall for the screen is the end of the transcript: its copy has no frame", () => {
+      const { s } = asked(8);
+      expect(plain(s).slice(0, 5)).toEqual([
+        "| 2) Do not post                       |",
+        "|                                      |",
+        "| Type 1-2 or your own answer, then    |",
+        "| Enter.                               |",
+        "+--------------------------------------+",
+      ]);
+      drag(s, [1, 1], [40, 4]);
+      expect(s.selected()).toBe("2) Do not post\n\nType 1-2 or your own answer, then Enter.");
+      expect(s.frame()[0]!.startsWith("| \x1b[7m2) Do not post")).toBe(true);
+      expect(s.frame()[0]!.endsWith("\x1b[27m |")).toBe(true);
+      expect(s.frame()[1]).toBe("|                                      |");
+    });
+
+    test("a narrow box has no frame", () => {
+      const s = new Screen({ columns: 7, rows: 30, color: false, write() {} });
+      s.update({ ...panel, question: { q: { id: "q", text: "ab cd", options: [], approval: false }, more: 0 } });
+      const at = s.frame().findIndex(r => r === "ab cd");
+      expect(at).toBeGreaterThan(0);
+      drag(s, [1, at + 1], [5, at + 1]);
+      expect(s.selected()).toBe("ab cd");
+    });
+  });
+
   test("KMALU_MOUSE=0: no button-event tracking and no selection", () => {
     const before = process.env.KMALU_MOUSE;
     try {
