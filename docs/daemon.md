@@ -271,6 +271,9 @@ gates ("Your organization requires approval for this tool"). kmalu starts the Cl
   typed it, so "1 but keep the old name" is a possible answer.
   When an option has a preview (the text that the option is about, such as a PR title and body), the question shows
   it under the option's number, up to 8000 characters.
+- You can see a question alone (in the view's box, on the web page, on a phone), so the orchestrator's prompt always
+  has a "Questions" part: a question that asks you to approve a text must hold the full text, in the option's preview
+  (`AskUserQuestion`) or in the question (`ask_user`). It must not point at text that it does not hold ("as shown").
 - Workers and reviewers do not get the flag. The phone does not show these prompts yet.
 
 ## Planning mode

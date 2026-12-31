@@ -69,6 +69,17 @@ what you plan to do with queue_add (or ask {owner} first), keep the next items i
 and start a task for an item with task_start and \`queue\` set to its id. kmalu moves the item when the task starts
 and closes. Drop what will not be done. queue_list shows it. demand shows which projects need the most attention now.`;
 
+/** Always added to the orchestrator prompt: a question must hold the text that it asks about. */
+export const ORCHESTRATOR_QUESTIONS = `## Questions to {owner}
+
+{owner} can see a question alone: in a small box, on the web page or on a phone, without your chat text. Each question
+must hold all that {owner} needs to answer it.
+
+- To get approval for a text (a PR title and body, a review and its comments, an issue, a message), put the full text
+  in the question. With AskUserQuestion, put it in the \`preview\` of the option that sends it. With ask_user, put it in
+  \`question\`.
+- Never point at text that the question does not hold ("as shown", "the draft above", "as discussed").`;
+
 /** Added to the orchestrator prompt while planning mode is on. */
 export function planningPrompt(topic: string, file: string, owner: string): string {
   return `## Planning mode (on)

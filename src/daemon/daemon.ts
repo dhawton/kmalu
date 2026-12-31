@@ -26,7 +26,7 @@ import { AgentRunner, type RunnerHost } from "./agent";
 import { daemonCommand, launchDetached, launchVerified, serviceRestartCommand, type Launcher } from "./launch";
 import { DaemonHost, realExec, type Exec, type SavedReview, type TaskRec } from "./host";
 import type { Herd } from "./herdr";
-import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { fill, ORCHESTRATOR_FULL_LINE, ORCHESTRATOR_QUESTIONS, ORCHESTRATOR_QUEUE, planningPrompt, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { QueueError, WorkQueue } from "../queue/queue";
 import { checkPlanPath, writeWorkspaceMarkdown } from "../tools/workspace-files";
 import { PROTOCOL_VERSION, SOCKET_NAME, ORCHESTRATOR_ALIASES, type AgentEvent, type AgentStatus, type BackendHealth, type ClientMessage, type DaemonMessage, type Cooldown, type OpenQuestion, type PlanningStatus, type QueueItem } from "./protocol";
@@ -657,7 +657,7 @@ export class Daemon {
       const prompt = existsSync(path) ? fill(readFileSync(path, "utf8"), this.owner) : "";
       const parts = [prompt.trimEnd()];
       if (this.config.workspace.orchestrator.access === "full") parts.push(ORCHESTRATOR_FULL_LINE);
-      parts.push(fill(ORCHESTRATOR_QUEUE, this.owner));
+      parts.push(fill(ORCHESTRATOR_QUEUE, this.owner), fill(ORCHESTRATOR_QUESTIONS, this.owner));
       if (this.planning) parts.push(planningPrompt(this.planning.topic, this.planning.file, this.owner));
       return parts.length === 1 ? prompt : parts.filter(Boolean).join("\n\n");
     }
