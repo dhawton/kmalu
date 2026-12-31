@@ -101,7 +101,7 @@ export function builtinTools(ctx: ToolContext): ToolDef[] {
     ),
     define(
       "ask_user",
-      `Ask ${owner}. Give up to 3 options. The reply comes back to you as a message, never to a worker.`,
+      `Ask ${owner}. Give up to 3 options. ${owner} can see the question alone, so it must hold all that the answer needs: to get approval for a text, put the full text in \`question\`. The reply comes back to you as a message, never to a worker.`,
       z.object({ question: text, options: z.array(text).max(3).optional() }),
       async (i) => {
         const r = bus.post({ type: "ask_user", from: agentId, to: USER, text: i.question, options: i.options ?? [] });

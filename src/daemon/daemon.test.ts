@@ -15,7 +15,7 @@ import { FakeHerd } from "./herdr";
 import { realExec, type Exec } from "./host";
 import { planMain } from "./command";
 import { daemonCommand } from "./launch";
-import { fill, ORCHESTRATOR_QUEUE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
+import { fill, ORCHESTRATOR_QUESTIONS, ORCHESTRATOR_QUEUE, REVIEWER_PROMPT, WORKER_PROMPT } from "./prompts";
 import { PROTOCOL_VERSION, type ClientMessage, type DaemonMessage } from "./protocol";
 import { SOCKET_ENV, TOKEN_ENV, TOKEN_FILE_ENV } from "./relay";
 import { connect } from "./server";
@@ -112,7 +112,10 @@ describe("daemon", () => {
 
     writeFileSync(join(custom, "reviewer.md"), "Custom reviewer for {owner}");
     expect(d.systemPrompt("reviewer")).toBe("Custom reviewer for Alex");
-    expect(d.systemPrompt("orchestrator")).toBe(`You are the orchestrator for Alex.\n\n${fill(ORCHESTRATOR_QUEUE, d.owner)}`);
+    expect(d.systemPrompt("orchestrator")).toBe(`You are the orchestrator for Alex.\n\n${fill(ORCHESTRATOR_QUEUE, d.owner)}\n\n${fill(ORCHESTRATOR_QUESTIONS, d.owner)}`);
+    // A question must hold the text that it asks about: the owner can see the question alone.
+    expect(d.systemPrompt("orchestrator")).toContain("put the full text\n  in the question");
+    expect(d.systemPrompt("orchestrator")).toContain("Questions to Alex");
   });
 
   test("uses internal prompt symlinks and falls back for links or paths outside the workspace", () => {
@@ -1588,7 +1591,7 @@ describe("kmalu tools (the MCP relay process)", () => {
       expect(fakes.last("app-1")!.access.fullAccess).toBeUndefined();
       expect(d.systemPrompt("worker")).toBe(fill(WORKER_PROMPT, d.owner));
       expect(d.systemPrompt("reviewer")).toBe(fill(REVIEWER_PROMPT, d.owner));
-      const queue = fill(ORCHESTRATOR_QUEUE, d.owner);
+      const queue = `${fill(ORCHESTRATOR_QUEUE, d.owner)}\n\n${fill(ORCHESTRATOR_QUESTIONS, d.owner)}`;
       expect(d.systemPrompt("orchestrator")).toBe(full ? `You are the orchestrator for Alex.\n\n${line}\n\n${queue}` : `You are the orchestrator for Alex.\n\n${queue}`);
     }
   });
