@@ -1,6 +1,6 @@
 import type { Header, Line, Question } from "./model";
 import { clean, clip, isTableRow, isTableSeparator, markdown, paint, table, wrap, type Links, type Soft } from "./markdown";
-import { headerLine, idleFrames, questionBox } from "./render";
+import { headerLine, idleFrames, questionRows, type Box } from "./render";
 import { characters, highlight, ordered, osc52, selectedText, wordAt, type Point } from "./select";
 import type { MouseType } from "./input";
 
@@ -81,6 +81,8 @@ interface Selection {
   focus: Point;
   /** False until the drag leaves the anchor cell: a plain click selects nothing. */
   shown: boolean;
+  /** The selection is in the question box under the transcript: its lines are rows of the box, not transcript rows. */
+  box?: boolean;
 }
 
 export class Screen {
@@ -95,8 +97,13 @@ export class Screen {
   /** The first transcript row on the screen in the last frame. */
   private start = 0;
   private selection: Selection | null = null;
-  /** The left button is down on the transcript. */
+  /** The left button is down on the transcript or on the question box. */
   private dragging = false;
+  /**
+   * The question box of the last frame. `at`: its first screen row when it is under the transcript. `line`: its
+   * first transcript row when it is too tall for that and is the end of the transcript.
+   */
+  private box: (Box & { at: number | null; line: number | null }) | null = null;
   private lastPress = { at: 0, line: -1, col: -1, count: 0 };
   /** A short message in the row above the status line ("Copied 12 characters"). */
   private note: string | null = null;
@@ -295,7 +302,15 @@ export class Screen {
     // Keep at least one scrollable row when the pane contains a question or transcript.
     const showHeader = h > bottom.length + (question || this.total ? 1 : 0);
     const room = h - bottom.length - Number(showHeader);
-    const box = question ? questionBox(question.q, w, question.more) : [];
+    const asked = question ? questionRows(question.q, w, question.more) : null;
+    const box = asked ? [...asked.rows] : [];
+    // A selection in the box points at its rows: it goes when they change.
+    if (this.selection?.box && asked?.rows.join("\n") !== this.box?.rows.join("\n")) {
+      this.selection = null;
+      this.dragging = false;
+    }
+    this.box = null;
+    let boxEnd = 0;
     // Reserve two history rows and space for the scroll notice before adding any padding.
     const spare = room - box.length - 3;
     if (showHeader) {
@@ -312,10 +327,16 @@ export class Screen {
       // With only one row left the hint itself must scroll away to reveal the question.
       if (room === 1) box.push(hint);
       else if (room >= 2) bottom.unshift(hint);
+      this.box = { ...asked!, at: null, line: this.total };
       tail.push(...box);
-      tailSoft.push(...box.map(() => null));
+      tailSoft.push(...box.map((_, i) => asked!.soft[i] ?? null));
       this.total += box.length;
-    } else bottom.unshift(...box);
+      if (this.selection?.box) this.selection = null;
+    } else {
+      bottom.unshift(...box);
+      // Rows from the end of the screen: the rows that go above the box later do not move it.
+      boxEnd = bottom.length;
+    }
     this.page = h - bottom.length;
     this.liveStart = Math.max(0, this.total - this.page);
     if (!this.liveStart || !this.page) this.top = null;
@@ -329,6 +350,7 @@ export class Screen {
       }
     }
     const start = this.top ?? this.liveStart;
+    if (asked && boxEnd) this.box = { ...asked, at: h - boxEnd, line: null };
     this.start = start;
     this.tail = tail;
     this.tailSoft = tailSoft;
@@ -338,21 +360,45 @@ export class Screen {
       const [first, last] = ordered(this.selection.anchor, this.selection.focus);
       body.forEach((row, i) => {
         const line = start + i;
-        if (line >= first.line && line <= last.line) {
-          body[i] = highlight(row, line === first.line ? first.col : 0, line === last.line ? last.col : Infinity);
-        }
+        if (line < first.line || line > last.line) return;
+        const from = line === first.line ? first.col : 0;
+        const to = line === last.line ? last.col : Infinity;
+        const b = this.boxLine(line);
+        // In the question box only the text is shown as selected, not the frame.
+        if (!b) body[i] = highlight(row, from, to);
+        else if (b.text.trim()) body[i] = highlight(row, Math.max(from, b.left), Math.min(to, b.right));
       });
+    }
+    if (this.selection?.shown && this.selection.box && this.box?.at != null) {
+      const b = this.box;
+      const [first, last] = ordered(this.selection.anchor, this.selection.focus);
+      const offset = bottom.length - boxEnd;
+      for (let i = first.line; i <= last.line && i < b.rows.length; i++) {
+        if (!b.text[i]?.trim()) continue;
+        bottom[offset + i] = highlight(bottom[offset + i]!, Math.max(i === first.line ? first.col : 0, b.left), Math.min(i === last.line ? last.col : Infinity, b.right));
+      }
     }
     while (body.length < this.page) body.push("");
     return [...body, ...bottom];
   }
 
-  /** The transcript row `line` of the last frame, or "" past its end. */
+  /** The question box row that the transcript row `line` is (a box too tall to stay under the transcript), or null. */
+  private boxLine(line: number): { text: string; soft: Soft; left: number; right: number } | null {
+    const b = this.box;
+    if (!b || b.line === null || line < b.line || line >= b.line + b.rows.length) return null;
+    return { text: b.text[line - b.line] ?? "", soft: b.soft[line - b.line] ?? null, left: b.left, right: b.right };
+  }
+
+  /** The transcript row `line` of the last frame, or "" past its end. A question box row comes without its frame. */
   private row(line: number): string {
+    const b = this.boxLine(line);
+    if (b) return b.text;
     return line < this.rows.length ? this.rows[line] ?? "" : this.tail[line - this.rows.length] ?? "";
   }
 
   private softAt(line: number): Soft {
+    const b = this.boxLine(line);
+    if (b) return b.soft;
     return line < this.rows.length ? this.soft[line] ?? null : this.tailSoft[line - this.rows.length] ?? null;
   }
 
@@ -367,7 +413,10 @@ export class Screen {
   /** The selected text, as it is copied. Empty with no selection. */
   selected(): string {
     const s = this.selection;
-    return s?.shown ? selectedText(s.anchor, s.focus, l => this.row(l), l => this.softAt(l)) : "";
+    if (!s?.shown) return "";
+    const b = this.box;
+    if (s.box) return b ? selectedText(s.anchor, s.focus, l => b.text[l] ?? "", l => b.soft[l] ?? null, () => b.left) : "";
+    return selectedText(s.anchor, s.focus, l => this.row(l), l => this.softAt(l), l => this.boxLine(l)?.left ?? 0);
   }
 
   /**
@@ -375,6 +424,8 @@ export class Screen {
    * (a double click takes the word, a triple click the whole line), a drag extends it, and the release copies it
    * with OSC 52. The selection points at transcript rows, not screen rows, so it stays on its text when the view
    * scrolls. A drag below the transcript scrolls down one line per event; a drag up onto its first row scrolls up.
+   * A press on the question box under the transcript starts a selection in the box: it stays in the box, and the
+   * copy has the text without the frame.
    */
   pointer(type: MouseType, x: number, y: number) {
     if (!this.mouse || this.closed || !this.panel) return;
@@ -384,32 +435,46 @@ export class Screen {
     if (type === "press") {
       this.selection = null;
       this.dragging = false;
-      if (row < 0 || row >= this.page) {
+      const b = this.box;
+      const box = b?.at != null && row >= b.at && row < b.at + b.rows.length ? b : null;
+      if (row < 0 || (row >= this.page && !box)) {
         this.schedule();
         return;
       }
-      const at = { line: this.start + row, col };
+      const at = { line: box ? this.inBox(box, row) : this.start + row, col };
+      const text = (line: number) => (box ? box.text[line] ?? "" : this.row(line));
+      const soft = (line: number) => (box ? box.soft[line] ?? null : this.softAt(line));
       const now = Date.now();
       const last = this.lastPress;
-      const again = now - last.at <= CLICK_MS && last.line === at.line && Math.abs(last.col - col) <= 1;
+      // Box rows and transcript rows count apart, so the keys of box rows are below zero.
+      const key = box ? -1 - at.line : at.line;
+      const again = now - last.at <= CLICK_MS && last.line === key && Math.abs(last.col - col) <= 1;
       const count = again ? (last.count % 3) + 1 : 1;
-      this.lastPress = { at: now, line: at.line, col, count };
+      this.lastPress = { at: now, line: key, col, count };
       this.dragging = true;
-      this.selection = { anchor: at, focus: at, shown: false };
+      this.selection = { anchor: at, focus: at, shown: false, box: !!box };
       if (count === 2) {
-        const word = wordAt(this.row(at.line), col);
-        if (word) this.selection = { anchor: { line: at.line, col: word[0] }, focus: { line: at.line, col: word[1] }, shown: true };
+        const word = wordAt(text(at.line), col);
+        if (word) this.selection = { anchor: { line: at.line, col: word[0] }, focus: { line: at.line, col: word[1] }, shown: true, box: !!box };
       } else if (count === 3) {
         // The whole line, with the rows it wraps onto.
         let first = at.line;
         let end = at.line;
-        while (first > 0 && this.softAt(first)) first--;
-        while (end + 1 < this.total && this.softAt(end + 1)) end++;
-        this.selection = { anchor: { line: first, col: 0 }, focus: { line: end, col: Infinity }, shown: true };
+        while (first > 0 && soft(first)) first--;
+        while (end + 1 < (box ? box.rows.length : this.total) && soft(end + 1)) end++;
+        this.selection = { anchor: { line: first, col: 0 }, focus: { line: end, col: Infinity }, shown: true, box: !!box };
       }
     } else if (type === "drag") {
       const s = this.selection;
       if (!s || !this.dragging) return;
+      if (s.box) {
+        const b = this.box;
+        if (b?.at == null) return;
+        s.focus = { line: this.inBox(b, row), col };
+        if (s.focus.line !== s.anchor.line || s.focus.col !== s.anchor.col) s.shown = true;
+        this.schedule();
+        return;
+      }
       let r = row;
       if (row >= this.page) {
         this.scroll(1, true);
@@ -436,6 +501,12 @@ export class Screen {
       }
     }
     this.schedule();
+  }
+
+  /** The row of the question box at the screen row `row`, kept on the rows with text (not on the frame rows). */
+  private inBox(b: Box & { at: number | null }, row: number): number {
+    const frame = b.left ? 1 : 0;
+    return Math.min(Math.max(frame, row - (b.at ?? 0)), Math.max(frame, b.rows.length - 1 - frame));
   }
 
   /** Show `text` above the status line for two seconds. */
